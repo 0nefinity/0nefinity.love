@@ -613,15 +613,36 @@
 	            panel.setRowVisibility('bgDistributionMode', visible);
 	        }
 
+	        // Faktor (<= 1), mit dem Schrift und Abstand schrumpfen müssen, damit das Quell-Canvas
+	        // die Browsergrenzen (Kantenlänge, getImageData-Speicher) nicht reißt; 1 bei normalen Werten
+	        function canvasFitFactor(ctx, lines, fontSize, letterSpacing, font, heightFactor, pad) {
+	            ctx.font = `${CONFIG.canvasText.weight} 100px ${font}`;
+	            let wide = 0; // bei riesigen Größen misst measureText nicht verlässlich: bei 100px messen, linear hochrechnen
+	            for (const line of lines) {
+	                let lw = 0;
+	                for (let i = 0; i < line.length; i++) lw += ctx.measureText(line[i]).width * fontSize / 100 + letterSpacing;
+	                if (lw > wide) wide = lw;
+	            }
+	            const w = wide + 2 * pad;
+	            const h = fontSize * heightFactor * Math.max(lines.length, 1) + 2 * pad;
+	            const f = Math.min(1, 60000 / Math.max(w, h), Math.sqrt(3e8 / (w * h)));
+	            return f > 0 ? f : 1;
+	        }
+
 	        // Zählt die exakte Anzahl der gefüllten Pixel im Großtext
 	        function countTextPixels() {
 	            const text = panel.get('text') || '';
 	            if (!text.trim()) return 0;
 
 	            const parsedMainFontSize = parseFloat(panel.get('mainFontSize'));
-	            const mainFontSize = Number.isFinite(parsedMainFontSize) ? parsedMainFontSize : 150;
+	            let mainFontSize = Number.isFinite(parsedMainFontSize) ? parsedMainFontSize : 150;
 	            const font = panel.get('font') || 'Arial';
-	            const letterSpacing = parseFloat(panel.get('letterSpacing')) || 0;
+	            let letterSpacing = parseFloat(panel.get('letterSpacing')) || 0;
+	            {
+	                const f = canvasFitFactor(document.createElement('canvas').getContext('2d'), text.split('\n'), mainFontSize, letterSpacing, font, 1.2, 0);
+	                mainFontSize *= f;
+	                letterSpacing *= f;
+	            }
 	            const lineHeight = mainFontSize * 1.2;
 
 	            // Temporäres Canvas erstellen
@@ -792,6 +813,12 @@
 		            // durch die Fenstergröße beschnitten wird, und nutze diese
 		            // Pixel-Daten für die Punktverteilung.
 		            const lines = text.split(/\r?\n/);
+		            // Browser-Canvas bricht bei zu großer Fläche ab: nur dann Größe und Abstand proportional kleiner rechnen
+		            {
+		                const f = canvasFitFactor(sourceCtx, lines, fontSize, letterSpacing, font, 1, Math.max(fontSize * 0.5, 1));
+		                fontSize *= f;
+		                letterSpacing *= f;
+		            }
 		            const lineHeight = fontSize;
 		            const charBoxes = [];
 		    		
