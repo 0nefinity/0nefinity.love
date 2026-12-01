@@ -24,6 +24,7 @@
 </head>
 <body>
     <canvas id="game-canvas"></canvas>
+    <script src="/tools/life-core.js"></script>
     <script>
     /**
      * Game 0f 1ife - Conway's Game of Life mit 0 und 1 (etc.)
@@ -173,7 +174,7 @@
 
         // === GAME STATE ===
         const state = {
-            cells: new Set(),     // Set<integer_key> (nur lebende Zellen)
+            cells: new LifeCore.CellStore(),     // Kachel-Bitgrid (nur lebende Zellen)
             generation: 0,
             viewport: { x: 0, y: 0 },  // Offset in Zellen
             // Placement mode
@@ -188,11 +189,11 @@
 
         // Worker-Nachrichten empfangen
         worker.onmessage = function(e) {
-            const { type, cells, generation } = e.data;
+            const { type, generation } = e.data;
 
             if (type === 'cells') {
                 // Neue Zellen vom Worker übernehmen
-                state.cells = new Set(cells);
+                state.cells = LifeCore.CellStore.fromSnapshot(e.data);
                 state.generation = generation;
                 state.workerBusy = false;
             }
@@ -203,7 +204,7 @@
             worker.postMessage({
                 type: 'init',
                 data: {
-                    cells: Array.from(state.cells),
+                    cells: state.cells.keys(),
                     config: {
                         birthCount: config.birthCount,
                         survivalMin: config.survivalMin,
@@ -277,15 +278,14 @@
         }
 
         function isAlive(x, y) {
-            return state.cells.has(cellKey(x, y));
+            return state.cells.has(x, y);
         }
 
         function setCell(x, y, alive) {
-            const key = cellKey(x, y);
             if (alive) {
-                state.cells.add(key);
+                state.cells.add(x, y);
             } else {
-                state.cells.delete(key);
+                state.cells.delete(x, y);
             }
             // Auch an Worker senden
             worker.postMessage({ type: 'setCell', data: { x, y, alive } });
@@ -331,7 +331,7 @@
                 const y = centerY + dy - offsetY - minY;
                 positions.push([x, y]);
                 // Lokales Update für sofortiges Feedback
-                state.cells.add(cellKey(x, y));
+                state.cells.add(x, y);
             }
 
             // Batch-Update an Worker senden

@@ -49934,6 +49934,7 @@ game0f1ife.html
 </head>
 <body>
     <canvas id="game-canvas"></canvas>
+    <script src="/tools/life-core.js"></script>
     <script>
     /**
      * Game 0f 1ife - Conway's Game of Life mit 0 und 1 (etc.)
@@ -50083,7 +50084,7 @@ game0f1ife.html
 
         // === GAME STATE ===
         const state = {
-            cells: new Set(),     // Set<integer_key> (nur lebende Zellen)
+            cells: new LifeCore.CellStore(),     // Kachel-Bitgrid (nur lebende Zellen)
             generation: 0,
             viewport: { x: 0, y: 0 },  // Offset in Zellen
             // Placement mode
@@ -50098,11 +50099,11 @@ game0f1ife.html
 
         // Worker-Nachrichten empfangen
         worker.onmessage = function(e) {
-            const { type, cells, generation } = e.data;
+            const { type, generation } = e.data;
 
             if (type === 'cells') {
                 // Neue Zellen vom Worker übernehmen
-                state.cells = new Set(cells);
+                state.cells = LifeCore.CellStore.fromSnapshot(e.data);
                 state.generation = generation;
                 state.workerBusy = false;
             }
@@ -50113,7 +50114,7 @@ game0f1ife.html
             worker.postMessage({
                 type: 'init',
                 data: {
-                    cells: Array.from(state.cells),
+                    cells: state.cells.keys(),
                     config: {
                         birthCount: config.birthCount,
                         survivalMin: config.survivalMin,
@@ -50187,15 +50188,14 @@ game0f1ife.html
         }
 
         function isAlive(x, y) {
-            return state.cells.has(cellKey(x, y));
+            return state.cells.has(x, y);
         }
 
         function setCell(x, y, alive) {
-            const key = cellKey(x, y);
             if (alive) {
-                state.cells.add(key);
+                state.cells.add(x, y);
             } else {
-                state.cells.delete(key);
+                state.cells.delete(x, y);
             }
             // Auch an Worker senden
             worker.postMessage({ type: 'setCell', data: { x, y, alive } });
@@ -50241,7 +50241,7 @@ game0f1ife.html
                 const y = centerY + dy - offsetY - minY;
                 positions.push([x, y]);
                 // Lokales Update für sofortiges Feedback
-                state.cells.add(cellKey(x, y));
+                state.cells.add(x, y);
             }
 
             // Batch-Update an Worker senden
@@ -78745,18 +78745,7 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
-      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
-      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
-      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
-      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
-      ro = new ResizeObserver(function () {
-        var pw = canvasEl.width, ph = canvasEl.height;
-        resize();
-        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
-          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
-        }
-      });
+      ro = new ResizeObserver(resize);
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -82808,7 +82797,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '';
+  let letzterDiag = '', letzterStand = '', diagBis = {};
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -82836,8 +82825,25 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
-    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
+    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
+    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
+    if (typeof d === 'object' && typeof d.text === 'string') {
+      const neu = (liste, feld) => {
+        if (!Array.isArray(liste)) return;
+        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
+        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
+      };
+      neu(d.rahmen, 'rahmen');
+      neu(d.ereignisse, 'ereignisse');
+      const stand = {};
+      if (d.fahrt) stand.fahrt = d.fahrt;
+      if (d.turm) stand.turm = d.turm;
+      if (Object.keys(stand).length) {
+        const st = JSON.stringify(stand);
+        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
+      }
+      d = { text: d.text };
+    }
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -82862,7 +82868,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);
@@ -94748,6 +94754,338 @@ tools/irrational.js
     root.Irrational = { constants, open };
 })(typeof self !== 'undefined' ? self : this);
 
+tools/life-core.js
+/**
+ * Rechenkern fuer game0f1ife: dichtes Bitgrid in Kacheln.
+ * Eine Kachel = 32 x 32 Zellen = 32 Uint32-Zeilen, Bit c einer Zeile = Spalte c (LSB links).
+ * Eine Generation rechnet 32 Zellen je Wortoperation (bit-sliced Nachbarzaehler).
+ * Gleiche Regeln wie vorher: Geburt bei genau birthCount Nachbarn, Ueberleben bei
+ * survivalMin..survivalMax, spontanes Leben, zufaelliger Tod, spontane Zellen im Sichtfeld.
+ * Laeuft im Worker (importScripts), im Hauptthread (script-Tag) und in Node (require).
+ */
+(function (root) {
+    'use strict';
+
+    const COORD_OFFSET = 0x100000;   // wie bisher: Koordinaten -2^20 .. 2^20
+    const TILE_COLS = 0x10000;       // Kacheln je Zeile (2^21 / 32)
+
+    // Alte Zellschluessel (x+OFF) + (y+OFF)*2^21 <-> Koordinaten
+    function cellKey(x, y) { return (x + COORD_OFFSET) + (y + COORD_OFFSET) * 0x200000; }
+    function parseKey(key) {
+        const xo = key % 0x200000;
+        return [xo - COORD_OFFSET, Math.floor(key / 0x200000) - COORD_OFFSET];
+    }
+
+    function popcount(v) {
+        v = v - ((v >>> 1) & 0x55555555);
+        v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+        return (((v + (v >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24;
+    }
+
+    // Kachel-Schluessel aus Kachelkoordinaten (tx, ty >= 0)
+    function tileKey(tx, ty) { return ty * TILE_COLS + tx; }
+
+    /**
+     * Zellmenge. Zwei Schichten: unveraenderlicher Schnappschuss (sortierte Kachelschluessel + Daten,
+     * ohne Aufbaukosten aus einer Worker-Nachricht uebernehmbar) und ein Ueberlagerungs-Map fuer Aenderungen.
+     */
+    class CellStore {
+        constructor() {
+            this.snapKeys = new Uint32Array(0);
+            this.snapData = new Uint32Array(0);
+            this.over = new Map();        // tileKey -> Uint32Array(32), ersetzt die Schnappschuss-Kachel
+            this.size = 0;
+            this._ck = -1; this._ct = null;   // Einzel-Cache fuer has()
+        }
+
+        static fromSnapshot(snap) {
+            const s = new CellStore();
+            s.snapKeys = snap.keys;
+            s.snapData = snap.data;
+            s.size = snap.count;
+            return s;
+        }
+
+        _find(k) {
+            const keys = this.snapKeys;
+            let lo = 0, hi = keys.length - 1;
+            while (lo <= hi) {
+                const mid = (lo + hi) >>> 1;
+                const v = keys[mid];
+                if (v === k) return mid;
+                if (v < k) lo = mid + 1; else hi = mid - 1;
+            }
+            return -1;
+        }
+
+        // Kachelzeilen lesen (ohne Kopie), null wenn leer
+        tile(k) {
+            if (k === this._ck) return this._ct;
+            let t = this.over.get(k);
+            if (t === undefined) {
+                const i = this._find(k);
+                t = i < 0 ? null : this.snapData.subarray(i * 32, i * 32 + 32);
+            }
+            this._ck = k; this._ct = t;
+            return t;
+        }
+
+        has(x, y) {
+            const px = x + COORD_OFFSET, py = y + COORD_OFFSET;
+            if (px < 0 || py < 0 || px >= 0x200000 || py >= 0x200000) return false;
+            const t = this.tile(tileKey(px >> 5, py >> 5));
+            return t !== null && (t[py & 31] >>> (px & 31) & 1) === 1;
+        }
+
+        // Kachel zum Schreiben holen (Kopie in die Ueberlagerung)
+        _writable(k, create) {
+            let t = this.over.get(k);
+            if (t !== undefined) return t;
+            const i = this._find(k);
+            if (i < 0) {
+                if (!create) return null;
+                t = new Uint32Array(32);
+            } else {
+                t = this.snapData.slice(i * 32, i * 32 + 32);
+            }
+            this.over.set(k, t);
+            this._ck = -1;
+            return t;
+        }
+
+        add(x, y) {
+            const px = x + COORD_OFFSET, py = y + COORD_OFFSET;
+            if (px < 0 || py < 0 || px >= 0x200000 || py >= 0x200000) return;
+            const t = this._writable(tileKey(px >> 5, py >> 5), true);
+            const bit = 1 << (px & 31), r = py & 31;
+            if ((t[r] & bit) === 0) { t[r] |= bit; this.size++; }
+        }
+
+        delete(x, y) {
+            const px = x + COORD_OFFSET, py = y + COORD_OFFSET;
+            if (px < 0 || py < 0 || px >= 0x200000 || py >= 0x200000) return;
+            const k = tileKey(px >> 5, py >> 5);
+            if (!this.has(x, y)) return;
+            const t = this._writable(k, false);
+            t[py & 31] &= ~(1 << (px & 31));
+            this.size--;
+        }
+
+        clear() {
+            this.snapKeys = new Uint32Array(0);
+            this.snapData = new Uint32Array(0);
+            this.over.clear();
+            this.size = 0;
+            this._ck = -1; this._ct = null;
+        }
+
+        // alle nichtleeren Kacheln als Map tileKey -> Zeilen (Kopie nur fuer Ueberlagerung nicht noetig)
+        forEachTile(fn) {
+            const keys = this.snapKeys;
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                if (this.over.has(k)) continue;
+                fn(k, this.snapData.subarray(i * 32, i * 32 + 32));
+            }
+            for (const [k, t] of this.over) fn(k, t);
+        }
+
+        // Alte Schluessel (nur fuer Tests / init)
+        keys() {
+            const out = [];
+            this.forEachTile((k, t) => {
+                const tx = k % TILE_COLS, ty = Math.floor(k / TILE_COLS);
+                for (let r = 0; r < 32; r++) {
+                    let w = t[r];
+                    while (w !== 0) {
+                        const c = 31 - Math.clz32(w & -w);
+                        w &= w - 1;
+                        out.push(cellKey(tx * 32 + c - COORD_OFFSET, ty * 32 + r - COORD_OFFSET));
+                    }
+                }
+            });
+            return out;
+        }
+
+        // Sortierter, uebertragbarer Schnappschuss ohne leere Kacheln
+        snapshot() {
+            if (this.over.size === 0) return { keys: this.snapKeys.slice(), data: this.snapData.slice(), count: this.size };
+            const list = [];
+            this.forEachTile((k, t) => {
+                for (let r = 0; r < 32; r++) if (t[r] !== 0) { list.push(k); return; }
+            });
+            list.sort((a, b) => a - b);
+            const keys = new Uint32Array(list.length);
+            const data = new Uint32Array(list.length * 32);
+            for (let i = 0; i < list.length; i++) {
+                keys[i] = list[i];
+                data.set(this.tile(list[i]), i * 32);
+            }
+            this._ck = -1;
+            return { keys, data, count: this.size };
+        }
+    }
+
+    // Zufallsmaske: jedes Bit mit Wahrscheinlichkeit p (geometrische Spruenge, ~p*1024 Zufallszahlen je Kachel)
+    function randomMask(out, p, rng) {
+        out.fill(0);
+        if (p <= 0) return;
+        if (p >= 1) { out.fill(0xFFFFFFFF); return; }
+        const lq = Math.log(1 - p);
+        let pos = -1;
+        for (;;) {
+            pos += 1 + Math.floor(Math.log(1 - rng()) / lq);
+            if (pos >= 1024) return;
+            out[pos >> 5] |= 1 << (pos & 31);
+        }
+    }
+
+    const ZERO = new Uint32Array(32);
+    const NB = [0, 0, 0, 0, 0, 0, 0, 0, 0];   // Nachbarkacheln (Wiederverwendung)
+
+    /**
+     * Eine Generation. cfg: birthCount, survivalMin, survivalMax, spontaneousLife, randomDeath.
+     * viewport: {x, y, cols, rows}. rng: Zufallsquelle (Standard Math.random).
+     * Gibt einen neuen CellStore zurueck (der alte bleibt unveraendert).
+     */
+    function step(store, cfg, viewport, rng) {
+        rng = rng || Math.random;
+        const birth = cfg.birthCount, smin = cfg.survivalMin, smax = cfg.survivalMax;
+        const pSp = cfg.spontaneousLife, pDie = cfg.randomDeath;
+
+        // Zaehler-Masken: nur Nachbarzahl 1..8 loest Regeln aus (wie der alte Map-Algorithmus)
+        const birthOk = Number.isInteger(birth) && birth >= 1 && birth <= 8;
+        const survLo = Math.max(1, Math.ceil(smin)), survHi = Math.min(8, Math.floor(smax));
+        // Nicht ganzzahlige Reglerwerte: alter Code verglich count >= min, count <= max, count === birth
+        const birthEq = birthOk ? birth : -1;
+
+        // Arbeitsliste: lebende Kacheln und die Nachbarn, in die ein Randbit hineinwirkt
+        const live = new Map();
+        const work = new Set();
+        store.forEachTile((k, t) => {
+            let any = 0;
+            for (let r = 0; r < 32; r++) any |= t[r];
+            if (any === 0) return;
+            live.set(k, t);
+        });
+        for (const [k, t] of live) {
+            work.add(k);
+            const tx = k % TILE_COLS, ty = (k - tx) / TILE_COLS;
+            let top = t[0], bot = t[31], left = 0, right = 0;
+            for (let r = 0; r < 32; r++) { left |= t[r] & 1; right |= (t[r] >>> 31) & 1; }
+            const hasTop = top !== 0, hasBot = bot !== 0;
+            const hasL = left !== 0, hasR = right !== 0;
+            if (hasL && tx > 0) work.add(k - 1);
+            if (hasR && tx < TILE_COLS - 1) work.add(k + 1);
+            if (hasTop && ty > 0) work.add(k - TILE_COLS);
+            if (hasBot && ty < TILE_COLS - 1) work.add(k + TILE_COLS);
+            if ((t[0] & 1) !== 0 && tx > 0 && ty > 0) work.add(k - TILE_COLS - 1);
+            if (((t[0] >>> 31) & 1) !== 0 && tx < TILE_COLS - 1 && ty > 0) work.add(k - TILE_COLS + 1);
+            if ((t[31] & 1) !== 0 && tx > 0 && ty < TILE_COLS - 1) work.add(k + TILE_COLS - 1);
+            if (((t[31] >>> 31) & 1) !== 0 && tx < TILE_COLS - 1 && ty < TILE_COLS - 1) work.add(k + TILE_COLS + 1);
+        }
+
+        const result = new Map();
+        const spMask = new Uint32Array(32), dieMask = new Uint32Array(32);
+        const cur = new Uint32Array(34 * 3);       // Zeilen mit je einer Zeile Rand oben/unten: [links | mitte | rechts]
+        const get = (k) => live.get(k) || ZERO;
+        let count = 0;
+
+        for (const k of work) {
+            const tx = k % TILE_COLS, ty = (k - tx) / TILE_COLS;
+            const has = (dx, dy) => {
+                const x = tx + dx, y = ty + dy;
+                if (x < 0 || y < 0 || x >= TILE_COLS || y >= TILE_COLS) return ZERO;
+                return get(k + dy * TILE_COLS + dx);
+            };
+            const C = get(k);
+            const N = has(0, -1), S = has(0, 1), Wt = has(-1, 0), Et = has(1, 0);
+            const NW = has(-1, -1), NE = has(1, -1), SW = has(-1, 1), SE = has(1, 1);
+
+            // Zeile y (-1..32) als Tripel (mitte, westlicher-Nachbarbit-Vektor, oestlicher) aufbauen
+            // mitte(r), W(r) = Wert der Zelle links, E(r) = Wert der Zelle rechts
+            const mid = new Uint32Array(34), west = new Uint32Array(34), east = new Uint32Array(34);
+            for (let i = 0; i < 34; i++) {
+                const r = i - 1;
+                let m, wl, er;   // m = Zeile in dieser Kachel, wl = linke Kachel dieselbe Zeile, er = rechte Kachel
+                if (r < 0) { m = N[31]; wl = NW[31]; er = NE[31]; }
+                else if (r > 31) { m = S[0]; wl = SW[0]; er = SE[0]; }
+                else { m = C[r]; wl = Wt[r]; er = Et[r]; }
+                mid[i] = m;
+                west[i] = (m << 1) | (wl >>> 31);
+                east[i] = (m >>> 1) | ((er & 1) << 31);
+            }
+
+            const out = new Uint32Array(32);
+            let any = 0;
+            const needSp = pSp > 0, needDie = pDie > 0;
+            if (needSp) randomMask(spMask, pSp, rng);
+            if (needDie) randomMask(dieMask, pDie, rng);
+            for (let r = 0; r < 32; r++) {
+                const u = r, m = r + 1, d = r + 2;
+                // Zeilensumme oben (3 Bits), unten (3 Bits), mitte (2 Bits)
+                const a = west[u], b = mid[u], c = east[u];
+                const s1 = a ^ b ^ c, c1 = (a & b) | (c & (a ^ b));
+                const e = west[d], f = mid[d], g = east[d];
+                const s2 = e ^ f ^ g, c2 = (e & f) | (g & (e ^ f));
+                const h = west[m], i2 = east[m];
+                const s3 = h ^ i2, c3 = h & i2;
+                const n0 = s1 ^ s2 ^ s3;
+                const k1 = (s1 & s2) | (s3 & (s1 ^ s2));
+                const uu = c1 ^ c2, vv = c3 ^ k1;
+                const n1 = uu ^ vv;
+                const x1 = c1 & c2, x2 = c3 & k1, x3 = uu & vv;
+                const n2 = x1 ^ x2 ^ x3;
+                const n3 = x1 & x2;
+                const alive = mid[m];
+                const any1 = n0 | n1 | n2 | n3;
+                const nn0 = ~n0, nn1 = ~n1, nn2 = ~n2, nn3 = ~n3;
+                let born = 0, surv = 0;
+                for (let q = 1; q <= 8; q++) {
+                    const eq = ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
+                    if (q === birthEq) born = eq;
+                    if (q >= survLo && q <= survHi) surv |= eq;
+                }
+                let will = (alive & surv) | (~alive & born);
+                if (needSp) will |= spMask[r] & (alive | any1);
+                if (needDie) will &= ~(dieMask[r] & any1);
+                out[r] = will;
+                any |= will;
+            }
+            if (any !== 0) {
+                result.set(k, out);
+                for (let r = 0; r < 32; r++) count += popcount(out[r]);
+            }
+        }
+
+        // Spontanes Leben im Sichtfeld (wie vorher)
+        const total = viewport.cols * viewport.rows;
+        const expected = Math.min(total * pSp, 1000);
+        const actual = Math.floor(expected) + (rng() < (expected % 1) ? 1 : 0);
+        for (let i = 0; i < actual; i++) {
+            const col = Math.floor(rng() * viewport.cols);
+            const row = Math.floor(rng() * viewport.rows);
+            const px = Math.floor(viewport.x + col) + COORD_OFFSET, py = Math.floor(viewport.y + row) + COORD_OFFSET;
+            if (px < 0 || py < 0 || px >= 0x200000 || py >= 0x200000) continue;
+            const k = tileKey(px >> 5, py >> 5);
+            let t = result.get(k);
+            if (t === undefined) { t = new Uint32Array(32); result.set(k, t); }
+            const bit = 1 << (px & 31), r = py & 31;
+            if ((t[r] & bit) === 0) { t[r] |= bit; count++; }
+        }
+        const next = new CellStore();
+        const list = Array.from(result.keys()).sort((a, b) => a - b);
+        const keys = new Uint32Array(list.length), data = new Uint32Array(list.length * 32);
+        for (let i = 0; i < list.length; i++) { keys[i] = list[i]; data.set(result.get(list[i]), i * 32); }
+        next.snapKeys = keys; next.snapData = data; next.size = count;
+        return next;
+    }
+
+    const api = { CellStore, step, cellKey, parseKey, COORD_OFFSET };
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    else root.LifeCore = api;
+})(typeof self !== 'undefined' ? self : this);
+
 tools/live-reload.js
 // Dev-only Live-Reload: pollt /_devmtime.php alle 2s. Das Script liefert den
 // neuesten mtime über ALLE web-Dateien im dev-Tree → egal welche Datei du
@@ -100025,22 +100363,11 @@ tools/workers/game0f1ife-worker.js
  * damit das UI flüssig bleibt.
  */
 
-// === KOORDINATEN-SYSTEM (muss mit Hauptthread übereinstimmen) ===
-const COORD_OFFSET = 0x100000;  // 2^20
-const COORD_RANGE = 0x200000;   // 2^21
-
-function cellKey(x, y) {
-    return (x + COORD_OFFSET) + (y + COORD_OFFSET) * COORD_RANGE;
-}
-
-function parseKey(key) {
-    const xOffset = key % COORD_RANGE;
-    const yOffset = Math.floor(key / COORD_RANGE);
-    return [xOffset - COORD_OFFSET, yOffset - COORD_OFFSET];
-}
+importScripts('/tools/life-core.js');
+const { CellStore, step } = LifeCore;
 
 // === SIMULATION STATE ===
-let cells = new Set();
+let cells = new CellStore();
 let config = {
     birthCount: 3,
     survivalMin: 2,
@@ -100050,71 +100377,16 @@ let config = {
 };
 let viewport = { x: 0, y: 0, cols: 100, rows: 100 };
 
-// === BATCH-NACHBAR-COUNTING ALGORITHMUS ===
-function nextGeneration() {
-    const neighborCount = new Map();
-    
-    // Phase 1: Für jede lebende Zelle, inkrementiere Count bei allen 8 Nachbarn
-    for (const key of cells) {
-        const [x, y] = parseKey(key);
-        
-        for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                if (dx === 0 && dy === 0) continue;
-                const nkey = cellKey(x + dx, y + dy);
-                neighborCount.set(nkey, (neighborCount.get(nkey) || 0) + 1);
-            }
-        }
-    }
-    
-    // Phase 2: Entscheide für jede relevante Zelle ob sie lebt
-    const newCells = new Set();
-    
-    for (const [key, count] of neighborCount) {
-        const alive = cells.has(key);
-        let willLive = false;
-        
-        if (alive) {
-            willLive = count >= config.survivalMin && count <= config.survivalMax;
-        } else {
-            willLive = count === config.birthCount;
-        }
-        
-        if (!willLive && Math.random() < config.spontaneousLife) {
-            willLive = true;
-        }
-        if (willLive && Math.random() < config.randomDeath) {
-            willLive = false;
-        }
-        
-        if (willLive) {
-            newCells.add(key);
-        }
-    }
-    
-    // Phase 3: Lebende Zellen mit 0 Nachbarn
-    for (const key of cells) {
-        if (!neighborCount.has(key)) {
-            if (Math.random() < config.spontaneousLife) {
-                newCells.add(key);
-            }
-        }
-    }
-
-    // Spontanes Leben im Viewport
-    const totalCells = viewport.cols * viewport.rows;
-    const expectedCount = Math.min(totalCells * config.spontaneousLife, 1000);
-    const actualCount = Math.floor(expectedCount) + (Math.random() < (expectedCount % 1) ? 1 : 0);
-
-    for (let i = 0; i < actualCount; i++) {
-        const col = Math.floor(Math.random() * viewport.cols);
-        const row = Math.floor(Math.random() * viewport.rows);
-        const x = Math.floor(viewport.x + col);
-        const y = Math.floor(viewport.y + row);
-        newCells.add(cellKey(x, y));
-    }
-
-    cells = newCells;
+// Zellen als Kachel-Bitgrid (tools/life-core.js), Ergebnis geht als uebertragbarer Schnappschuss zurueck
+function postCells(generation) {
+    const snap = cells.snapshot();
+    self.postMessage({
+        type: 'cells',
+        keys: snap.keys,
+        data: snap.data,
+        count: snap.count,
+        generation
+    }, [snap.keys.buffer, snap.data.buffer]);
 }
 
 // === MESSAGE HANDLING ===
@@ -100123,7 +100395,8 @@ self.onmessage = function(e) {
     
     switch (type) {
         case 'init':
-            cells = new Set(data.cells);
+            cells = new CellStore();
+            for (const key of data.cells) { const [x, y] = LifeCore.parseKey(key); cells.add(x, y); }
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
             break;
@@ -100137,26 +100410,21 @@ self.onmessage = function(e) {
             break;
             
         case 'step':
-            nextGeneration();
-            self.postMessage({
-                type: 'cells',
-                cells: Array.from(cells),
-                generation: data.generation + 1
-            });
+            cells = step(cells, config, viewport);
+            postCells(data.generation + 1);
             break;
             
         case 'setCell':
-            const key = cellKey(data.x, data.y);
             if (data.alive) {
-                cells.add(key);
+                cells.add(data.x, data.y);
             } else {
-                cells.delete(key);
+                cells.delete(data.x, data.y);
             }
             break;
             
         case 'setCells':
             for (const [x, y] of data.positions) {
-                cells.add(cellKey(x, y));
+                cells.add(x, y);
             }
             break;
             
@@ -100165,11 +100433,7 @@ self.onmessage = function(e) {
             break;
             
         case 'getCells':
-            self.postMessage({
-                type: 'cells',
-                cells: Array.from(cells),
-                generation: data.generation
-            });
+            postCells(data.generation);
             break;
     }
 };
