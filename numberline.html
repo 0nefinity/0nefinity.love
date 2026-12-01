@@ -122,12 +122,29 @@
         let timeToMinFactor = 2 * 1000;
 
         function getNumberValue(input, fallback) {
+            // Leeres oder ungueltiges Feld (auch 1e309 im number-Input) ist kein 0, sondern der Default.
+            if (input.value.trim() === '') return fallback;
             const value = Number(input.value);
             return Number.isFinite(value) ? value : fallback;
         }
 
         function formatLargeNumber(number) {
+            if (!Number.isFinite(number)) return 'Error';
             return BigInt(Math.floor(number)).toString();
+        }
+
+        // Geometrisch zwischen start und end; bei Werten <= 0 (kein Logarithmus) linear.
+        function interpolate(start, end, progress, rising) {
+            if (start > 0 && end > 0) {
+                const ratio = rising ? end / start : start / end;
+                if (Number.isFinite(ratio) && ratio > 0) {
+                    return rising
+                        ? start * Math.pow(ratio, progress)
+                        : start / Math.pow(ratio, progress);
+                }
+                return Math.exp(Math.log(start) + (Math.log(end) - Math.log(start)) * progress);
+            }
+            return start + (end - start) * progress;
         }
 
         function updateFactorDisplay() {
@@ -136,9 +153,25 @@
             const displayValue = factor >= maxValue ? '∞' : formatLargeNumber(factor);
 
             factorDisplayText.textContent = displayValue;
-            factorDisplay.style.fontSize = `${displayValue === '∞' ? infinitySize : 24}px`;
+            // Obergrenze nur Schutz: ab ca. 1e5 px braucht schon ein einzelnes Layout Sekunden, und die
+            // Schrift schrumpft ohnehin auf die Breite des Feldes (ca. 2000 px).
+            const startSize = displayValue === '∞' ? Math.min(infinitySize, 10000) : 24;
+            factorDisplay.style.fontSize = `${startSize}px`;
 
             let fontSize = parseFloat(factorDisplay.style.fontSize);
+            if (factorDisplay.scrollWidth > factorDisplay.clientWidth) {
+                // Textbreite waechst linear mit der Schrift: einmal messen, direkt in die Naehe springen,
+                // dann nur noch wenige 0,5-px-Schritte (statt tausende Layouts bei grossem ∞ size).
+                const textWidth = factorDisplayText.getBoundingClientRect().width;
+                if (textWidth > 0) {
+                    const guess = fontSize * (factorDisplay.clientWidth / textWidth);
+                    const jump = fontSize - Math.floor((fontSize - guess) / 0.5) * 0.5 + 2;
+                    if (jump < fontSize) {
+                        fontSize = jump;
+                        factorDisplay.style.fontSize = `${fontSize}px`;
+                    }
+                }
+            }
             while (factorDisplay.scrollWidth > factorDisplay.clientWidth && fontSize > 1) {
                 fontSize -= 0.5;
                 factorDisplay.style.fontSize = `${fontSize}px`;
@@ -154,11 +187,7 @@
             const targetTime = increasing ? timeToMaxFactor : timeToMinFactor;
             const progress = elapsedTime / targetTime;
 
-            if (increasing) {
-                factor = factorStart * Math.pow(factorEnd / factorStart, progress);
-            } else {
-                factor = factorStart / Math.pow(factorStart / factorEnd, progress);
-            }
+            factor = interpolate(factorStart, factorEnd, progress, increasing);
 
             updateFactorDisplay();
 
