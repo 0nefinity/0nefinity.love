@@ -49674,23 +49674,34 @@ fun-with-circles/kreise-p5.html
             syncInputs(lineThicknessInput, lineThicknessNumber);
         }
 
+        let letztesBild = '';
+
         function draw() {
             const rootStyle = getComputedStyle(document.documentElement);
             const textColor = rootStyle.getPropertyValue('--text-color').trim();
             const bgColor = rootStyle.getPropertyValue('--bg-color').trim();
 
-            background(bgColor);
-            stroke(textColor);
-            strokeWeight(parseFloat(lineThicknessInput.value()));
-
+            const weight = parseFloat(lineThicknessInput.value());
             let numberOfCircles = int(circleCountInput.value());
             let spacing = float(circleSpacingInput.value());
 
+            // Gleiche Eingaben ergeben dasselbe Bild: nicht jede Frame neu malen
+            const bild = [textColor, bgColor, weight, numberOfCircles, spacing, width, height, pixelDensity()].join('|');
+            if (bild === letztesBild) return;
+            letztesBild = bild;
+
+            background(bgColor);
+            stroke(textColor);
+            strokeWeight(weight);
+
             let centerX = width / 2;
             let centerY = height / 2;
+            // Ringe jenseits der entferntesten Ecke sind unsichtbar, die Radien wachsen nur
+            const sichtbar = Math.hypot(centerX, centerY) + weight;
 
             for (let i = 0; i < numberOfCircles; i++) {
                 let radius = spacing * (i + 1);
+                if (radius > sichtbar) break;
                 ellipse(centerX, centerY, radius * 2, radius * 2);
             }
         }
