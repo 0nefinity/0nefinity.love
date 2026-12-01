@@ -52208,19 +52208,31 @@ identitätskrise.html
         operatorsToUse.push(operators[randomIndex]);
       }
       
-      // Operatoren von hinten nach vorne verarbeiten für korrekte Verschachtelung
-      for (let i = operatorsToUse.length - 1; i >= 0; i--) {
+      // Verschachtelung linear aufbauen: jede Schicht ist ein Praefix/Suffix um die naechste.
+      // (Ein Replace pro Schicht auf der wachsenden Gesamtzeichenkette waere quadratisch.)
+      const prefixes = [];
+      const suffixes = [];
+      let core = currentFormula;
+      for (let i = 0; i < operatorsToUse.length; i++) {
         const operator = operatorsToUse[i];
-        
-        // Spezielle Behandlung für Wurzeloperator
         if (operator.name === "√1") {
           // Wurzeln mit dem Index 1 erstellen, ähnlich wie im guten Beispiel
-          currentFormula = `<mroot>${currentFormula}<mn>1</mn></mroot>`;
-        } else {
-          // Standard-Ersetzung für andere Operatoren
-          currentFormula = operator.mathml.replace('<mi>x</mi>', currentFormula);
+          prefixes.push('<mroot>');
+          suffixes.push('<mn>1</mn></mroot>');
+          continue;
         }
+        // Standard-Ersetzung: erstes <mi>x</mi> des Operators wird durch die innere Formel ersetzt
+        const slot = operator.mathml.indexOf('<mi>x</mi>');
+        if (slot < 0) {
+          // Kein Platzhalter: der Operator verwirft alles, was innen liegt
+          core = operator.mathml;
+          break;
+        }
+        prefixes.push(operator.mathml.slice(0, slot));
+        suffixes.push(operator.mathml.slice(slot + '<mi>x</mi>'.length));
       }
+      suffixes.reverse();
+      currentFormula = prefixes.join('') + core + suffixes.join('');
       
       return currentFormula;
     }
@@ -55383,7 +55395,8 @@ kreisausdingen.html
         resizeCanvas();
 
         function draw() {
-            let count = parseInt(countNumber.value) || 0;
+            // Obergrenze = max-Attribut des Feldes; groessere Eingaben (z. B. 1000x) liessen den Tab Minuten haengen.
+            let count = Math.min(parseInt(countNumber.value) || 0, parseInt(countNumber.max) || 20000);
             let character = characterInput.value || " "; // Standard ist ein Leerzeichen
 
             // Kürzere Seite des Canvas als Basis für alle Proportionen
@@ -55496,12 +55509,22 @@ kreisausdingen.html
             // Zoom wird ausschließlich über Skalierung erledigt
             ctx.scale(zoomFactor, zoomFactor);
 
+            // Zeichen weit ausserhalb des Canvas ueberspringen (nicht im Infinite-Modus: dort ist der Text lang).
+            const cullActive = !(currentMode && currentMode.type === 'infinite');
+            const cullMargin = fontSize * (character.length + 1) * zoomFactor;
             for (let i = 0; i < count; i++) {
                 const angle = (i / count) * 2 * Math.PI - Math.PI / 2;
 
                 // Position relativ zum (0, 0)-Mittelpunkt in Weltkoordinaten
                 const x = radius * Math.cos(angle);
                 const y = radius * Math.sin(angle);
+
+                if (cullActive) {
+                    const sx = centerX + x * zoomFactor;
+                    const sy = centerY + y * zoomFactor;
+                    if (sx < -cullMargin || sx > canvas.width + cullMargin ||
+                        sy < -cullMargin || sy > canvas.height + cullMargin) continue;
+                }
 
                 ctx.save();
                 ctx.translate(x, y);
