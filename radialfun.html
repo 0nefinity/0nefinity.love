@@ -333,10 +333,14 @@
             updateAllQuadrants();
         });
     
+        // Der Browser trägt vier Quadranten mit je einem Element pro Punkt nur bis hierhin flüssig
+        const POINT_COUNT_MAX = 10000;
+    
         // Event Listener für Punktanzahl
         pointCountInput.addEventListener('input', (e) => {
             let value = parseInt(e.target.value);
             if (isNaN(value) || value < 0) value = 0; // Erlaube 0
+            value = Math.min(value, POINT_COUNT_MAX);
             settings.pointCount = value;
             pointCountInput.value = value; // Aktualisiere das Eingabefeld, falls die Eingabe angepasst wurde
             updateAllQuadrants();
@@ -430,9 +434,12 @@
         const svg = document.getElementById('svg');
         const svgContainer = svg.querySelector('g');
     
+        let svgCircleList = [];
+    
         function updateSVGPoints() {
             // Entfernen vorhandener Kreise
             svgContainer.innerHTML = '';
+            svgCircleList = [];
             
             const textColor = getCSSVariable('--text-color'); // Farbe aus CSS-Variable
     
@@ -442,6 +449,7 @@
                 circle.setAttribute('r', settings.pointSize / 1.5);
                 circle.setAttribute('fill', textColor); // Setze die Füllfarbe dynamisch
                 svgContainer.appendChild(circle);
+                svgCircleList.push(circle);
             }
         }
     
@@ -449,8 +457,7 @@
             if (settings.pointCount === 0) return; // Kein Update notwendig bei 0 Punkten
     
             const radius = settings.distance;
-            const svgCircles = svgContainer.querySelectorAll('circle');
-            svgCircles.forEach((circle, index) => {
+            svgCircleList.forEach((circle, index) => {
                 // Berechnung der gleichmäßig verteilten Winkel
                 const theta = settings.rotationDirection * (-angle + index * (360 / settings.pointCount)) * Math.PI / 180;
                 const x = radius * Math.cos(theta);
@@ -517,12 +524,10 @@
             if (settings.pointCount === 0) return; // Kein Update notwendig bei 0 Punkten
     
             const radius = settings.distance * 1.5; // Skalierung für Three.js
-            const textColor = getCSSVariable('--text-color'); // Farbe aus CSS-Variable
+            // Farbe setzen createThreeJSPoints und updatePointColors
     
-            // Aktualisiere das Material für alle Punkte
+            // Positionen aller Punkte
             points.forEach((point, index) => {
-                point.material.color.set(textColor);
-                
                 // Berechnung der gleichmäßig verteilten Winkel
                 const theta = (settings.rotationDirection * (-threeAngle + index * (360 / settings.pointCount))) * Math.PI / 180;
                 point.position.x = radius * Math.cos(theta);
