@@ -231,6 +231,8 @@
       
       // Array von zu wählenden Operatoren erstellen
       const operatorsToUse = [];
+      // Browser DOM survives ~30000 nodes (measured 10000 operators: 1.3 s); beyond it "Invalid array length"
+      operatorCount = Math.min(operatorCount, 10000);
       for (let i = 0; i < operatorCount; i++) {
         if (operators.length === 0) break;
         // Zufälligen Operator auswählen
@@ -238,19 +240,31 @@
         operatorsToUse.push(operators[randomIndex]);
       }
       
-      // Operatoren von hinten nach vorne verarbeiten für korrekte Verschachtelung
-      for (let i = operatorsToUse.length - 1; i >= 0; i--) {
+      // Verschachtelung linear aufbauen: jede Schicht ist ein Praefix/Suffix um die naechste.
+      // (Ein Replace pro Schicht auf der wachsenden Gesamtzeichenkette waere quadratisch.)
+      const prefixes = [];
+      const suffixes = [];
+      let core = currentFormula;
+      for (let i = 0; i < operatorsToUse.length; i++) {
         const operator = operatorsToUse[i];
-        
-        // Spezielle Behandlung für Wurzeloperator
         if (operator.name === "√1") {
           // Wurzeln mit dem Index 1 erstellen, ähnlich wie im guten Beispiel
-          currentFormula = `<mroot>${currentFormula}<mn>1</mn></mroot>`;
-        } else {
-          // Standard-Ersetzung für andere Operatoren
-          currentFormula = operator.mathml.replace('<mi>x</mi>', currentFormula);
+          prefixes.push('<mroot>');
+          suffixes.push('<mn>1</mn></mroot>');
+          continue;
         }
+        // Standard-Ersetzung: erstes <mi>x</mi> des Operators wird durch die innere Formel ersetzt
+        const slot = operator.mathml.indexOf('<mi>x</mi>');
+        if (slot < 0) {
+          // Operator ohne x-Slot verwirft alles, was innen liegt
+          core = operator.mathml;
+          break;
+        }
+        prefixes.push(operator.mathml.slice(0, slot));
+        suffixes.push(operator.mathml.slice(slot + '<mi>x</mi>'.length));
       }
+      suffixes.reverse();
+      currentFormula = prefixes.join('') + core + suffixes.join('');
       
       return currentFormula;
     }
