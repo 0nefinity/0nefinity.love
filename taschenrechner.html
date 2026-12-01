@@ -218,44 +218,67 @@
 
   <script>
     (function() {
-      // Formel als Array von Token (z.B. ['123', '+', '456', '×', '2'])
-      let formulaTokens = [];
+      // Formel als Text (z.B. '123 + 456 × 2') plus laufender Zwischenstand der Auswertung;
+      // jede Eingabe rechnet nur einen Schritt weiter, nie die ganze Kette neu
+      let formulaText = '';
+      let chain = newChain();
       let currentInput = '0';
       let shouldResetScreen = false;
 
       const resultEl = document.getElementById('result');
       const formulaEl = document.getElementById('formula');
 
+      // Zahl wie ein JavaScript-Literal im strict mode (führende Null wie 05 ist dort ein Fehler); sonst NaN
+      const LITERAL = /^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/;
+      function literal(s) {
+        if (!LITERAL.test(s) || /^-?0\d/.test(s)) return NaN;
+        return Number(s);
+      }
+
+      // Punkt-vor-Strich-Auswertung von links nach rechts in derselben Rechenreihenfolge wie ein JS-Ausdruck:
+      // acc = fertige Summanden, term = laufendes Produkt, mulOp = offenes × oder ÷
+      function newChain() {
+        return { count: 0, bad: false, acc: null, addOp: '+', term: null, mulOp: null };
+      }
+
+      function chainPush(c, value, op) {
+        c.count++;
+        const x = literal(value);
+        if (isNaN(x)) c.bad = true;
+        if (c.bad) return;
+        c.term = c.mulOp === null ? x : (c.mulOp === '×' ? c.term * x : c.term / x);
+        if (op === '×' || op === '÷') {
+          c.mulOp = op;
+        } else {
+          c.acc = c.acc === null ? c.term : (c.addOp === '+' ? c.acc + c.term : c.acc - c.term);
+          c.addOp = op;
+          c.term = null;
+          c.mulOp = null;
+        }
+      }
+
+      function chainValue(c, value) {
+        if (c.bad) return 'Error';
+        const x = literal(value);
+        if (isNaN(x)) return 'Error';
+        const t = c.mulOp === null ? x : (c.mulOp === '×' ? c.term * x : c.term / x);
+        const result = c.acc === null ? t : (c.addOp === '+' ? c.acc + t : c.acc - t);
+        if (!isFinite(result)) return 'Error';
+        return result;
+      }
+
       // Echtzeit-Auswertung der Formel
       function evaluateFormula() {
-        if (formulaTokens.length === 0) return parseFloat(currentInput) || 0;
-        
-        // Erstelle ausführbaren Ausdruck
-        let expr = formulaTokens.join(' ');
-        // Ersetze Unicode-Operatoren durch JavaScript-Operatoren
-        expr = expr.replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-');
-        // Aktuelle Eingabe anhängen
-        expr += ' ' + currentInput;
-        
-        try {
-          // Sicher evaluieren - nur Zahlen und Operatoren erlaubt
-          const result = Function('"use strict"; return (' + expr + ')')();
-          if (!isFinite(result) || isNaN(result)) return 'Error';
-          return result;
-        } catch (e) {
-          return 'Error';
+        if (chain.count === 0) {
+          const n = parseFloat(currentInput);
+          return isNaN(n) ? 'Error' : n;
         }
+        return chainValue(chain, currentInput);
       }
 
       function updateDisplay() {
         // Formel anzeigen: alle Tokens + aktuelle Eingabe
-        let formulaText = formulaTokens.join(' ');
-        if (formulaText) {
-          formulaText += ' ' + currentInput;
-        } else {
-          formulaText = currentInput;
-        }
-        formulaEl.textContent = formulaText;
+        formulaEl.textContent = formulaText ? formulaText + ' ' + currentInput : currentInput;
 
         // Echtzeit-Ergebnis anzeigen
         const liveResult = evaluateFormula();
@@ -277,7 +300,8 @@
 
       function clear() {
         currentInput = '0';
-        formulaTokens = [];
+        formulaText = '';
+        chain = newChain();
         shouldResetScreen = false;
         updateDisplay();
       }
@@ -328,14 +352,14 @@
 
       function percent() {
         const value = parseFloat(currentInput);
-        currentInput = (value / 100).toString();
+        currentInput = isNaN(value) ? 'Error' : (value / 100).toString();
         updateDisplay();
       }
 
       function chooseOperator(op) {
         // Aktuelle Eingabe zu Tokens hinzufügen
-        formulaTokens.push(currentInput);
-        formulaTokens.push(op);
+        formulaText = (formulaText ? formulaText + ' ' : '') + currentInput + ' ' + op;
+        chainPush(chain, currentInput, op);
         shouldResetScreen = true;
         updateDisplay();
       }
@@ -346,7 +370,8 @@
         
         // Zurücksetzen mit dem Ergebnis
         currentInput = finalResult === 'Error' ? 'Error' : finalResult.toString();
-        formulaTokens = [];
+        formulaText = '';
+        chain = newChain();
         shouldResetScreen = true;
         updateDisplay();
       }
