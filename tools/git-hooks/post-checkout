@@ -1,0 +1,4 @@
+#!/bin/bash
+# $3 = 1: branch checkout (file checkouts do not change the tree)
+[ "$3" = 1 ] || exit 0
+exec "$(dirname "$0")/rebuild-bible.sh" checkout

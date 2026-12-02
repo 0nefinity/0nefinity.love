@@ -102,15 +102,20 @@ def load_is_intern(root: Path):
 
 def tracked_files(root: Path) -> dict[str, str]:
     """Pfad -> Blob-Hash aus dem Index. Der Index ist die Quelle, nie der Arbeitsbaum (fremde ungespeicherte Aenderungen)."""
-    result = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=root, capture_output=True)
+    # BIBLE_SOURCE=HEAD: der letzte Commit statt des Index (post-merge/-checkout/-rewrite-Hooks,
+    # damit die Datei dem Commit entspricht, auch wenn der Index fremde Staging-Arbeit traegt).
+    from_head = os.environ.get("BIBLE_SOURCE") == "HEAD"
+    cmd = ["git", "ls-tree", "-r", "-z", "HEAD"] if from_head else ["git", "ls-files", "-s", "-z"]
+    result = subprocess.run(cmd, cwd=root, capture_output=True)
     if result.returncode != 0:
-        raise SystemExit(f"generate_bible_manifest: git ls-files fehlgeschlagen: {result.stderr.decode(errors='replace').strip()}")
+        raise SystemExit(f"generate_bible_manifest: {' '.join(cmd[:2])} fehlgeschlagen: {result.stderr.decode(errors='replace').strip()}")
     files: dict[str, str] = {}
     for item in result.stdout.split(b"\0"):
         if not item:
             continue
         meta, _, rel = item.decode("utf-8").partition("\t")
-        mode, blob, stage = meta.split()
+        parts = meta.split()
+        mode, blob = (parts[0], parts[2]) if from_head else (parts[0], parts[1])
         if mode == "160000":
             continue  # Submodul
         files[rel] = blob

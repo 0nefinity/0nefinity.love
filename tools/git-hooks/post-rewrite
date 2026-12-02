@@ -1,0 +1,4 @@
+#!/bin/bash
+# $1 = amend or rebase; amend needs nothing
+[ "$1" = rebase ] || exit 0
+exec "$(dirname "$0")/rebuild-bible.sh" rewrite

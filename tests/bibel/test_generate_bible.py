@@ -1,5 +1,6 @@
 """Tests for assets/bibeln/generate_bible_manifest.py (own Bible). Run: python3 tests/bibel/test_generate_bible.py"""
 import importlib.util
+import os
 import subprocess
 import tempfile
 import unittest
@@ -86,6 +87,23 @@ class BibleTests(unittest.TestCase):
         self.assertNotIn("uncommitted foreign edit", text)
         self.assertIn("gone.js\nindexed\n", text)
         self.assertNotIn("untracked.js", self.names(text))
+
+    def test_head_source_ignores_staged_work(self):
+        repo = Repo({**filler(), "a.js": "committed\n"})
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c"], cwd=repo.root, check=True)
+        (repo.root / "a.js").write_text("staged only\n", encoding="utf-8")
+        subprocess.run(["git", "add", "a.js"], cwd=repo.root, check=True)
+        old = os.environ.get("BIBLE_SOURCE")
+        os.environ["BIBLE_SOURCE"] = "HEAD"
+        try:
+            text, _, _ = repo.build()
+        finally:
+            if old is None:
+                del os.environ["BIBLE_SOURCE"]
+            else:
+                os.environ["BIBLE_SOURCE"] = old
+        self.assertIn("a.js\ncommitted\n", text)
+        self.assertNotIn("staged only", text)
 
     def test_intern_pages_excluded(self):
         files = filler()
