@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
+import os
 import re
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,33 +19,63 @@ TARGET_FONT_SIZE = 12
 LINE_HEIGHT_FACTOR = 1.2
 MONOSPACE_CHAR_WIDTH = 7.224609375
 DOCUMENT_SEPARATOR = "--------------------"
-EXCLUDED_DIRECTORY_PATHS = {
-    Path(".git"),
-    Path(".ssh"),
-    Path(".vscode"),
-    Path("assets/bibeln"),
-    Path("tools/tools"),
-}
+
+# Wird vom pre-commit-Hook (tools/git-hooks/pre-commit) bei jedem Commit neu gebaut, wenn Seiteninhalt
+# im Index liegt; von Hand: python3 assets/bibeln/generate_bible_manifest.py
+# Quelle: git ls-files (nur Eingecheckte, nie Arbeitsmuell), ohne alles, was die Seite Besuchern per
+# .htaccess verbirgt (is_intern aus tools/generate-menu.py).
+MIN_FILES = 20
+MAX_SHRINK = 0.30  # Abbruch, wenn die Bibel um mehr als 30 % schrumpft; BIBLE_ALLOW_SHRINK=1 hebt das auf
+
+EXCLUDED_DIRECTORY_PREFIXES = (
+    ".git/",
+    ".gitnexus/",
+    "assets/bibeln/",     # fremde Bibeln und diese Datei selbst
+    "fonts/",             # base64-Schriften in CSS
+    "node_modules/",
+    "profilbilder/",      # SVG/CSS mit eingebetteten Daten
+    "tools/tools/",       # Fremdbibliotheken (Pixi, Decimal, Parsedown)
+)
 EXCLUDED_FILE_PATHS = {
-    Path(".gitattributes"),
-    Path(".gitignore"),
-    Path(".gitmodules"),
-    Path(".htaccess"),
-    Path(".htpasswd"),
-    Path(".sitemap-cache"),
+    ".gitattributes",
+    ".gitignore",
+    ".gitmodules",
+    ".htaccess",
+    ".htpasswd",
+    ".sitemap-cache",
+    "includes/code-bundle.txt",             # erzeugt (generate-code-bundle.py)
+    "includes/search-index.json",           # erzeugt (generate-menu.py)
+    "includes/something-in-the-body.html",  # erzeugt (generate-menu.py)
+    "sitemap.xml",                          # erzeugt (generate-sitemap.py)
 }
 EXCLUDED_FILE_SUFFIXES = {
-    ".avif",
-    ".bmp",
-    ".gif",
-    ".ico",
-    ".jpeg",
-    ".jpg",
-    ".pdn",
-    ".png",
-    ".svg",
-    ".webp",
+    ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".pdn", ".png", ".svg", ".webp",
 }
+VENDOR_RE = re.compile(r"(^|/)vendor/")
+MINIFIED_RE = re.compile(r"\.min\.")
+COPY_RE = re.compile(r" copy( \d+)?(\.[^/]*)?$")  # Kopien: "name copy.html", "name copy 2.html", Ordner "x copy"
+TEXT_SUFFIXES = {".css", ".html", ".js", ".json", ".md", ".php", ".txt"}
+
+# Datenbloecke, die nur Token kosten. Die Seiten bleiben unveraendert, nur die Bibel kuerzt.
+DIGIT_RUN_RE = re.compile(r"\d{200,}")
+BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{400,}={0,2}")
+CHUNKED_DIGITS_RE = re.compile(r'"\d{20,}"(?:\s*\+\s*"\d{20,}")+')  # "314159..." + "265358..." (Pi in Teilstuecken)
+SVG_PATH_DATA_RE = re.compile(r'(\sd=")([^"]{600,})(")')
+PI_PREFIX = "31415926535897932384"
+
+# Privatadresse: darf nie wieder in die Bibel (Tim, 18.11.2026: Breitmar/Czaja GbR restlos aus dem Netz).
+# Die frueheren Adresszeilen sind aus der Git-Historie getilgt, deshalb steht hier keine Adresse, sondern
+# die Regel: im Impressum ist zwischen "Tim Breitmar" und "Germany" nur die oeffentliche c/o-Anschrift erlaubt.
+IMPRESSUM_NAME_LINE = "Tim Breitmar"
+IMPRESSUM_END_LINE = "Germany"
+IMPRESSUM_ALLOWED_LINES = {
+    "c/o Impressumservice Dein-Impressum",
+    "Stettiner Str. 41",
+    "35410 Hungen",
+}
+REMOVED_PLACEHOLDER_RE = re.compile(r"^[ \t]*\[(Adresse|Ort) entfernt\][ \t]*\n", re.MULTILINE)
+FORBIDDEN_LINE_RE = re.compile(r"Czaja|Breitmar\s*/")
+FORBIDDEN_FINAL_RE = re.compile(r"Czaja|Breitmar\s*/|\[(Adresse|Ort) entfernt\]")
 
 
 def round_float(value: float, digits: int = 4) -> float:
@@ -56,65 +90,187 @@ def normalize_text(raw_text: str) -> str:
     return re.sub(r"\s+", " ", raw_text.replace("\ufeff", "")).strip()
 
 
-def is_excluded_project_path(path: Path) -> bool:
-    relative_path = path.relative_to(PROJECT_ROOT)
-    if any(relative_path == excluded or excluded in relative_path.parents for excluded in EXCLUDED_DIRECTORY_PATHS):
+def load_is_intern(root: Path):
+    path = root / "tools" / "generate-menu.py"
+    spec = importlib.util.spec_from_file_location("generate_menu", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"generate_bible_manifest: {path} nicht ladbar (is_intern fehlt)")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_intern
+
+
+def tracked_files(root: Path) -> list[str]:
+    result = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True)
+    if result.returncode != 0:
+        raise SystemExit(f"generate_bible_manifest: git ls-files fehlgeschlagen: {result.stderr.decode(errors='replace').strip()}")
+    return [item.decode("utf-8") for item in result.stdout.split(b"\0") if item]
+
+
+def is_excluded_project_path(rel: str, is_intern) -> bool:
+    if rel in EXCLUDED_FILE_PATHS or rel.startswith(EXCLUDED_DIRECTORY_PREFIXES):
         return True
-
-    if relative_path in EXCLUDED_FILE_PATHS:
+    name = rel.rsplit("/", 1)[-1]
+    if name == ".env" or name.startswith(".env."):
         return True
-
-    if relative_path.name == ".env" or relative_path.name.startswith(".env."):
+    if os.path.splitext(name)[1].lower() in EXCLUDED_FILE_SUFFIXES:
         return True
+    if VENDOR_RE.search(rel) or MINIFIED_RE.search(name):
+        return True
+    if any(COPY_RE.search(part) for part in rel.split("/")):
+        return True
+    return bool(is_intern(rel))
 
-    return any(part.startswith(".") for part in relative_path.parts[:-1])
+
+def _digits_placeholder(match: re.Match) -> str:
+    run = match.group()
+    what = "Ziffern von Pi" if run.startswith(PI_PREFIX) else "Ziffern"
+    return f"[… {len(run)} {what} ausgelassen …]"
 
 
-def read_project_text(path: Path) -> str | None:
-    if path.suffix.lower() in EXCLUDED_FILE_SUFFIXES:
-        return None
+def omit_data_blocks(text: str) -> tuple[str, int]:
+    """Ersetzt reine Datenblöcke (Ziffernfolgen, Base64, SVG-Pfaddaten) durch einen kurzen Platzhalter."""
+    count = 0
 
+    def digits(match: re.Match) -> str:
+        nonlocal count
+        count += 1
+        return _digits_placeholder(match)
+
+    def base64(match: re.Match) -> str:
+        nonlocal count
+        count += 1
+        return f"[… {len(match.group())} Zeichen Base64-Daten ausgelassen …]"
+
+    def path_data(match: re.Match) -> str:
+        nonlocal count
+        count += 1
+        return f"{match.group(1)}[… {len(match.group(2))} Zeichen Pfaddaten ausgelassen …]{match.group(3)}"
+
+    def chunked(match: re.Match) -> str:
+        nonlocal count
+        total = sum(len(part) for part in re.findall(r"\d+", match.group()))
+        if total < 200:
+            return match.group()
+        count += 1
+        what = "Ziffern von Pi" if re.search(r"\d+", match.group()).group().startswith(PI_PREFIX[:10]) else "Ziffern"
+        return f'"[… {total} {what} ausgelassen …]"'
+
+    text = CHUNKED_DIGITS_RE.sub(chunked, text)
+    text = DIGIT_RUN_RE.sub(digits, text)
+    text = BASE64_RUN_RE.sub(base64, text)
+    text = SVG_PATH_DATA_RE.sub(path_data, text)
+    return text, count
+
+
+def scrub_private_address(rel: str, text: str) -> tuple[str, list[str]]:
+    """Entfernt Privatadressen-Reste und warnt laut, was entfernt wurde (nie still)."""
+    notes: list[str] = []
+    cleaned = REMOVED_PLACEHOLDER_RE.sub("", text)
+    if cleaned != text:
+        notes.append(f"{rel}: Platzhalterzeilen der entfernten Adresse gestrichen")
+
+    lines = cleaned.split("\n")
+    kept: list[str] = []
+    in_block = False
+    for line in lines:
+        stripped = line.strip()
+        if FORBIDDEN_LINE_RE.search(line):
+            notes.append(f"{rel}: Zeile mit gesperrtem Namen entfernt")
+            continue
+        if in_block:
+            if stripped == IMPRESSUM_END_LINE:
+                in_block = False
+            elif stripped and stripped not in IMPRESSUM_ALLOWED_LINES:
+                notes.append(f"{rel}: unerlaubte Zeile im Impressum-Anschriftsblock entfernt")
+                continue
+        elif stripped == IMPRESSUM_NAME_LINE and rel == "impressum-und-datenschutz.html":
+            in_block = True
+        kept.append(line)
+    return "\n".join(kept), notes
+
+
+def read_project_text(path: Path, rel: str) -> str | None:
     try:
         raw_bytes = path.read_bytes()
-    except OSError:
-        return None
+    except OSError as error:
+        raise SystemExit(f"generate_bible_manifest: {rel} nicht lesbar: {error}")
 
     if b"\x00" in raw_bytes:
         return None
 
     try:
-        return raw_bytes.decode("utf-8")
-    except UnicodeDecodeError:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as error:
+        if path.suffix.lower() in TEXT_SUFFIXES:
+            raise SystemExit(f"generate_bible_manifest: {rel} ist kein UTF-8: {error}")
         return None
 
+    return text.removeprefix("﻿").replace("\r\n", "\n").replace("\r", "\n")
 
-def build_project_bible_text() -> tuple[str, int]:
+
+def build_project_bible_text(root: Path = PROJECT_ROOT, is_intern=None) -> tuple[str, int, list[str]]:
+    if is_intern is None:
+        is_intern = load_is_intern(root)
+
     documents: list[str] = []
+    notes: list[str] = []
+    omitted_blocks = 0
     included_count = 0
 
-    for path in sorted(PROJECT_ROOT.rglob("*"), key=lambda item: item.relative_to(PROJECT_ROOT).as_posix().lower()):
-        if not path.is_file() or is_excluded_project_path(path):
+    candidates = [rel for rel in tracked_files(root) if not is_excluded_project_path(rel, is_intern)]
+    for rel in sorted(candidates, key=lambda item: (item.lower(), item)):
+        path = root / rel
+        if not path.is_file():
+            continue  # im Index, im Arbeitsbaum geloescht (noch nicht committet)
+
+        text = read_project_text(path, rel)
+        if text is None:
             continue
 
-        raw_text = read_project_text(path)
-        if raw_text is None:
-            continue
+        text, file_notes = scrub_private_address(rel, text)
+        notes.extend(file_notes)
+        text, blocks = omit_data_blocks(text)
+        omitted_blocks += blocks
 
-        relative_path = path.relative_to(PROJECT_ROOT).as_posix()
-        document = f"{relative_path}\n{raw_text}"
-        if not raw_text.endswith("\n"):
+        document = f"{rel}\n{text}"
+        if not text.endswith("\n"):
             document += "\n"
         document += f"{DOCUMENT_SEPARATOR}\n"
         documents.append(document)
         included_count += 1
 
-    return "\n".join(documents), included_count
+    if included_count < MIN_FILES:
+        raise SystemExit(f"generate_bible_manifest: nur {included_count} Dateien gefunden (erwartet >= {MIN_FILES})")
+
+    bible_text = "\n".join(documents)
+    leak = FORBIDDEN_FINAL_RE.search(bible_text)
+    if leak:
+        raise SystemExit(f"generate_bible_manifest: gesperrter Text '{leak.group()}' in der Bibel, Abbruch")
+
+    notes.append(f"{omitted_blocks} Datenblöcke durch Platzhalter ersetzt")
+    return bible_text, included_count, notes
 
 
-def write_project_bible() -> int:
-    project_bible_text, included_count = build_project_bible_text()
-    PROJECT_BIBLE_PATH.write_text(project_bible_text, encoding="utf-8")
-    return included_count
+def write_if_changed(path: Path, data: bytes) -> bool:
+    if path.exists() and path.read_bytes() == data:
+        return False
+    path.write_bytes(data)
+    return True
+
+
+def write_project_bible() -> tuple[int, list[str]]:
+    bible_text, included_count, notes = build_project_bible_text()
+    new_bytes = bible_text.encode("utf-8")
+    if PROJECT_BIBLE_PATH.exists():
+        old_size = PROJECT_BIBLE_PATH.stat().st_size
+        if old_size > 0 and len(new_bytes) < old_size * (1 - MAX_SHRINK) and os.environ.get("BIBLE_ALLOW_SHRINK") != "1":
+            raise SystemExit(
+                f"generate_bible_manifest: Bibel schrumpft von {old_size} auf {len(new_bytes)} Bytes "
+                "(mehr als 30 %). Beabsichtigt? Dann BIBLE_ALLOW_SHRINK=1 setzen."
+            )
+    write_if_changed(PROJECT_BIBLE_PATH, new_bytes)
+    return included_count, notes
 
 
 def solve_circle_radius(text_length: int, char_width: float, line_height: float) -> int:
@@ -192,22 +348,33 @@ def build_manifest() -> dict:
         for path in sorted(BIBLES_DIR.glob("*.txt"), key=lambda item: item.name.lower())
     ]
 
+    generated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    if MANIFEST_PATH.exists():
+        try:
+            old = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise SystemExit(f"generate_bible_manifest: {MANIFEST_PATH} ist kein gueltiges JSON: {error}")
+        if old.get("items") == items:
+            generated_at = old["generatedAt"]  # gleicher Inhalt, gleiche Datei: keine Leer-Commits
+
     return {
         "version": 1,
-        "generatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "generatedAt": generated_at,
         "items": items,
     }
 
 
 def main() -> None:
-    project_file_count = write_project_bible()
+    project_file_count, notes = write_project_bible()
     manifest = build_manifest()
-    MANIFEST_PATH.write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    write_if_changed(
+        MANIFEST_PATH,
+        (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
     )
     print(f"0nefinity geschrieben: {PROJECT_BIBLE_PATH}")
     print(f"projektdateien in 0nefinity: {project_file_count}")
+    for note in notes:
+        print(f"hinweis: {note}", file=sys.stderr)
     print(f"manifest geschrieben: {MANIFEST_PATH}")
     print(f"texte: {len(manifest['items'])}")
 

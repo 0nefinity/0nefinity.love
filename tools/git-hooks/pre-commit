@@ -20,5 +20,14 @@ if echo "$staged" | grep -vE '^includes/' | grep -qE '\.(html|js|css|php|json|md
   git add includes/code-bundle.txt
 fi
 
+# Own Bible (assets/bibeln/0nefinity.txt) + manifest: whole project as one text, without foreign
+# Bibles, vendor code and data blocks (Pi digits). Generated files under includes/ and the Bible
+# folder itself do not trigger it (no self-trigger); the generator writes only when bytes change.
+# Fail loud: a generator error aborts the commit (set -e).
+if echo "$staged" | grep -vE '^(includes/|assets/bibeln/)' | grep -qE '(\.(html|js|css|php|json|md|txt)$|(^|/)[^./]+$)'; then
+  python3 assets/bibeln/generate_bible_manifest.py
+  git add assets/bibeln/0nefinity.txt assets/bibeln/bibles.json
+fi
+
 # Autofill: no password/login heuristics on non-login fields (tests/autofill/)
 python3 tests/autofill/static-check.py
