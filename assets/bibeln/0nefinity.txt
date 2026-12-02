@@ -92699,25 +92699,6 @@ tools/gif-encoder.js
 })();
 --------------------
 
-tools/git-hooks/post-checkout
-#!/bin/bash
-# $3 = 1: branch checkout (file checkouts do not change the tree)
-[ "$3" = 1 ] || exit 0
-exec "$(dirname "$0")/rebuild-bible.sh" checkout
---------------------
-
-tools/git-hooks/post-merge
-#!/bin/bash
-exec "$(dirname "$0")/rebuild-bible.sh" merge
---------------------
-
-tools/git-hooks/post-rewrite
-#!/bin/bash
-# $1 = amend or rebase; amend needs nothing
-[ "$1" = rebase ] || exit 0
-exec "$(dirname "$0")/rebuild-bible.sh" rewrite
---------------------
-
 tools/git-hooks/pre-commit
 #!/usr/bin/env bash
 set -euo pipefail
@@ -92740,9 +92721,6 @@ if echo "$staged" | grep -vE '^includes/' | grep -qE '\.(html|js|css|php|json|md
   python3 tools/generate-code-bundle.py
   git add includes/code-bundle.txt
 fi
-
-# Merge driver for the generated Bible (.gitattributes): keep our side; post-* hooks rebuild it.
-git config merge.bible.driver true
 
 # Own Bible (assets/bibeln/0nefinity.txt) + manifest: whole project as one text, without foreign
 # Bibles, vendor code and data blocks (Pi digits). Generated files under includes/ and the Bible

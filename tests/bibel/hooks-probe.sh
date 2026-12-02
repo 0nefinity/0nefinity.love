@@ -1,11 +1,11 @@
 # Probe: two branches merged and rebased in a throwaway repo; no conflict, Bible current (run: bash tests/bibel/hooks-probe.sh)
+SRC=$(cd "$(dirname "$0")/../.." && pwd)
 set -e
 S=$(mktemp -d)
 R=$S/repo; mkdir $R; cd $R
 git init -q -b main; git config user.email a@b; git config user.name t
 git config core.hooksPath tools/git-hooks
 mkdir -p tools assets/bibeln tests/autofill
-SRC=$(cd "$(dirname "$0")/../.." && pwd)
 cp -r $SRC/tools/git-hooks tools/; rm tools/git-hooks/pre-commit; cp $SRC/.htaccess .; cp $SRC/.gitattributes .
 cp $SRC/assets/bibeln/generate_bible_manifest.py assets/bibeln/
 cp $SRC/tools/generate-menu.py tools/ ; echo "print('ok')" > tests/autofill/static-check.py
