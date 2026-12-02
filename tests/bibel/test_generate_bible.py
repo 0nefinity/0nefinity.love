@@ -76,16 +76,6 @@ class BibleTests(unittest.TestCase):
             self.assertNotIn(bad, names)
         self.assertEqual(count, gbm.MIN_FILES + 1)
 
-    def test_old_test_archive_excluded(self):
-        files = filler()
-        files.update({"00_Archiv/a.html": "x", "index-old.html": "x", "0nefinity-old.js": "x",
-                      "seite-old.html": "x", "seite-test.js": "x", "tools/x-test.js": "x", "latest.html": "keep"})
-        text, _, _ = Repo(files).build()
-        names = self.names(text)
-        for bad in ("00_Archiv/a.html", "index-old.html", "0nefinity-old.js", "seite-old.html", "seite-test.js", "tools/x-test.js"):
-            self.assertNotIn(bad, names)
-        self.assertIn("latest.html", names)
-
     def test_reads_index_not_worktree(self):
         repo = Repo({**filler(), "a.js": "staged\n", "gone.js": "indexed\n"})
         (repo.root / "a.js").write_text("uncommitted foreign edit\n", encoding="utf-8")
@@ -106,30 +96,6 @@ class BibleTests(unittest.TestCase):
     def test_format(self):
         text, _, _ = Repo({**filler(), "a.js": "x=1"}).build()
         self.assertIn("a.js\nx=1\n" + gbm.DOCUMENT_SEPARATOR + "\n", text)
-
-    def test_pi_shortened(self):
-        text, _, _ = Repo({**filler(), "buyPi.html": f"<p>{PI}</p>"}).build()
-        self.assertNotIn("1415926535897932384626433832795", text)
-        self.assertIn(f"[… {len(PI)} Ziffern von Pi ausgelassen …]", text)
-
-    def test_base64_and_path_data_shortened(self):
-        b64 = "A" * 500
-        path = "M0 0L" + "1 2 " * 300
-        text, _, _ = Repo({**filler(), "x.css": f"url(data:{b64})", "y.html": f'<path d="{path}"/>'}).build()
-        self.assertNotIn(b64, text)
-        self.assertIn("Zeichen Base64-Daten ausgelassen", text)
-        self.assertIn('d="[… ', text)
-        self.assertIn('<path d="[…', text)
-
-    def test_chunked_pi_shortened(self):
-        chunks = " +\n  ".join('"' + PI[i:i + 80] + '"' for i in range(0, 320, 80))
-        text, _, _ = Repo({**filler(), "u.html": f"const R =\n  {chunks};"}).build()
-        self.assertNotIn("14159265358979323846264338327950", text)
-        self.assertIn("Ziffern von Pi ausgelassen", text)
-
-    def test_short_numbers_stay(self):
-        text, _, _ = Repo({**filler(), "z.js": "const n = 3.14159265358979;"}).build()
-        self.assertIn("3.14159265358979", text)
 
     def test_private_address_removed(self):
         impressum = (
@@ -171,10 +137,48 @@ class BibleTests(unittest.TestCase):
             self.assertFalse(gbm.write_if_changed(path, b"a"))
             self.assertTrue(gbm.write_if_changed(path, b"b"))
 
+    def test_data_blocks_and_archive_stay_complete(self):
+        b64 = "A" * 500
+        path = "M0 0L" + "1 2 " * 300
+        files = {**filler(), "buyPi.html": f"<p>{PI}</p>", "x.css": f"url(data:{b64})",
+                 "y.html": f'<path d="{path}"/>', "00_Archiv/a.html": "arch", "index-old.html": "alt",
+                 "seite-test.js": "t", "n.js": "const n = 3.14159265358979;"}
+        text, _, _ = Repo(files).build()
+        for needle in (PI, b64, path, "arch", "alt", "const n = 3.14159265358979;"):
+            self.assertIn(needle, text)
+        for name in ("00_Archiv/a.html", "index-old.html", "seite-test.js"):
+            self.assertIn(name, self.names(text))
+        self.assertNotIn("ausgelassen", text)
+
+    def test_spans_classify_pi_chunked_pi_svg_base64(self):
+        chunks = " +\n  ".join('"' + PI[i:i + 80] + '"' for i in range(0, 320, 80))
+        single = " + ".join("'" + PI[1 + i:1 + i + 40] + "'" for i in range(0, 320, 40))
+        text = (f'a "{PI}" b\n{chunks}\nc \'3.\' + {single}\n'
+                f'd="{"M0 0L" + "1 2 " * 300}" e {"B" * 500} f 3.{PI[1:]} g {"7" * 300}')
+        kinds = [k for _, _, k in gbm.data_block_spans(text)]
+        self.assertEqual(kinds.count("pi"), 4)
+        self.assertEqual(kinds.count("svg"), 1)
+        self.assertEqual(kinds.count("base64"), 1)
+        self.assertEqual(kinds.count("digits"), 1)
+
+    def test_short_numbers_not_data_blocks(self):
+        self.assertEqual(gbm.data_block_spans("const n = 3.14159265358979; x = '123456789012345678901234567890';"), [])
+
+    def test_token_measure_removes_only_pi(self):
+        spec2 = importlib.util.spec_from_file_location("bt", ROOT / "tools" / "bible-tokens.py")
+        bt = importlib.util.module_from_spec(spec2)
+        spec2.loader.exec_module(bt)
+        text = f"ab {PI} cd " + "B" * 500 + " ef"
+        result = bt.measure(text, len)
+        self.assertEqual(result["gesamt"], len(text))
+        self.assertEqual(result["ohne_pi"], len(text) - len(PI))
+        self.assertEqual(result["pi"], len(PI))
+        self.assertEqual(result["base64"], 500)
+
     def test_real_project_bible_is_clean(self):
         text = (ROOT / "assets" / "bibeln" / "0nefinity.txt").read_text(encoding="utf-8")
         self.assertIsNone(gbm.FORBIDDEN_FINAL_RE.search(text))
-        self.assertNotIn("3141592653589793238462643383279502884197169399375105820974944592", text)
+        self.assertIn("3141592653589793238462643383279502884197169399375105820974944592", text)  # Pi bleibt in der Bibel
 
 
 def tearDownModule():

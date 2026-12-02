@@ -30,7 +30,6 @@ MAX_SHRINK = 0.30  # Abbruch, wenn die Bibel um mehr als 30 % schrumpft; BIBLE_A
 EXCLUDED_DIRECTORY_PREFIXES = (
     ".git/",
     ".gitnexus/",
-    "00_Archiv/",         # Archiv, nur zum Nachschlagen (wie im Code-Bundle)
     "assets/bibeln/",     # fremde Bibeln und diese Datei selbst
     "fonts/",             # base64-Schriften in CSS
     "node_modules/",
@@ -44,8 +43,6 @@ EXCLUDED_FILE_PATHS = {
     ".htaccess",
     ".htpasswd",
     ".sitemap-cache",
-    "index-old.html",                       # ersetzte Seite (wie im Code-Bundle)
-    "0nefinity-old.js",                     # ersetzter Stand (wie im Code-Bundle)
     "includes/code-bundle.txt",             # erzeugt (generate-code-bundle.py)
     "includes/search-index.json",           # erzeugt (generate-menu.py)
     "includes/something-in-the-body.html",  # erzeugt (generate-menu.py)
@@ -57,13 +54,12 @@ EXCLUDED_FILE_SUFFIXES = {
 VENDOR_RE = re.compile(r"(^|/)vendor/")
 MINIFIED_RE = re.compile(r"\.min\.")
 COPY_RE = re.compile(r" copy( \d+)?(\.[^/]*)?$")  # Kopien: "name copy.html", "name copy 2.html", Ordner "x copy"
-OLD_TEST_RE = re.compile(r"-old\.[^./]+$|-test\.[^./]+$")  # Altstaende und Testseiten, wie im Code-Bundle
 TEXT_SUFFIXES = {".css", ".html", ".js", ".json", ".md", ".php", ".txt"}
 
-# Datenbloecke, die nur Token kosten. Die Seiten bleiben unveraendert, nur die Bibel kuerzt.
+# Datenbloecke (Pi, Base64, SVG-Pfaddaten): bleiben in der Bibel, werden nur beim Token-Messen erkannt (tools/bible-tokens.py).
 DIGIT_RUN_RE = re.compile(r"\d{200,}")
 BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{400,}={0,2}")
-CHUNKED_DIGITS_RE = re.compile(r'"\d{20,}"(?:\s*\+\s*"\d{20,}")+')  # "314159..." + "265358..." (Pi in Teilstuecken)
+CHUNKED_DIGITS_RE = re.compile(r"""(['\"])\d{20,}\1(?:\s*\+\s*(['\"])\d{20,}\2)+""")  # "314159..." + "265358..." (Pi in Teilstuecken)
 SVG_PATH_DATA_RE = re.compile(r'(\sd=")([^"]{600,})(")')
 PI_PREFIX = "31415926535897932384"
 
@@ -148,52 +144,37 @@ def is_excluded_project_path(rel: str, is_intern) -> bool:
         return True
     if os.path.splitext(name)[1].lower() in EXCLUDED_FILE_SUFFIXES:
         return True
-    if VENDOR_RE.search(rel) or MINIFIED_RE.search(name) or OLD_TEST_RE.search(name):
+    if VENDOR_RE.search(rel) or MINIFIED_RE.search(name):
         return True
     if any(COPY_RE.search(part) for part in rel.split("/")):
         return True
     return bool(is_intern(rel))
 
 
-def _digits_placeholder(match: re.Match) -> str:
-    run = match.group()
-    what = "Ziffern von Pi" if run.startswith(PI_PREFIX) else "Ziffern"
-    return f"[… {len(run)} {what} ausgelassen …]"
+def data_block_spans(text: str) -> list[tuple[int, int, str]]:
+    """Findet reine Datenblöcke als (Start, Ende, Art), Art: pi, digits, base64, svg. Nur zum Messen, die Bibel bleibt vollständig."""
+    spans: list[tuple[int, int, str]] = []
 
+    def free(start: int, end: int) -> bool:
+        return all(end <= a or start >= b for a, b, _ in spans)
 
-def omit_data_blocks(text: str) -> tuple[str, int]:
-    """Ersetzt reine Datenblöcke (Ziffernfolgen, Base64, SVG-Pfaddaten) durch einen kurzen Platzhalter."""
-    count = 0
-
-    def digits(match: re.Match) -> str:
-        nonlocal count
-        count += 1
-        return _digits_placeholder(match)
-
-    def base64(match: re.Match) -> str:
-        nonlocal count
-        count += 1
-        return f"[… {len(match.group())} Zeichen Base64-Daten ausgelassen …]"
-
-    def path_data(match: re.Match) -> str:
-        nonlocal count
-        count += 1
-        return f"{match.group(1)}[… {len(match.group(2))} Zeichen Pfaddaten ausgelassen …]{match.group(3)}"
-
-    def chunked(match: re.Match) -> str:
-        nonlocal count
-        total = sum(len(part) for part in re.findall(r"\d+", match.group()))
-        if total < 200:
-            return match.group()
-        count += 1
-        what = "Ziffern von Pi" if re.search(r"\d+", match.group()).group().startswith(PI_PREFIX[:10]) else "Ziffern"
-        return f'"[… {total} {what} ausgelassen …]"'
-
-    text = CHUNKED_DIGITS_RE.sub(chunked, text)
-    text = DIGIT_RUN_RE.sub(digits, text)
-    text = BASE64_RUN_RE.sub(base64, text)
-    text = SVG_PATH_DATA_RE.sub(path_data, text)
-    return text, count
+    for match in CHUNKED_DIGITS_RE.finditer(text):
+        groups = re.findall(r"\d+", match.group())
+        if sum(len(group) for group in groups) >= 200:
+            kind = "pi" if groups[0].startswith((PI_PREFIX[:10], PI_PREFIX[1:11])) else "digits"
+            spans.append((match.start(), match.end(), kind))
+    for match in DIGIT_RUN_RE.finditer(text):
+        if not free(match.start(), match.end()):
+            continue
+        run = match.group()
+        is_pi = run.startswith(PI_PREFIX) or (text[max(0, match.start() - 2):match.start()] == "3." and run.startswith(PI_PREFIX[1:12]))
+        spans.append((match.start(), match.end(), "pi" if is_pi else "digits"))
+    for regex, kind, group in ((BASE64_RUN_RE, "base64", 0), (SVG_PATH_DATA_RE, "svg", 2)):
+        for match in regex.finditer(text):
+            start, end = match.span(group)
+            if free(start, end):
+                spans.append((start, end, kind))
+    return sorted(spans)
 
 
 def scrub_private_address(rel: str, text: str) -> tuple[str, list[str]]:
@@ -243,7 +224,6 @@ def build_project_bible_text(root: Path = PROJECT_ROOT, is_intern=None) -> tuple
 
     documents: list[str] = []
     notes: list[str] = []
-    omitted_blocks = 0
     included_count = 0
 
     tracked = tracked_files(root)
@@ -256,8 +236,6 @@ def build_project_bible_text(root: Path = PROJECT_ROOT, is_intern=None) -> tuple
 
         text, file_notes = scrub_private_address(rel, text)
         notes.extend(file_notes)
-        text, blocks = omit_data_blocks(text)
-        omitted_blocks += blocks
 
         document = f"{rel}\n{text}"
         if not text.endswith("\n"):
@@ -274,7 +252,6 @@ def build_project_bible_text(root: Path = PROJECT_ROOT, is_intern=None) -> tuple
     if leak:
         raise SystemExit(f"generate_bible_manifest: gesperrter Text '{leak.group()}' in der Bibel, Abbruch")
 
-    notes.append(f"{omitted_blocks} Datenblöcke durch Platzhalter ersetzt")
     return bible_text, included_count, notes
 
 
