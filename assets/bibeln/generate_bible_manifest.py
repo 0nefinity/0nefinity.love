@@ -22,7 +22,7 @@ DOCUMENT_SEPARATOR = "--------------------"
 
 # Wird vom pre-commit-Hook (tools/git-hooks/pre-commit) bei jedem Commit neu gebaut, wenn Seiteninhalt
 # im Index liegt; von Hand: python3 assets/bibeln/generate_bible_manifest.py
-# Quelle: git ls-files (nur Eingecheckte, nie Arbeitsmuell), ohne alles, was die Seite Besuchern per
+# Quelle: der Git-Index (git ls-files -s + cat-file, nie der Arbeitsbaum), ohne alles, was die Seite Besuchern per
 # .htaccess verbirgt (is_intern aus tools/generate-menu.py).
 MIN_FILES = 20
 MAX_SHRINK = 0.30  # Abbruch, wenn die Bibel um mehr als 30 % schrumpft; BIBLE_ALLOW_SHRINK=1 hebt das auf
@@ -30,6 +30,7 @@ MAX_SHRINK = 0.30  # Abbruch, wenn die Bibel um mehr als 30 % schrumpft; BIBLE_A
 EXCLUDED_DIRECTORY_PREFIXES = (
     ".git/",
     ".gitnexus/",
+    "00_Archiv/",         # Archiv, nur zum Nachschlagen (wie im Code-Bundle)
     "assets/bibeln/",     # fremde Bibeln und diese Datei selbst
     "fonts/",             # base64-Schriften in CSS
     "node_modules/",
@@ -43,6 +44,8 @@ EXCLUDED_FILE_PATHS = {
     ".htaccess",
     ".htpasswd",
     ".sitemap-cache",
+    "index-old.html",                       # ersetzte Seite (wie im Code-Bundle)
+    "0nefinity-old.js",                     # ersetzter Stand (wie im Code-Bundle)
     "includes/code-bundle.txt",             # erzeugt (generate-code-bundle.py)
     "includes/search-index.json",           # erzeugt (generate-menu.py)
     "includes/something-in-the-body.html",  # erzeugt (generate-menu.py)
@@ -54,6 +57,7 @@ EXCLUDED_FILE_SUFFIXES = {
 VENDOR_RE = re.compile(r"(^|/)vendor/")
 MINIFIED_RE = re.compile(r"\.min\.")
 COPY_RE = re.compile(r" copy( \d+)?(\.[^/]*)?$")  # Kopien: "name copy.html", "name copy 2.html", Ordner "x copy"
+OLD_TEST_RE = re.compile(r"-old\.[^./]+$|-test\.[^./]+$")  # Altstaende und Testseiten, wie im Code-Bundle
 TEXT_SUFFIXES = {".css", ".html", ".js", ".json", ".md", ".php", ".txt"}
 
 # Datenbloecke, die nur Token kosten. Die Seiten bleiben unveraendert, nur die Bibel kuerzt.
@@ -100,11 +104,40 @@ def load_is_intern(root: Path):
     return module.is_intern
 
 
-def tracked_files(root: Path) -> list[str]:
-    result = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True)
+def tracked_files(root: Path) -> dict[str, str]:
+    """Pfad -> Blob-Hash aus dem Index. Der Index ist die Quelle, nie der Arbeitsbaum (fremde ungespeicherte Aenderungen)."""
+    result = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=root, capture_output=True)
     if result.returncode != 0:
         raise SystemExit(f"generate_bible_manifest: git ls-files fehlgeschlagen: {result.stderr.decode(errors='replace').strip()}")
-    return [item.decode("utf-8") for item in result.stdout.split(b"\0") if item]
+    files: dict[str, str] = {}
+    for item in result.stdout.split(b"\0"):
+        if not item:
+            continue
+        meta, _, rel = item.decode("utf-8").partition("\t")
+        mode, blob, stage = meta.split()
+        if mode == "160000":
+            continue  # Submodul
+        files[rel] = blob
+    return files
+
+
+def read_blobs(root: Path, hashes: list[str]) -> dict[str, bytes]:
+    if not hashes:
+        return {}
+    request = "".join(h + "\n" for h in hashes).encode()
+    result = subprocess.run(["git", "cat-file", "--batch"], cwd=root, input=request, capture_output=True)
+    if result.returncode != 0:
+        raise SystemExit(f"generate_bible_manifest: git cat-file fehlgeschlagen: {result.stderr.decode(errors='replace').strip()}")
+    data, pos, blobs = result.stdout, 0, {}
+    for h in hashes:
+        end = data.index(b"\n", pos)
+        header = data[pos:end].split()
+        if len(header) != 3 or header[1] != b"blob":
+            raise SystemExit(f"generate_bible_manifest: Blob {h} nicht lesbar: {data[pos:end].decode(errors='replace')}")
+        size = int(header[2])
+        blobs[h] = data[end + 1:end + 1 + size]
+        pos = end + 1 + size + 1
+    return blobs
 
 
 def is_excluded_project_path(rel: str, is_intern) -> bool:
@@ -115,7 +148,7 @@ def is_excluded_project_path(rel: str, is_intern) -> bool:
         return True
     if os.path.splitext(name)[1].lower() in EXCLUDED_FILE_SUFFIXES:
         return True
-    if VENDOR_RE.search(rel) or MINIFIED_RE.search(name):
+    if VENDOR_RE.search(rel) or MINIFIED_RE.search(name) or OLD_TEST_RE.search(name):
         return True
     if any(COPY_RE.search(part) for part in rel.split("/")):
         return True
@@ -190,19 +223,14 @@ def scrub_private_address(rel: str, text: str) -> tuple[str, list[str]]:
     return "\n".join(kept), notes
 
 
-def read_project_text(path: Path, rel: str) -> str | None:
-    try:
-        raw_bytes = path.read_bytes()
-    except OSError as error:
-        raise SystemExit(f"generate_bible_manifest: {rel} nicht lesbar: {error}")
-
+def read_project_text(raw_bytes: bytes, rel: str) -> str | None:
     if b"\x00" in raw_bytes:
         return None
 
     try:
         text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as error:
-        if path.suffix.lower() in TEXT_SUFFIXES:
+        if os.path.splitext(rel)[1].lower() in TEXT_SUFFIXES:
             raise SystemExit(f"generate_bible_manifest: {rel} ist kein UTF-8: {error}")
         return None
 
@@ -218,13 +246,11 @@ def build_project_bible_text(root: Path = PROJECT_ROOT, is_intern=None) -> tuple
     omitted_blocks = 0
     included_count = 0
 
-    candidates = [rel for rel in tracked_files(root) if not is_excluded_project_path(rel, is_intern)]
+    tracked = tracked_files(root)
+    candidates = [rel for rel in tracked if not is_excluded_project_path(rel, is_intern)]
+    blobs = read_blobs(root, [tracked[rel] for rel in candidates])
     for rel in sorted(candidates, key=lambda item: (item.lower(), item)):
-        path = root / rel
-        if not path.is_file():
-            continue  # im Index, im Arbeitsbaum geloescht (noch nicht committet)
-
-        text = read_project_text(path, rel)
+        text = read_project_text(blobs[tracked[rel]], rel)
         if text is None:
             continue
 

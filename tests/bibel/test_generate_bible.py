@@ -76,6 +76,27 @@ class BibleTests(unittest.TestCase):
             self.assertNotIn(bad, names)
         self.assertEqual(count, gbm.MIN_FILES + 1)
 
+    def test_old_test_archive_excluded(self):
+        files = filler()
+        files.update({"00_Archiv/a.html": "x", "index-old.html": "x", "0nefinity-old.js": "x",
+                      "seite-old.html": "x", "seite-test.js": "x", "tools/x-test.js": "x", "latest.html": "keep"})
+        text, _, _ = Repo(files).build()
+        names = self.names(text)
+        for bad in ("00_Archiv/a.html", "index-old.html", "0nefinity-old.js", "seite-old.html", "seite-test.js", "tools/x-test.js"):
+            self.assertNotIn(bad, names)
+        self.assertIn("latest.html", names)
+
+    def test_reads_index_not_worktree(self):
+        repo = Repo({**filler(), "a.js": "staged\n", "gone.js": "indexed\n"})
+        (repo.root / "a.js").write_text("uncommitted foreign edit\n", encoding="utf-8")
+        (repo.root / "gone.js").unlink()
+        (repo.root / "untracked.js").write_text("untracked\n", encoding="utf-8")
+        text, _, _ = repo.build()
+        self.assertIn("a.js\nstaged\n", text)
+        self.assertNotIn("uncommitted foreign edit", text)
+        self.assertIn("gone.js\nindexed\n", text)
+        self.assertNotIn("untracked.js", self.names(text))
+
     def test_intern_pages_excluded(self):
         files = filler()
         files["geheim.html"] = "x"
