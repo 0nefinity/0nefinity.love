@@ -22,7 +22,12 @@ function refStep(cells, config, viewport, rng) {
         if (willLive && rng() < config.randomDeath) willLive = false;
         if (willLive) newCells.add(key);
     }
-    for (const key of cells) if (!neighborCount.has(key) && rng() < config.spontaneousLife) newCells.add(key);
+    // Einsame Zellen (0 Nachbarn): ueberleben, wenn 0 im Ueberlebensbereich liegt
+    for (const key of cells) {
+        if (neighborCount.has(key)) continue;
+        if (0 >= config.survivalMin && 0 <= config.survivalMax) newCells.add(key);
+        else if (rng() < config.spontaneousLife) newCells.add(key);
+    }
     const total = viewport.cols * viewport.rows;
     const expected = Math.min(total * config.spontaneousLife, 1000);
     const actual = Math.floor(expected) + (rng() < (expected % 1) ? 1 : 0);
@@ -77,7 +82,7 @@ const rules = [
     { ...base, birthCount: 4, survivalMin: 1, survivalMax: 8 },
     { ...base, birthCount: 3, survivalMin: 0, survivalMax: 100 },
     { ...base, birthCount: 3, survivalMin: 1.5, survivalMax: 3.5 },
-    { ...base, birthCount: 0, survivalMin: 2, survivalMax: 3 },
+    { ...base, birthCount: 2, survivalMin: 0, survivalMax: 0 },
 ];
 // Offsets: Ursprung, Kachelgrenzen (Vielfache von 32 relativ zu OFFSET), negative Koordinaten, Weltrand
 const offs = [[0, 0], [-1, -1], [30, 30], [-33, 29], [-31, 62], [0x100000 - 40, 0x100000 - 40], [-0x100000 + 3, -0x100000 + 3], [0x100000 - 100, 5]];
@@ -132,5 +137,49 @@ for (const cfg of [
     assert(s.has(5, 5), 'Original unveraendert');
     t.clear(); assert.strictEqual(t.size, 0); assert(!t.has(1, 1));
     console.log('ok store');
+}
+
+// 0 ist ein gueltiger Wert: Ueberleben mit 0 Nachbarn
+{
+    const s = new CellStore();
+    s.add(3, 3);
+    const n = step(s, { ...base, survivalMin: 0, survivalMax: 3 }, vp, () => 0.5);
+    assert(n.has(3, 3) && n.size === 1, 'einsame Zelle ueberlebt bei Surv Min 0');
+    const d = step(s, base, vp, () => 0.5);
+    assert.strictEqual(d.size, 0, 'einsame Zelle stirbt bei Surv Min 2');
+    console.log('ok survival 0');
+}
+
+// Geburt bei 0 Nachbarn: das ganze Sichtfeld wird lebendig (die Welt ist unendlich, gerechnet wird das Sichtbare)
+{
+    const s = new CellStore();
+    const view = { x: -5, y: -7, cols: 40, rows: 20 };
+    const n = step(s, { ...base, birthCount: 0 }, view, () => 0.5);
+    for (let y = view.y; y < view.y + view.rows; y++) {
+        for (let x = view.x; x < view.x + view.cols; x++) assert(n.has(x, y), `B0: ${x},${y} lebt`);
+    }
+    // weit weg vom Sichtfeld und von lebenden Zellen bleibt es leer
+    assert(!n.has(5000, 5000), 'B0 rechnet nicht die ganze Welt');
+    console.log('ok birth 0');
+}
+
+// Kein Weltrand: was rechts hinauslaeuft, kommt links wieder herein (Torus, nichts verschwindet still)
+{
+    const W = 0x200000, OFF = 0x100000;
+    // Glider laeuft nach rechts unten; startet knapp vor dem rechten/unteren Rand
+    let s = new CellStore();
+    for (const [x, y] of P.glider) s.add(OFF - 6 + x, OFF - 6 + y);
+    for (let g = 0; g < 400; g++) {
+        s = step(s, base, vp, () => 0.5);
+        assert.strictEqual(s.size, 5, `Glider gen ${g + 1} hat ${s.size} Zellen`);
+    }
+    // nach 400 Generationen ist er 100 Zellen weiter, also ueber den Rand bei ~ -OFF + 94
+    const ks = s.keys().map(parseKey);
+    for (const [x, y] of ks) assert(x < -OFF + 200 && y < -OFF + 200, `Glider auf der anderen Seite: ${x},${y}`);
+    // has/add sind periodisch: dieselbe Zelle unter x und x + W
+    const t = new CellStore();
+    t.add(OFF + 3, 0);
+    assert(t.has(-OFF + 3, 0) && t.has(OFF + 3 - W * 2, 0), 'Koordinaten wickeln um');
+    console.log('ok torus');
 }
 console.log('ALLE GRUEN');

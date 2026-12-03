@@ -12459,7 +12459,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `normales-mandelbrot.html` (`pass()`, `render()`, `preview()`, `keepSnap()`, `zoomAt()`) und `tools/workers/normales-mandelbrot-worker.js` (`self.onmessage`, Nachricht `{id,w,row0,row1,x0,y0,s,k,maxit}`). hardwareConcurrency-1 (max. 8) Worker rechnen z <- k z² + c in 16-Zeilen-Bändern, Mitte zuerst, grober Durchgang (step 4) dann voll; Generationszähler, Snapshot-Canvas als Vorschau, Distanzschätzung `|z| ln|z| / |dz/dc|`, Kardioiden-/Bulb-Test, adaptive maxit nach Zoomtiefe. Ausgefeilt; Worker direkt kopierbar, für andere Pixelfunktionen nur den Rechenkern tauschen.
 
 ### Game of Life unbegrenzt im Worker
-`tools/workers/game0f1ife-worker.js` (`cellKey()`, `parseKey()`, `nextGeneration()`; Nachrichten init/config/viewport/step) und `game0f1ife.html` (`initWorker`, `syncViewportToWorker`, `gameLoop()`): Sparse Set lebender Zellen (2^21-Koordinatenraum als ein Zahlenschlüssel), Nachbarzählung per Map, frei einstellbare Regeln, spontanes Leben und Zufallstod, Viewport an den Worker. Ausgefeilt; Worker direkt importierbar.
+`tools/life-core.js` (`CellStore`, `step()`, `wrap()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt 2^21 x 2^21 als Torus ohne Rand, Regeln 0..8 frei (Geburt aus 0 Nachbarn im Sichtfeld), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, Einstellungen in der URL. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`.
 
 ### Fallsand-Zellularautomat und DOM-Hindernisse
 `10sand.html` (`stepSand()`, `updateCell()`; `getUiScreenRects()`, `isCellFullyCoveredByUi()`, `clearSandUnderRect()`, `clearSandAlongRectPath()`): Fallsand auf Typed Arrays (`grid`, `glyph`, `velocity`, `obstacle`), wechselnde Scanrichtung, Hash-Zufall für die Diagonale, optionale Schwerkraft in m/s²; DOM-Rechtecke blockieren Zellen, Sand unter UI wird weggeräumt, auch entlang des Bewegungspfads. Ausgefeilt bzw. brauchbar, herauslösen.
@@ -49941,11 +49941,11 @@ game0f1ife.html
         }
         #game-canvas {
             position: fixed;
-            top: 0;
-            left: 0;
-            width: 100vw;
-            height: 100vh;
+            inset: 0;
+            width: 100%;
+            height: 100%;
             cursor: none;
+            touch-action: none;
         }
     </style>
 </head>
@@ -50103,119 +50103,137 @@ game0f1ife.html
         const state = {
             cells: new LifeCore.CellStore(),     // Kachel-Bitgrid (nur lebende Zellen)
             generation: 0,
-            viewport: { x: 0, y: 0 },  // Offset in Zellen
-            // Placement mode
-            placementMode: null,  // { patternId, pattern, rotation }
-            mouseCell: null,      // { x, y } - current cell under mouse
-            // Worker state
-            workerBusy: false,    // Verhindert Überlastung des Workers
+            viewport: { x: 0, y: 0 },  // Offset in Zellen (links oben)
+            placementMode: null,       // { pattern, rotation }
+            touchAnchor: null,         // Vorschau am Handy: Weltzelle, an der das Muster wartet
         };
-
-        // === WEB WORKER SETUP ===
-        const worker = new Worker('/tools/workers/game0f1ife-worker.js');
-
-        // Worker-Nachrichten empfangen
-        worker.onmessage = function(e) {
-            const { type, generation } = e.data;
-
-            if (type === 'cells') {
-                // Neue Zellen vom Worker übernehmen
-                state.cells = LifeCore.CellStore.fromSnapshot(e.data);
-                state.generation = generation;
-                state.workerBusy = false;
-            }
-        };
-
-        // Worker mit aktuellem State initialisieren
-        function initWorker() {
-            worker.postMessage({
-                type: 'init',
-                data: {
-                    cells: state.cells.keys(),
-                    config: {
-                        birthCount: config.birthCount,
-                        survivalMin: config.survivalMin,
-                        survivalMax: config.survivalMax,
-                        spontaneousLife: config.spontaneousLife,
-                        randomDeath: config.randomDeath,
-                    },
-                    viewport: {
-                        x: state.viewport.x,
-                        y: state.viewport.y,
-                        cols: Math.ceil(canvas.width / config.cellSize),
-                        rows: Math.ceil(canvas.height / config.cellSize),
-                    }
-                }
-            });
-        }
-
-        // Config-Änderungen an Worker senden
-        function syncConfigToWorker() {
-            worker.postMessage({
-                type: 'config',
-                data: {
-                    birthCount: config.birthCount,
-                    survivalMin: config.survivalMin,
-                    survivalMax: config.survivalMax,
-                    spontaneousLife: config.spontaneousLife,
-                    randomDeath: config.randomDeath,
-                }
-            });
-        }
-
-        // Viewport-Änderungen an Worker senden
-        function syncViewportToWorker() {
-            worker.postMessage({
-                type: 'viewport',
-                data: {
-                    x: state.viewport.x,
-                    y: state.viewport.y,
-                    cols: Math.ceil(canvas.width / config.cellSize),
-                    rows: Math.ceil(canvas.height / config.cellSize),
-                }
-            });
-        }
 
         // === CANVAS SETUP ===
         const canvas = document.getElementById('game-canvas');
         const ctx = canvas.getContext('2d');
+        let cssW = window.innerWidth, cssH = window.innerHeight, dpr = 1;
+        let dirty = true;          // neu zeichnen nur, wenn sich etwas geaendert hat
+        const touch = () => { dirty = true; };
+
+        // === WEB WORKER ===
+        // Jede Anfrage traegt seq, jede Welt ein epoch (Reset = neue Welt). Antworten aus einer alten Welt
+        // verfallen; Aenderungen, die nach einer Anfrage passiert sind, werden auf die Antwort nachgetragen.
+        let worker = null;
+        let epoch = 0, seq = 0;
+        let inFlight = null;                 // { seq, epoch } solange der Worker rechnet
+        let editsSinceStep = [];             // [x, y, alive] nach dem letzten step-Auftrag
+        let debt = 0;                        // faellige Generationen
+        const crashes = [];
+
+        function workerConfig() {
+            return {
+                birthCount: config.birthCount,
+                survivalMin: config.survivalMin,
+                survivalMax: config.survivalMax,
+                spontaneousLife: config.spontaneousLife,
+                randomDeath: config.randomDeath,
+            };
+        }
+
+        function workerViewport() {
+            return {
+                x: state.viewport.x,
+                y: state.viewport.y,
+                cols: Math.ceil(cssW / config.cellSize),
+                rows: Math.ceil(cssH / config.cellSize),
+            };
+        }
+
+        function onWorkerMessage(e) {
+            const msg = e.data;
+            if (msg.type !== 'cells' || !inFlight || msg.seq !== inFlight.seq) return;
+            inFlight = null;
+            if (msg.epoch !== epoch) return;     // Antwort aus der Welt vor dem Reset
+            state.cells = LifeCore.CellStore.fromSnapshot(msg);
+            for (const [x, y, alive] of editsSinceStep) {
+                if (alive) state.cells.add(x, y); else state.cells.delete(x, y);
+            }
+            editsSinceStep = [];
+            state.generation += msg.steps;
+            debt = Math.max(0, debt - msg.steps);
+            touch();
+        }
+
+        // Fail loud, aber wortlos: Absturz geht in die Konsole, der Worker startet mit dem aktuellen Stand neu.
+        // Stuerzt er dreimal in 10 s, bleibt das Spiel stehen und die Flaeche wird dunkel.
+        function onWorkerError(e) {
+            console.error('[game0f1ife] Worker abgestuerzt:', e.message || e);
+            if (e.preventDefault) e.preventDefault();
+            const now = performance.now();
+            crashes.push(now);
+            while (crashes.length && now - crashes[0] > 10000) crashes.shift();
+            if (crashes.length >= 3) {
+                worker.terminate();
+                worker = null;
+                inFlight = null;
+                canvas.style.opacity = '0.3';
+                console.error('[game0f1ife] Worker dreimal abgestuerzt, Simulation angehalten');
+                return;
+            }
+            startWorker();
+        }
+
+        function startWorker() {
+            if (worker) worker.terminate();
+            worker = new Worker('/tools/workers/game0f1ife-worker.js');
+            worker.onmessage = onWorkerMessage;
+            worker.onerror = onWorkerError;
+            worker.onmessageerror = onWorkerError;
+            inFlight = null;
+            editsSinceStep = [];
+            epoch++;
+            worker.postMessage({
+                type: 'init',
+                data: { snapshot: state.cells.snapshot(), config: workerConfig(), viewport: workerViewport() }
+            });
+        }
+
+        function post(msg) {
+            if (worker) worker.postMessage(msg);
+        }
+
+        function syncConfigToWorker() {
+            post({ type: 'config', data: workerConfig() });
+        }
+
+        function syncViewportToWorker() {
+            post({ type: 'viewport', data: workerViewport() });
+            touch();
+        }
+
+        function requestGenerations(n) {
+            if (!worker || inFlight) return;
+            inFlight = { seq: ++seq, epoch };
+            editsSinceStep = [];
+            worker.postMessage({ type: 'step', data: { n, seq: inFlight.seq, epoch } });
+        }
 
         function resizeCanvas() {
-            canvas.width = window.innerWidth;
-            canvas.height = window.innerHeight;
+            dpr = window.devicePixelRatio || 1;
+            cssW = window.innerWidth;
+            cssH = window.innerHeight;
+            canvas.width = Math.round(cssW * dpr);
+            canvas.height = Math.round(cssH * dpr);
             syncViewportToWorker();
         }
         resizeCanvas();
         window.addEventListener('resize', resizeCanvas);
 
         // === GRID HELPERS ===
-        // Integer-Key System: Koordinaten -2^20 bis 2^20 (~1 Million in jede Richtung)
-        // Key = (x + OFFSET) + (y + OFFSET) * RANGE
-        const COORD_OFFSET = 0x100000;  // 2^20 = 1048576
-        const COORD_RANGE = 0x200000;   // 2^21 = 2097152
-
-        function cellKey(x, y) {
-            return (x + COORD_OFFSET) + (y + COORD_OFFSET) * COORD_RANGE;
-        }
-
-        function parseKey(key) {
-            const xOffset = key % COORD_RANGE;
-            const yOffset = Math.floor(key / COORD_RANGE);
-            return [xOffset - COORD_OFFSET, yOffset - COORD_OFFSET];
-        }
-
         function isAlive(x, y) {
             return state.cells.has(x, y);
         }
 
         function setCell(x, y, alive) {
-            if (alive) {
-                state.cells.add(x, y);
-            } else {
-                state.cells.delete(x, y);
-            }
-            // Auch an Worker senden
-            worker.postMessage({ type: 'setCell', data: { x, y, alive } });
+            if (alive) state.cells.add(x, y); else state.cells.delete(x, y);
+            if (inFlight) editsSinceStep.push([x, y, alive]);
+            post({ type: 'setCell', data: { x, y, alive } });
+            touch();
         }
 
         function toggleCell(x, y) {
@@ -50233,372 +50251,314 @@ game0f1ife.html
             }
         }
 
-        function getPatternCells(pattern, rotation = 0) {
-            if (!pattern || !pattern.cells) return [];
-            return pattern.cells.map(([x, y]) => rotatePoint(x, y, rotation));
-        }
-
-        function placePattern(centerX, centerY) {
-            if (!state.placementMode) return;
-            const { pattern, rotation } = state.placementMode;
-            const cells = getPatternCells(pattern, rotation);
-
-            // Find center offset
+        // Zellen des Musters relativ zur Ankerzelle (Muster um den Anker zentriert)
+        function patternOffsets(mode) {
+            const cells = mode.pattern.cells.map(([x, y]) => rotatePoint(x, y, mode.rotation));
             const xs = cells.map(c => c[0]);
             const ys = cells.map(c => c[1]);
             const minX = Math.min(...xs), maxX = Math.max(...xs);
             const minY = Math.min(...ys), maxY = Math.max(...ys);
-            const offsetX = Math.floor((maxX - minX + 1) / 2);
-            const offsetY = Math.floor((maxY - minY + 1) / 2);
-
-            // Sammle alle Positionen für Batch-Update
-            const positions = [];
-            for (const [dx, dy] of cells) {
-                const x = centerX + dx - offsetX - minX;
-                const y = centerY + dy - offsetY - minY;
-                positions.push([x, y]);
-                // Lokales Update für sofortiges Feedback
-                state.cells.add(x, y);
-            }
-
-            // Batch-Update an Worker senden
-            worker.postMessage({ type: 'setCells', data: { positions } });
+            const offsetX = Math.floor((maxX - minX + 1) / 2) + minX;
+            const offsetY = Math.floor((maxY - minY + 1) / 2) + minY;
+            return cells.map(([dx, dy]) => [dx - offsetX, dy - offsetY]);
         }
 
-        // === SIMULATION ===
-        // Die eigentliche Berechnung läuft im Web Worker.
-        // Diese Funktion triggert nur den Worker.
-        function nextGeneration() {
-            if (state.workerBusy) return;  // Verhindere Überlastung
-
-            state.workerBusy = true;
-            worker.postMessage({
-                type: 'step',
-                data: { generation: state.generation }
-            });
+        function placePattern(centerX, centerY) {
+            if (!state.placementMode) return;
+            const positions = [];
+            for (const [dx, dy] of patternOffsets(state.placementMode)) {
+                const x = centerX + dx, y = centerY + dy;
+                positions.push([x, y]);
+                state.cells.add(x, y);
+                if (inFlight) editsSinceStep.push([x, y, true]);
+            }
+            post({ type: 'setCells', data: { positions } });
+            touch();
         }
 
         // === RENDERING ===
-        // Hilfsfunktion: Hex + Opacity zu rgba() String
-        function hexToRgba(hex, opacity = 1) {
-            const r = parseInt(hex.slice(1, 3), 16);
-            const g = parseInt(hex.slice(3, 5), 16);
-            const b = parseInt(hex.slice(5, 7), 16);
-            return `rgba(${r},${g},${b},${opacity})`;
-        }
-
-        // === GLYPH ATLAS (wie 10sand) ===
-        // Pre-rendert Glyphen in ein Cache-Canvas für schnelles drawImage()
+        // Glyph-Atlas: life, death und die Vorschau "wird zu 0" (death-Symbol in der life-Farbe)
         let glyphAtlasCanvas = null;
         let glyphAtlasCtx = null;
         let glyphCacheKey = '';
-        const GLYPH_ATLAS_SIZE = 2; // Nur 2 Glyphen: life und death
-
-        // Speichert {sx, sy} für life und death
-        let lifeGlyphRect = null;
-        let deathGlyphRect = null;
-
-        // Speichert die aktuelle Atlas-Zellgröße für korrektes drawImage
         let atlasCellSize = 0;
+        const GLYPH = { life: 0, death: 1, toZero: 2 };
 
-        function ensureGlyphAtlas() {
-            const cellSize = config.cellSize;
-            const cs = Math.ceil(cellSize);
-            const fontSize = Math.max(4, Math.min(cs * 0.9, 64));
-
-            // Cache-Key aus gerundeter Zellgröße (nicht Float!) und Style-Eigenschaften
+        function ensureGlyphAtlas(cellPx) {
+            const cs = Math.max(1, Math.ceil(cellPx));
             const key = [
-                cs, // Wichtig: gerundete Größe verwenden, nicht Float!
+                cs,
                 config.life.symbol, config.life.color, config.life.opacity, config.life.background,
                 config.death.symbol, config.death.color, config.death.opacity, config.death.background
             ].join('|');
 
             if (key === glyphCacheKey && glyphAtlasCanvas) return;
             glyphCacheKey = key;
-            atlasCellSize = cs; // Speichere die Atlas-Zellgröße
+            atlasCellSize = cs;
 
-            // Atlas erstellen/resizen
             if (!glyphAtlasCanvas) {
                 glyphAtlasCanvas = document.createElement('canvas');
                 glyphAtlasCtx = glyphAtlasCanvas.getContext('2d');
             }
-
-            glyphAtlasCanvas.width = cs * GLYPH_ATLAS_SIZE;
+            glyphAtlasCanvas.width = cs * 3;
             glyphAtlasCanvas.height = cs;
-            glyphAtlasCtx.clearRect(0, 0, glyphAtlasCanvas.width, glyphAtlasCanvas.height);
+            const a = glyphAtlasCtx;
+            a.clearRect(0, 0, glyphAtlasCanvas.width, glyphAtlasCanvas.height);
+            a.font = `${Math.max(4, Math.min(cs * 0.9, 64 * dpr))}px monospace`;
+            a.textAlign = 'center';
+            a.textBaseline = 'middle';
 
-            // Glyph 0: Life
-            const lifeX = 0;
-            if (config.life.background && config.life.background !== 'transparent') {
-                glyphAtlasCtx.fillStyle = config.life.background;
-                glyphAtlasCtx.fillRect(lifeX, 0, cs, cs);
-            }
-            glyphAtlasCtx.font = `${fontSize}px monospace`;
-            glyphAtlasCtx.textAlign = 'center';
-            glyphAtlasCtx.textBaseline = 'middle';
-            glyphAtlasCtx.fillStyle = hexToRgba(config.life.color, config.life.opacity);
-            glyphAtlasCtx.fillText(config.life.symbol, lifeX + cs / 2, cs / 2);
-            lifeGlyphRect = { sx: lifeX, sy: 0 };
-
-            // Glyph 1: Death
-            const deathX = cs;
-            if (config.death.background && config.death.background !== 'transparent') {
-                glyphAtlasCtx.fillStyle = config.death.background;
-                glyphAtlasCtx.fillRect(deathX, 0, cs, cs);
-            }
-            glyphAtlasCtx.fillStyle = hexToRgba(config.death.color, config.death.opacity);
-            glyphAtlasCtx.fillText(config.death.symbol, deathX + cs / 2, cs / 2);
-            deathGlyphRect = { sx: deathX, sy: 0 };
+            const glyph = (slot, symbol, style) => {
+                const x = slot * cs;
+                a.globalAlpha = 1;
+                if (style.background && style.background !== 'transparent') {
+                    a.fillStyle = style.background;
+                    a.fillRect(x, 0, cs, cs);
+                }
+                a.globalAlpha = style.opacity;
+                a.fillStyle = style.color;
+                a.fillText(symbol, x + cs / 2, cs / 2);
+                a.globalAlpha = 1;
+            };
+            glyph(GLYPH.life, config.life.symbol, config.life);
+            glyph(GLYPH.death, config.death.symbol, config.death);
+            glyph(GLYPH.toZero, config.death.symbol, { ...config.life, background: 'transparent' });
         }
 
-        function render() {
-            const cellSize = config.cellSize;
-            const cs = Math.ceil(cellSize);
-            const cols = Math.ceil(canvas.width / cellSize) + 1;
-            const rows = Math.ceil(canvas.height / cellSize) + 1;
-
-            // Glyph-Atlas aktualisieren wenn nötig
-            ensureGlyphAtlas();
-
-            // Atlas-Zellgröße für korrektes drawImage (Quellgröße)
+        // Zelle (x, y) in Geraetepixeln: Kanten gerundet, damit keine Luecken und Ueberlappungen entstehen
+        function drawGlyph(slot, x, y, vpX, vpY, cellPx) {
+            const x0 = Math.round((x - vpX) * cellPx), x1 = Math.round((x + 1 - vpX) * cellPx);
+            const y0 = Math.round((y - vpY) * cellPx), y1 = Math.round((y + 1 - vpY) * cellPx);
             const acs = atlasCellSize;
+            ctx.drawImage(glyphAtlasCanvas, slot * acs, 0, acs, acs, x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+        }
 
-            // Hintergrund löschen
+        // Lebende Zellen einer Kachel zeichnen, die im Bild liegen (wx, wy = Weltkoordinate der Kachelecke)
+        function drawTile(t, wx, wy, x0, y0, x1, y1, vpX, vpY, cellPx) {
+            for (let r = 0; r < 32; r++) {
+                const y = wy + r;
+                if (y < y0 || y > y1) continue;
+                let w = t[r];
+                while (w !== 0) {
+                    const c = 31 - Math.clz32(w & -w);
+                    w &= w - 1;
+                    const x = wx + c;
+                    if (x >= x0 && x <= x1) drawGlyph(GLYPH.life, x, y, vpX, vpY, cellPx);
+                }
+            }
+        }
+
+        const { COORD_OFFSET, WORLD, TILE_COLS } = LifeCore;
+        const mod = (v, m) => ((v % m) + m) % m;
+
+        function render() {
+            const cellPx = config.cellSize * dpr;
+            ensureGlyphAtlas(cellPx);
+
+            ctx.globalAlpha = 1;
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            // Viewport-Offset berechnen (korrekt für negative Werte)
-            const vpX = state.viewport.x;
-            const vpY = state.viewport.y;
-            const startX = Math.floor(vpX);
-            const startY = Math.floor(vpY);
-            // Fraktionaler Offset: immer positiv zwischen 0 und 1
-            const vpOffsetX = vpX - startX;
-            const vpOffsetY = vpY - startY;
+            const vpX = state.viewport.x, vpY = state.viewport.y;
+            const x0 = Math.floor(vpX), y0 = Math.floor(vpY);
+            const x1 = Math.floor(vpX + cssW / config.cellSize), y1 = Math.floor(vpY + cssH / config.cellSize);
 
-            // Bei sehr kleinen Zellen (<10px) nur lebende Zellen zeichnen
-            const skipDeath = cellSize < 10;
-
-            // Alle sichtbaren Zellen zeichnen
-            for (let row = 0; row < rows; row++) {
-                for (let col = 0; col < cols; col++) {
-                    const x = startX + col;
-                    const y = startY + row;
-                    const alive = isAlive(x, y);
-
-                    // Tote Zellen überspringen wenn zu klein
-                    if (!alive && skipDeath) continue;
-
-                    const screenX = (col - vpOffsetX) * cellSize;
-                    const screenY = (row - vpOffsetY) * cellSize;
-
-                    // Glyph aus Atlas zeichnen (acs = Quellgröße, cs = Zielgröße)
-                    const rect = alive ? lifeGlyphRect : deathGlyphRect;
-                    ctx.drawImage(glyphAtlasCanvas, rect.sx, rect.sy, acs, acs, screenX, screenY, cs, cs);
+            if (config.cellSize >= 10) {
+                // Grosse Zellen: wenige im Bild, jede bekommt ihr Symbol (has() trifft den Kachel-Cache)
+                for (let y = y0; y <= y1; y++) {
+                    for (let x = x0; x <= x1; x++) {
+                        drawGlyph(isAlive(x, y) ? GLYPH.life : GLYPH.death, x, y, vpX, vpY, cellPx);
+                    }
+                }
+            } else {
+                // Kleine Zellen: nur die Lebenden, Kachel fuer Kachel. Je nachdem, was weniger ist:
+                // die Kacheln im Bild abfragen oder die lebenden Kacheln durchgehen.
+                const tilesInView = (Math.floor(x1 / 32) - Math.floor(x0 / 32) + 1) * (Math.floor(y1 / 32) - Math.floor(y0 / 32) + 1);
+                const store = state.cells;
+                const liveTiles = store.snapKeys.length + store.over.size;
+                if (tilesInView <= liveTiles) {
+                    for (let ty = Math.floor(y0 / 32) * 32; ty <= y1; ty += 32) {
+                        for (let tx = Math.floor(x0 / 32) * 32; tx <= x1; tx += 32) {
+                            const px = LifeCore.wrap(tx), py = LifeCore.wrap(ty);
+                            const t = store.tile((py >> 5) * TILE_COLS + (px >> 5));
+                            if (t) drawTile(t, tx, ty, x0, y0, x1, y1, vpX, vpY, cellPx);
+                        }
+                    }
+                } else {
+                    store.forEachTile((k, t) => {
+                        const ktx = k % TILE_COLS, kty = (k - ktx) / TILE_COLS;
+                        // Weltkoordinate der Kachel, auf die Kopie des Torus gelegt, die dem Bild am naechsten ist
+                        const wx = x0 + mod(ktx * 32 - COORD_OFFSET - x0 + 32, WORLD) - 32;
+                        const wy = y0 + mod(kty * 32 - COORD_OFFSET - y0 + 32, WORLD) - 32;
+                        if (wx > x1 || wy > y1) return;
+                        drawTile(t, wx, wy, x0, y0, x1, y1, vpX, vpY, cellPx);
+                    });
                 }
             }
 
             // === GHOST PREVIEW ===
-            // Ghost rastet auf Grid ein - berechnet direkt aus Bildschirmposition
-            // Während Pan: Welt-Position bleibt fix (dragWorldPos)
-            if (mouseScreenPos) {
-                // Welt-Position: Während Drag die gespeicherte verwenden, sonst neu berechnen
-                let worldX, worldY;
-                if (isDraggingPan && dragWorldPos) {
-                    // Während Pan: Die Welt-Position bleibt konstant
-                    worldX = dragWorldPos.x;
-                    worldY = dragWorldPos.y;
-                } else {
-                    // Normal: Aus aktueller Bildschirmposition berechnen
-                    worldX = vpX + mouseScreenPos.x / cellSize;
-                    worldY = vpY + mouseScreenPos.y / cellSize;
+            // Vorschau leuchtet halb: so sieht man, was kommt, und was schon da ist
+            const anchor = ghostAnchor();
+            if (!anchor) return;
+            if (state.placementMode) {
+                ctx.globalAlpha = 0.5;
+                for (const [dx, dy] of patternOffsets(state.placementMode)) {
+                    drawGlyph(GLYPH.life, anchor.x + dx, anchor.y + dy, vpX, vpY, cellPx);
                 }
-                const gridX = Math.floor(worldX);
-                const gridY = Math.floor(worldY);
-
-                // Bildschirmposition der Grid-Zelle (eingerastet)
-                const snappedScreenX = (gridX - vpX) * cellSize;
-                const snappedScreenY = (gridY - vpY) * cellSize;
-
-                if (state.placementMode) {
-                    // Pattern-Ghost (eingerastet auf Grid)
-                    const { pattern, rotation } = state.placementMode;
-                    const cells = getPatternCells(pattern, rotation);
-
-                    // Berechne Pattern-Offset für Zentrierung (wie in placePattern)
-                    const xs = cells.map(c => c[0]);
-                    const ys = cells.map(c => c[1]);
-                    const minX = Math.min(...xs), maxX = Math.max(...xs);
-                    const minY = Math.min(...ys), maxY = Math.max(...ys);
-                    const patternOffsetX = Math.floor((maxX - minX + 1) / 2);
-                    const patternOffsetY = Math.floor((maxY - minY + 1) / 2);
-
-                    // Ghost Opacity
-                    ctx.globalAlpha = 1;
-                    for (const [dx, dy] of cells) {
-                        const cellScreenX = snappedScreenX + (dx - patternOffsetX - minX) * cellSize;
-                        const cellScreenY = snappedScreenY + (dy - patternOffsetY - minY) * cellSize;
-
-                        // Life-Glyph aus Atlas zeichnen (acs = Quellgröße, cs = Zielgröße)
-                        ctx.drawImage(glyphAtlasCanvas, lifeGlyphRect.sx, lifeGlyphRect.sy, acs, acs, cellScreenX, cellScreenY, cs, cs);
-                    }
-                    ctx.globalAlpha = 1;
-                } else {
-                    // Einzelzellen-Ghost (eingerastet auf Grid)
-                    // Prüfe ob wir noch auf der zuletzt platzierten Zelle sind
-                    const onLastPlaced = lastPlacedCell &&
-                        lastPlacedCell.x === gridX &&
-                        lastPlacedCell.y === gridY;
-
-                    // Wenn wir uns von der zuletzt platzierten Zelle wegbewegt haben, zurücksetzen
-                    if (lastPlacedCell && !onLastPlaced) {
-                        lastPlacedCell = null;
-                    }
-
-                    // Ghost nur zeigen wenn nicht auf zuletzt platzierter Zelle
-                    if (!onLastPlaced) {
-                        // Zeige was passieren würde: toggle
-                        const willBe = !isAlive(gridX, gridY);
-
-                        // Ghost Opacity
-                        ctx.globalAlpha = 1;
-                        if (willBe) {
-                            // Wird leben -> Life-Glyph anzeigen (acs = Quellgröße, cs = Zielgröße)
-                            ctx.drawImage(glyphAtlasCanvas, lifeGlyphRect.sx, lifeGlyphRect.sy, acs, acs, snappedScreenX, snappedScreenY, cs, cs);
-                        } else {
-                            // Wird sterben -> Rot-getönter Death-Glyph
-                            ctx.fillStyle = '#500';
-                            ctx.fillRect(snappedScreenX, snappedScreenY, cs, cs);
-                        }
-                        ctx.globalAlpha = 1;
-                    }
-                }
+                ctx.globalAlpha = 1;
+                return;
+            }
+            const onLastPlaced = lastPlacedCell && lastPlacedCell.x === anchor.x && lastPlacedCell.y === anchor.y;
+            if (lastPlacedCell && !onLastPlaced) lastPlacedCell = null;
+            if (onLastPlaced) return;
+            if (isAlive(anchor.x, anchor.y)) {
+                // wird zu 0: das 0-Symbol hell, wo jetzt die 1 steht
+                const ex0 = Math.round((anchor.x - vpX) * cellPx), ey0 = Math.round((anchor.y - vpY) * cellPx);
+                const ex1 = Math.round((anchor.x + 1 - vpX) * cellPx), ey1 = Math.round((anchor.y + 1 - vpY) * cellPx);
+                ctx.fillStyle = '#000';
+                ctx.fillRect(ex0, ey0, ex1 - ex0, ey1 - ey0);
+                drawGlyph(GLYPH.toZero, anchor.x, anchor.y, vpX, vpY, cellPx);
+            } else {
+                ctx.globalAlpha = 0.5;
+                drawGlyph(GLYPH.life, anchor.x, anchor.y, vpX, vpY, cellPx);
+                ctx.globalAlpha = 1;
             }
         }
 
         // === INPUT HANDLING via zoom.js ===
-        // Basis-cellSize für scale=1 (aktueller Wert)
         const baseCellSize = config.cellSize;
 
-        // Mouse tracking for ghost preview
-        // Speichert Bildschirm-Position und ob gerade gedraggt wird
         let mouseScreenPos = null;
         let isDraggingPan = false;
-        let dragWorldPos = null; // Welt-Position beim Start des Drags
-        let lastPlacedCell = null; // Zuletzt platzierte Zelle (Ghost dort nicht zeigen)
+        let dragWorldPos = null;    // Welt-Position beim Start des Drags (Vorschau bleibt waehrend Pan stehen)
+        let lastPlacedCell = null;  // Zuletzt platzierte Zelle (Ghost dort nicht zeigen)
+        let clickScreenPos = null;
+
+        function screenToCell(sx, sy) {
+            return {
+                x: Math.floor(state.viewport.x + sx / config.cellSize),
+                y: Math.floor(state.viewport.y + sy / config.cellSize)
+            };
+        }
+
+        function ghostAnchor() {
+            if (mouseScreenPos) {
+                if (isDraggingPan && dragWorldPos) return { x: Math.floor(dragWorldPos.x), y: Math.floor(dragWorldPos.y) };
+                return screenToCell(mouseScreenPos.x, mouseScreenPos.y);
+            }
+            if (state.placementMode && state.touchAnchor) return state.touchAnchor;
+            return null;
+        }
 
         canvas.addEventListener('mousemove', (e) => {
             mouseScreenPos = { x: e.clientX, y: e.clientY };
+            touch();
         });
         canvas.addEventListener('mouseleave', () => {
-            mouseScreenPos = null;
-            state.mouseCell = null;
+            if (!isDraggingPan) mouseScreenPos = null;
+            touch();
         });
 
-        // Drag-Tracking: Beim Mousedown Welt-Position und Bildschirmposition merken
-        let clickScreenPos = null; // Bildschirmposition für Klick-Erkennung
         canvas.addEventListener('mousedown', (e) => {
             if (e.button === 0) {
                 isDraggingPan = true;
                 clickScreenPos = { x: e.clientX, y: e.clientY };
-                // Welt-Position beim Drag-Start speichern
                 dragWorldPos = {
                     x: state.viewport.x + e.clientX / config.cellSize,
                     y: state.viewport.y + e.clientY / config.cellSize
                 };
             }
         });
-        window.addEventListener('mouseup', () => {
-            isDraggingPan = false;
-            // dragWorldPos und clickScreenPos werden im mouseup-Handler verwendet, dann gelöscht
-        });
-
-        // Keyboard: R = rotate, ESC = cancel placement
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'r' || e.key === 'R') {
-                if (state.placementMode) {
-                    state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
-                }
-            } else if (e.key === 'Escape') {
-                if (state.placementMode) {
-                    state.placementMode = null;
-                    // Update pattern picker UI
-                    const noneBtn = document.querySelector('.ctrl-pattern-btn.active');
-                    if (noneBtn) noneBtn.classList.remove('active');
-                    const firstBtn = document.querySelector('.ctrl-pattern-btn');
-                    if (firstBtn) firstBtn.classList.add('active');
-                }
-            }
-        });
-
-        // Klick-Erkennung (für Zellen-Toggle oder Pattern-Platzierung)
+        // Klick-Erkennung (für Zellen-Toggle oder Pattern-Platzierung); nur bei kurzem Klick (kein Pan)
         canvas.addEventListener('mouseup', (e) => {
-            // Nur bei kurzem Klick (kein Pan)
             if (clickScreenPos && dragWorldPos) {
                 const dx = Math.abs(e.clientX - clickScreenPos.x);
                 const dy = Math.abs(e.clientY - clickScreenPos.y);
-
                 if (dx < 5 && dy < 5) {
-                    // Verwende die gespeicherte Welt-Position vom Mousedown
                     const x = Math.floor(dragWorldPos.x);
                     const y = Math.floor(dragWorldPos.y);
-
                     if (state.placementMode) {
-                        // Pattern platzieren
                         placePattern(x, y);
                     } else {
-                        // Normale Zelle togglen
                         toggleCell(x, y);
-                        // Merke diese Zelle, damit Ghost nicht sofort wieder erscheint
                         lastPlacedCell = { x, y };
                     }
                 }
             }
-            // Aufräumen
+        });
+        // window nach canvas: Drag endet auch ausserhalb der Flaeche sauber
+        window.addEventListener('mouseup', (e) => {
+            isDraggingPan = false;
             clickScreenPos = null;
             dragWorldPos = null;
+            if (e.target !== canvas) mouseScreenPos = null;
+            touch();
+        });
+
+        // === PATTERN PICKER (Auswahl laeuft ueber den Picker selbst, damit Anzeige und Zustand gleich bleiben) ===
+        function deselectPattern() {
+            const none = panel.el && panel.el.querySelector('.ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn');
+            if (!none) throw new Error('game0f1ife: Pattern-Picker nicht gefunden');
+            if (state.placementMode) none.click();
+        }
+
+        function togglePause() {
+            const btn = panel.headerButtonsEl && panel.headerButtonsEl.querySelector('[title="Play/Pause"]');
+            if (!btn) throw new Error('game0f1ife: Pause-Knopf nicht gefunden');
+            btn.click();
+        }
+
+        // Keyboard: R = rotate, ESC = cancel placement, Leertaste = Pause
+        document.addEventListener('keydown', (e) => {
+            const t = e.target;
+            const typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName));
+            if (typing) return;
+            if (e.key === 'r' || e.key === 'R') {
+                if (state.placementMode) {
+                    state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
+                    touch();
+                }
+            } else if (e.key === 'Escape') {
+                deselectPattern();
+            } else if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                togglePause();
+            }
         });
 
         // Rechtsklick = Placement abbrechen
         canvas.addEventListener('contextmenu', (e) => {
             if (state.placementMode) {
                 e.preventDefault();
-                state.placementMode = null;
-                const noneBtn = document.querySelector('.ctrl-pattern-btn.active');
-                if (noneBtn) noneBtn.classList.remove('active');
-                const firstBtn = document.querySelector('.ctrl-pattern-btn');
-                if (firstBtn) firstBtn.classList.add('active');
+                deselectPattern();
             }
         });
 
-        // Touch-Klick-Erkennung
+        // Touch: Tippen schaltet eine Zelle. Mit Muster: erstes Tippen zeigt die Vorschau,
+        // Tippen auf die Vorschau setzt das Muster, Tippen daneben verschiebt sie.
         let touchClickStart = null;
         canvas.addEventListener('touchstart', (e) => {
-            if (e.touches.length === 1) {
-                touchClickStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-                // Update mouseCell for touch (konsistent mit mousemove)
-                const worldX = state.viewport.x + e.touches[0].clientX / config.cellSize;
-                const worldY = state.viewport.y + e.touches[0].clientY / config.cellSize;
-                state.mouseCell = {
-                    x: Math.floor(worldX),
-                    y: Math.floor(worldY)
-                };
-            }
+            mouseScreenPos = null;
+            touchClickStart = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
         }, { passive: true });
         canvas.addEventListener('touchend', (e) => {
-            if (touchClickStart && e.changedTouches.length === 1) {
-                const touch = e.changedTouches[0];
-                if (Math.abs(touch.clientX - touchClickStart.x) < 10 && Math.abs(touch.clientY - touchClickStart.y) < 10) {
-                    // Konsistent mit mousemove/mouseup
-                    const worldX = state.viewport.x + touch.clientX / config.cellSize;
-                    const worldY = state.viewport.y + touch.clientY / config.cellSize;
-                    const x = Math.floor(worldX);
-                    const y = Math.floor(worldY);
-
+            if (touchClickStart && e.changedTouches.length === 1 && e.touches.length === 0) {
+                const t = e.changedTouches[0];
+                if (Math.abs(t.clientX - touchClickStart.x) < 10 && Math.abs(t.clientY - touchClickStart.y) < 10) {
+                    const cell = screenToCell(t.clientX, t.clientY);
                     if (state.placementMode) {
-                        placePattern(x, y);
+                        const a = state.touchAnchor;
+                        const onGhost = a && patternOffsets(state.placementMode)
+                            .some(([dx, dy]) => Math.abs(a.x + dx - cell.x) <= 1 && Math.abs(a.y + dy - cell.y) <= 1);
+                        if (onGhost) {
+                            placePattern(a.x, a.y);
+                            state.touchAnchor = null;
+                        } else {
+                            state.touchAnchor = cell;
+                        }
+                        touch();
                     } else {
-                        toggleCell(x, y);
+                        toggleCell(cell.x, cell.y);
                     }
                 }
             }
@@ -50608,27 +50568,45 @@ game0f1ife.html
         // Zoom2D Integration
         const zoom = Zoom2D.createZoom2D({
             container: canvas,
-            // Zoom-Grenzen: scale 0.025 (cellSize 0.5) bis scale 10 (cellSize 200)
+            // Zoom-Grenzen: scale 0.025 (cellSize 0.4) bis scale 10 (cellSize 160)
             minScale: 0.025,
             maxScale: 10,
-            // Sanfterer Zoom
             wheelSpeed: 0.12,
             wheelThrottleMs: 50,
             wheelDeltaThreshold: 5,
-            // Damping für smoothes Gefühl
             enableDamping: true,
             dampingFactor: 0.15,
             // Callback statt CSS-Transform
             onTransform: ({ scale, offsetX, offsetY }) => {
-                // Scale -> cellSize
                 config.cellSize = baseCellSize * scale;
-                // Offset -> viewport (in Zellen-Koordinaten)
                 state.viewport.x = -offsetX / config.cellSize;
                 state.viewport.y = -offsetY / config.cellSize;
-                // Worker über Viewport-Änderung informieren
                 syncViewportToWorker();
             }
         });
+
+        // === EINSTELLUNGEN IN DER URL ===
+        // Vorrang URL > Voreinstellung > Code-Wert (tools/controls.js). Parameter heissen wie die Regler,
+        // so nimmt der Zuruecksetzen-Knopf sie mit weg.
+        const URL_NUMBERS = ['spontaneousLife', 'randomDeath', 'birthCount', 'survivalMin', 'survivalMax', 'speed'];
+        const urlStart = new URLSearchParams(location.search);
+        // Symbole haben keine Voreinstellung im Panel, sie kommen direkt als Startwert hinein
+        for (const k of ['life', 'death']) if (urlStart.get(k)) config[k].symbol = urlStart.get(k);
+
+        let urlTimer = 0;
+        function writeUrl() {
+            clearTimeout(urlTimer);
+            urlTimer = setTimeout(() => {
+                const u = new URL(location.href);
+                for (const k of URL_NUMBERS) {
+                    const v = config[k];
+                    if (v === panel.defaultOf(k)) u.searchParams.delete(k); else u.searchParams.set(k, String(v));
+                }
+                if (config.life.symbol === '1') u.searchParams.delete('life'); else u.searchParams.set('life', config.life.symbol);
+                if (config.death.symbol === '0') u.searchParams.delete('death'); else u.searchParams.set('death', config.death.symbol);
+                if (u.href !== location.href) history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+            }, 200);
+        }
 
         // === CONTROLS PANEL ===
         const panel = Controls.createPanel({ position: 'left' });
@@ -50638,12 +50616,25 @@ game0f1ife.html
             onChange: (v) => { config.paused = v; }
         });
 
+        // Neue Welt: Zellen und Generation weg, Ansicht bleibt, wo sie ist. Rueckgaengig holt die alte Welt zurueck.
         panel.addResetButton({
             onClick: () => {
+                const before = { snap: state.cells.snapshot(), generation: state.generation };
                 state.cells.clear();
                 state.generation = 0;
-                state.viewport = { x: 0, y: 0 };
-                worker.postMessage({ type: 'clear' });
+                state.touchAnchor = null;
+                debt = 0;
+                epoch++;
+                editsSinceStep = [];
+                post({ type: 'clear' });
+                deselectPattern();
+                touch();
+                return () => {
+                    state.cells = LifeCore.CellStore.fromSnapshot(before.snap);
+                    state.generation = before.generation;
+                    startWorker();
+                    touch();
+                };
             }
         });
 
@@ -50655,11 +50646,14 @@ game0f1ife.html
                 buttonSize: 36,
                 columns: 4,
                 onChange: (patternId, pattern) => {
-                    if (pattern) {
-                        state.placementMode = { pattern, rotation: 0 };
+                    // dasselbe Muster noch einmal antippen dreht es (am Handy gibt es kein R)
+                    if (pattern && state.placementMode && state.placementMode.pattern.id === patternId) {
+                        state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
                     } else {
-                        state.placementMode = null;
+                        state.placementMode = pattern ? { pattern, rotation: 0 } : null;
+                        if (!pattern) state.touchAnchor = null;
                     }
+                    touch();
                 }
             })
             .addDivider()
@@ -50675,6 +50669,8 @@ game0f1ife.html
                     config.life.color = v.color;
                     config.life.opacity = v.opacity;
                     config.life.background = v.background;
+                    writeUrl();
+                    touch();
                 }
             })
             .addTextStyled('death', {
@@ -50689,6 +50685,8 @@ game0f1ife.html
                     config.death.color = v.color;
                     config.death.opacity = v.opacity;
                     config.death.background = v.background;
+                    writeUrl();
+                    touch();
                 }
             })
             .addDivider()
@@ -50697,33 +50695,33 @@ game0f1ife.html
                 min: 0, max: 1, step: 0.001,
                 value: config.spontaneousLife,
                 decimals: 3,
-                onChange: (v) => { config.spontaneousLife = v; syncConfigToWorker(); }
+                onChange: (v) => { config.spontaneousLife = v; syncConfigToWorker(); writeUrl(); }
             })
             .addSlider('randomDeath', {
                 label: 'random death',
                 min: 0, max: 1, step: 0.001,
                 value: config.randomDeath,
                 decimals: 3,
-                onChange: (v) => { config.randomDeath = v; syncConfigToWorker(); }
+                onChange: (v) => { config.randomDeath = v; syncConfigToWorker(); writeUrl(); }
             })
             .addDivider()
             .addSlider('birthCount', {
                 label: 'Birth',
                 min: 0, max: 8, step: 1,
                 value: config.birthCount,
-                onChange: (v) => { config.birthCount = v; syncConfigToWorker(); }
+                onChange: (v) => { config.birthCount = v; syncConfigToWorker(); writeUrl(); }
             })
             .addSlider('survivalMin', {
                 label: 'Surv Min',
                 min: 0, max: 8, step: 1,
                 value: config.survivalMin,
-                onChange: (v) => { config.survivalMin = v; syncConfigToWorker(); }
+                onChange: (v) => { config.survivalMin = v; syncConfigToWorker(); writeUrl(); }
             })
             .addSlider('survivalMax', {
                 label: 'Surv Max',
                 min: 0, max: 8, step: 1,
                 value: config.survivalMax,
-                onChange: (v) => { config.survivalMax = v; syncConfigToWorker(); }
+                onChange: (v) => { config.survivalMax = v; syncConfigToWorker(); writeUrl(); }
             })
             .addDivider()
             .addSlider('speed', {
@@ -50731,10 +50729,10 @@ game0f1ife.html
                 min: 1, max: 9999, step: 1, grow: true,
                 value: config.speed,
                 decimals: 0,
-                onChange: (v) => { config.speed = v; }
+                onChange: (v) => { config.speed = v; writeUrl(); }
             })
             .addMetrics('stats', {
-                label: '📊 Stats',
+                label: 'Stats',
                 collapsed: false,
                 showFps: false,
                 updateInterval: 200,
@@ -50746,25 +50744,40 @@ game0f1ife.html
                 })
             });
 
-        // === GAME LOOP ===
-        let lastUpdate = 0;
-
-        // Worker initialisieren
-        initWorker();
-
-        function gameLoop(timestamp) {
-            const interval = 1000 / config.speed;
-
-            if (!config.paused && timestamp - lastUpdate >= interval) {
-                nextGeneration();
-                lastUpdate = timestamp;
-            }
-
-            render();
-            requestAnimationFrame(gameLoop);
+        // Werte aus der URL ueber die Regler einspielen (der Code-Wert bleibt die Voreinstellung fuer Zuruecksetzen)
+        for (const k of URL_NUMBERS) {
+            if (!urlStart.has(k)) continue;
+            const v = parseFloat(urlStart.get(k));
+            if (!Number.isFinite(v)) { console.error(`[game0f1ife] URL-Parameter ${k} ist keine Zahl`); continue; }
+            config[k] = v;
+            panel.set(k, v);
         }
 
+        // === GAME LOOP ===
+        startWorker();
+
+        // Speed = Generationen pro Sekunde, ohne Deckel: pro Bild so viele, wie faellig sind;
+        // der Worker rechnet sie am Stueck, bis sein Zeitbudget voll ist.
+        let lastFrame = 0;
+        function gameLoop(timestamp) {
+            const dt = lastFrame ? Math.min(timestamp - lastFrame, 250) : 0;
+            lastFrame = timestamp;
+            if (!config.paused) {
+                debt = Math.min(debt + dt * config.speed / 1000, Math.max(1, config.speed / 4));
+                if (debt >= 1) requestGenerations(Math.floor(debt));
+            } else {
+                debt = 0;
+            }
+            if (dirty) {
+                dirty = false;
+                render();
+            }
+            requestAnimationFrame(gameLoop);
+        }
         requestAnimationFrame(gameLoop);
+
+        // fuer Tests (tests/game0f1ife/run.js)
+        window.game0f1ife = { state, config, zoom, get dirty() { return dirty; } };
 
     })();
     </script>
@@ -78873,7 +78886,18 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      ro = new ResizeObserver(resize);
+      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
+      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
+      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
+      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
+      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
+      ro = new ResizeObserver(function () {
+        var pw = canvasEl.width, ph = canvasEl.height;
+        resize();
+        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
+          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
+        }
+      });
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -82925,7 +82949,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '', letzterStand = '', diagBis = {};
+  let letzterDiag = '';
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -82953,25 +82977,8 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
-    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
-    if (typeof d === 'object' && typeof d.text === 'string') {
-      const neu = (liste, feld) => {
-        if (!Array.isArray(liste)) return;
-        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
-        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
-      };
-      neu(d.rahmen, 'rahmen');
-      neu(d.ereignisse, 'ereignisse');
-      const stand = {};
-      if (d.fahrt) stand.fahrt = d.fahrt;
-      if (d.turm) stand.turm = d.turm;
-      if (Object.keys(stand).length) {
-        const st = JSON.stringify(stand);
-        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
-      }
-      d = { text: d.text };
-    }
+    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
+    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -82996,7 +83003,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);
@@ -94887,15 +94894,25 @@ tools/life-core.js
  * Rechenkern fuer game0f1ife: dichtes Bitgrid in Kacheln.
  * Eine Kachel = 32 x 32 Zellen = 32 Uint32-Zeilen, Bit c einer Zeile = Spalte c (LSB links).
  * Eine Generation rechnet 32 Zellen je Wortoperation (bit-sliced Nachbarzaehler).
- * Gleiche Regeln wie vorher: Geburt bei genau birthCount Nachbarn, Ueberleben bei
- * survivalMin..survivalMax, spontanes Leben, zufaelliger Tod, spontane Zellen im Sichtfeld.
+ * Regeln: Geburt bei genau birthCount Nachbarn, Ueberleben bei survivalMin..survivalMax
+ * (0 Nachbarn zaehlt mit), spontanes Leben, zufaelliger Tod, spontane Zellen im Sichtfeld.
+ * Die Welt hat keinen Rand: 2^21 x 2^21 Zellen, die sich zu einem Torus schliessen.
+ * Wer weit genug nach rechts geht, kommt links wieder an; das Ende ist der Anfang.
  * Laeuft im Worker (importScripts), im Hauptthread (script-Tag) und in Node (require).
  */
 (function (root) {
     'use strict';
 
-    const COORD_OFFSET = 0x100000;   // wie bisher: Koordinaten -2^20 .. 2^20
+    const COORD_OFFSET = 0x100000;   // Koordinaten -2^20 .. 2^20, danach geht es von vorn los
+    const WORLD = 0x200000;          // Umfang der Welt in Zellen
     const TILE_COLS = 0x10000;       // Kacheln je Zeile (2^21 / 32)
+    const TILE_MASK = TILE_COLS - 1;
+
+    // Zellkoordinate -> Position 0 .. WORLD-1 (periodisch)
+    function wrap(v) {
+        v = (v + COORD_OFFSET) % WORLD;
+        return v < 0 ? v + WORLD : v;
+    }
 
     // Alte Zellschluessel (x+OFF) + (y+OFF)*2^21 <-> Koordinaten
     function cellKey(x, y) { return (x + COORD_OFFSET) + (y + COORD_OFFSET) * 0x200000; }
@@ -94959,8 +94976,7 @@ tools/life-core.js
         }
 
         has(x, y) {
-            const px = x + COORD_OFFSET, py = y + COORD_OFFSET;
-            if (px < 0 || py < 0 || px >= 0x200000 || py >= 0x200000) return false;
+            const px = wrap(x), py = wrap(y);
             const t = this.tile(tileKey(px >> 5, py >> 5));
             return t !== null && (t[py & 31] >>> (px & 31) & 1) === 1;
         }
@@ -94982,16 +94998,14 @@ tools/life-core.js
         }
 
         add(x, y) {
-            const px = x + COORD_OFFSET, py = y + COORD_OFFSET;
-            if (px < 0 || py < 0 || px >= 0x200000 || py >= 0x200000) return;
+            const px = wrap(x), py = wrap(y);
             const t = this._writable(tileKey(px >> 5, py >> 5), true);
             const bit = 1 << (px & 31), r = py & 31;
             if ((t[r] & bit) === 0) { t[r] |= bit; this.size++; }
         }
 
         delete(x, y) {
-            const px = x + COORD_OFFSET, py = y + COORD_OFFSET;
-            if (px < 0 || py < 0 || px >= 0x200000 || py >= 0x200000) return;
+            const px = wrap(x), py = wrap(y);
             const k = tileKey(px >> 5, py >> 5);
             if (!this.has(x, y)) return;
             const t = this._writable(k, false);
@@ -95069,7 +95083,12 @@ tools/life-core.js
     }
 
     const ZERO = new Uint32Array(32);
-    const NB = [0, 0, 0, 0, 0, 0, 0, 0, 0];   // Nachbarkacheln (Wiederverwendung)
+    // Arbeitszeilen einer Kachel (je eine Zeile Rand oben/unten), einmal angelegt und wiederverwendet
+    const MID = new Uint32Array(34), WEST = new Uint32Array(34), EAST = new Uint32Array(34);
+    const SP_MASK = new Uint32Array(32), DIE_MASK = new Uint32Array(32);
+
+    // Nachbarkachel, die Welt schliesst sich an allen Seiten
+    function nbKey(tx, ty, dx, dy) { return ((ty + dy) & TILE_MASK) * TILE_COLS + ((tx + dx) & TILE_MASK); }
 
     /**
      * Eine Generation. cfg: birthCount, survivalMin, survivalMax, spontaneousLife, randomDeath.
@@ -95081,11 +95100,9 @@ tools/life-core.js
         const birth = cfg.birthCount, smin = cfg.survivalMin, smax = cfg.survivalMax;
         const pSp = cfg.spontaneousLife, pDie = cfg.randomDeath;
 
-        // Zaehler-Masken: nur Nachbarzahl 1..8 loest Regeln aus (wie der alte Map-Algorithmus)
-        const birthOk = Number.isInteger(birth) && birth >= 1 && birth <= 8;
-        const survLo = Math.max(1, Math.ceil(smin)), survHi = Math.min(8, Math.floor(smax));
-        // Nicht ganzzahlige Reglerwerte: alter Code verglich count >= min, count <= max, count === birth
-        const birthEq = birthOk ? birth : -1;
+        // Nachbarzahl 0..8; nicht ganzzahlige Geburt trifft nie (count === 2.5 gibt es nicht)
+        const birthEq = Number.isInteger(birth) && birth >= 0 && birth <= 8 ? birth : -1;
+        const survLo = Math.max(0, Math.ceil(smin)), survHi = Math.min(8, Math.floor(smax));
 
         // Arbeitsliste: lebende Kacheln und die Nachbarn, in die ein Randbit hineinwirkt
         const live = new Map();
@@ -95099,64 +95116,62 @@ tools/life-core.js
         for (const [k, t] of live) {
             work.add(k);
             const tx = k % TILE_COLS, ty = (k - tx) / TILE_COLS;
-            let top = t[0], bot = t[31], left = 0, right = 0;
+            let left = 0, right = 0;
             for (let r = 0; r < 32; r++) { left |= t[r] & 1; right |= (t[r] >>> 31) & 1; }
-            const hasTop = top !== 0, hasBot = bot !== 0;
-            const hasL = left !== 0, hasR = right !== 0;
-            if (hasL && tx > 0) work.add(k - 1);
-            if (hasR && tx < TILE_COLS - 1) work.add(k + 1);
-            if (hasTop && ty > 0) work.add(k - TILE_COLS);
-            if (hasBot && ty < TILE_COLS - 1) work.add(k + TILE_COLS);
-            if ((t[0] & 1) !== 0 && tx > 0 && ty > 0) work.add(k - TILE_COLS - 1);
-            if (((t[0] >>> 31) & 1) !== 0 && tx < TILE_COLS - 1 && ty > 0) work.add(k - TILE_COLS + 1);
-            if ((t[31] & 1) !== 0 && tx > 0 && ty < TILE_COLS - 1) work.add(k + TILE_COLS - 1);
-            if (((t[31] >>> 31) & 1) !== 0 && tx < TILE_COLS - 1 && ty < TILE_COLS - 1) work.add(k + TILE_COLS + 1);
+            if (left !== 0) work.add(nbKey(tx, ty, -1, 0));
+            if (right !== 0) work.add(nbKey(tx, ty, 1, 0));
+            if (t[0] !== 0) work.add(nbKey(tx, ty, 0, -1));
+            if (t[31] !== 0) work.add(nbKey(tx, ty, 0, 1));
+            if ((t[0] & 1) !== 0) work.add(nbKey(tx, ty, -1, -1));
+            if (((t[0] >>> 31) & 1) !== 0) work.add(nbKey(tx, ty, 1, -1));
+            if ((t[31] & 1) !== 0) work.add(nbKey(tx, ty, -1, 1));
+            if (((t[31] >>> 31) & 1) !== 0) work.add(nbKey(tx, ty, 1, 1));
+        }
+        // Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht
+        if (birthEq === 0 && viewport.cols > 0 && viewport.rows > 0) {
+            const x0 = wrap(Math.floor(viewport.x)) >> 5, y0 = wrap(Math.floor(viewport.y)) >> 5;
+            const nx = Math.min(TILE_COLS, Math.ceil(viewport.cols / 32) + 1);
+            const ny = Math.min(TILE_COLS, Math.ceil(viewport.rows / 32) + 1);
+            for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) work.add(nbKey(x0, y0, i, j));
         }
 
         const result = new Map();
-        const spMask = new Uint32Array(32), dieMask = new Uint32Array(32);
-        const cur = new Uint32Array(34 * 3);       // Zeilen mit je einer Zeile Rand oben/unten: [links | mitte | rechts]
         const get = (k) => live.get(k) || ZERO;
+        const needSp = pSp > 0, needDie = pDie > 0;
         let count = 0;
 
         for (const k of work) {
             const tx = k % TILE_COLS, ty = (k - tx) / TILE_COLS;
-            const has = (dx, dy) => {
-                const x = tx + dx, y = ty + dy;
-                if (x < 0 || y < 0 || x >= TILE_COLS || y >= TILE_COLS) return ZERO;
-                return get(k + dy * TILE_COLS + dx);
-            };
             const C = get(k);
-            const N = has(0, -1), S = has(0, 1), Wt = has(-1, 0), Et = has(1, 0);
-            const NW = has(-1, -1), NE = has(1, -1), SW = has(-1, 1), SE = has(1, 1);
+            const N = get(nbKey(tx, ty, 0, -1)), S = get(nbKey(tx, ty, 0, 1));
+            const Wt = get(nbKey(tx, ty, -1, 0)), Et = get(nbKey(tx, ty, 1, 0));
+            const NW = get(nbKey(tx, ty, -1, -1)), NE = get(nbKey(tx, ty, 1, -1));
+            const SW = get(nbKey(tx, ty, -1, 1)), SE = get(nbKey(tx, ty, 1, 1));
 
-            // Zeile y (-1..32) als Tripel (mitte, westlicher-Nachbarbit-Vektor, oestlicher) aufbauen
-            // mitte(r), W(r) = Wert der Zelle links, E(r) = Wert der Zelle rechts
-            const mid = new Uint32Array(34), west = new Uint32Array(34), east = new Uint32Array(34);
+            // Zeile i (= r + 1, r von -1 bis 32): mitte, Wert der Zelle links (WEST), rechts (EAST)
             for (let i = 0; i < 34; i++) {
                 const r = i - 1;
-                let m, wl, er;   // m = Zeile in dieser Kachel, wl = linke Kachel dieselbe Zeile, er = rechte Kachel
+                let m, wl, er;
                 if (r < 0) { m = N[31]; wl = NW[31]; er = NE[31]; }
                 else if (r > 31) { m = S[0]; wl = SW[0]; er = SE[0]; }
                 else { m = C[r]; wl = Wt[r]; er = Et[r]; }
-                mid[i] = m;
-                west[i] = (m << 1) | (wl >>> 31);
-                east[i] = (m >>> 1) | ((er & 1) << 31);
+                MID[i] = m;
+                WEST[i] = (m << 1) | (wl >>> 31);
+                EAST[i] = (m >>> 1) | ((er & 1) << 31);
             }
 
             const out = new Uint32Array(32);
             let any = 0;
-            const needSp = pSp > 0, needDie = pDie > 0;
-            if (needSp) randomMask(spMask, pSp, rng);
-            if (needDie) randomMask(dieMask, pDie, rng);
+            if (needSp) randomMask(SP_MASK, pSp, rng);
+            if (needDie) randomMask(DIE_MASK, pDie, rng);
             for (let r = 0; r < 32; r++) {
                 const u = r, m = r + 1, d = r + 2;
                 // Zeilensumme oben (3 Bits), unten (3 Bits), mitte (2 Bits)
-                const a = west[u], b = mid[u], c = east[u];
+                const a = WEST[u], b = MID[u], c = EAST[u];
                 const s1 = a ^ b ^ c, c1 = (a & b) | (c & (a ^ b));
-                const e = west[d], f = mid[d], g = east[d];
+                const e = WEST[d], f = MID[d], g = EAST[d];
                 const s2 = e ^ f ^ g, c2 = (e & f) | (g & (e ^ f));
-                const h = west[m], i2 = east[m];
+                const h = WEST[m], i2 = EAST[m];
                 const s3 = h ^ i2, c3 = h & i2;
                 const n0 = s1 ^ s2 ^ s3;
                 const k1 = (s1 & s2) | (s3 & (s1 ^ s2));
@@ -95165,18 +95180,18 @@ tools/life-core.js
                 const x1 = c1 & c2, x2 = c3 & k1, x3 = uu & vv;
                 const n2 = x1 ^ x2 ^ x3;
                 const n3 = x1 & x2;
-                const alive = mid[m];
+                const alive = MID[m];
                 const any1 = n0 | n1 | n2 | n3;
                 const nn0 = ~n0, nn1 = ~n1, nn2 = ~n2, nn3 = ~n3;
                 let born = 0, surv = 0;
-                for (let q = 1; q <= 8; q++) {
+                for (let q = 0; q <= 8; q++) {
                     const eq = ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
                     if (q === birthEq) born = eq;
                     if (q >= survLo && q <= survHi) surv |= eq;
                 }
                 let will = (alive & surv) | (~alive & born);
-                if (needSp) will |= spMask[r] & (alive | any1);
-                if (needDie) will &= ~(dieMask[r] & any1);
+                if (needSp) will |= SP_MASK[r] & (alive | any1);
+                if (needDie) will &= ~(DIE_MASK[r] & (any1 | alive));
                 out[r] = will;
                 any |= will;
             }
@@ -95186,15 +95201,14 @@ tools/life-core.js
             }
         }
 
-        // Spontanes Leben im Sichtfeld (wie vorher)
+        // Spontanes Leben im Sichtfeld
         const total = viewport.cols * viewport.rows;
         const expected = Math.min(total * pSp, 1000);
         const actual = Math.floor(expected) + (rng() < (expected % 1) ? 1 : 0);
         for (let i = 0; i < actual; i++) {
             const col = Math.floor(rng() * viewport.cols);
             const row = Math.floor(rng() * viewport.rows);
-            const px = Math.floor(viewport.x + col) + COORD_OFFSET, py = Math.floor(viewport.y + row) + COORD_OFFSET;
-            if (px < 0 || py < 0 || px >= 0x200000 || py >= 0x200000) continue;
+            const px = wrap(Math.floor(viewport.x + col)), py = wrap(Math.floor(viewport.y + row));
             const k = tileKey(px >> 5, py >> 5);
             let t = result.get(k);
             if (t === undefined) { t = new Uint32Array(32); result.set(k, t); }
@@ -95209,7 +95223,7 @@ tools/life-core.js
         return next;
     }
 
-    const api = { CellStore, step, cellKey, parseKey, COORD_OFFSET };
+    const api = { CellStore, step, cellKey, parseKey, wrap, COORD_OFFSET, WORLD, TILE_COLS };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.LifeCore = api;
 })(typeof self !== 'undefined' ? self : this);
@@ -100500,48 +100514,60 @@ let config = {
     birthCount: 3,
     survivalMin: 2,
     survivalMax: 3,
-    spontaneousLife: 0.001,
+    spontaneousLife: 0.01,
     randomDeath: 0.000,
 };
 let viewport = { x: 0, y: 0, cols: 100, rows: 100 };
 
-// Zellen als Kachel-Bitgrid (tools/life-core.js), Ergebnis geht als uebertragbarer Schnappschuss zurueck
-function postCells(generation) {
+// Hoechstens so lange rechnet ein Auftrag am Stueck, dann geht der Stand zurueck (die Seite fragt nach).
+const BUDGET_MS = 40;
+
+// Zellen als Kachel-Bitgrid (tools/life-core.js), Ergebnis geht als uebertragbarer Schnappschuss zurueck.
+// seq: Nummer des Auftrags (die Seite ordnet Antworten zu), epoch: Weltalter (nach Reset gilt nur das neue)
+function postCells(seq, epoch, steps) {
     const snap = cells.snapshot();
     self.postMessage({
         type: 'cells',
         keys: snap.keys,
         data: snap.data,
         count: snap.count,
-        generation
+        seq, epoch, steps
     }, [snap.keys.buffer, snap.data.buffer]);
 }
 
 // === MESSAGE HANDLING ===
 self.onmessage = function(e) {
     const { type, data } = e.data;
-    
+
     switch (type) {
         case 'init':
-            cells = new CellStore();
-            for (const key of data.cells) { const [x, y] = LifeCore.parseKey(key); cells.add(x, y); }
+            cells = data.snapshot ? CellStore.fromSnapshot(data.snapshot) : new CellStore();
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
             break;
-            
+
         case 'config':
             config = { ...config, ...data };
             break;
-            
+
         case 'viewport':
             viewport = { ...viewport, ...data };
             break;
-            
-        case 'step':
-            cells = step(cells, config, viewport);
-            postCells(data.generation + 1);
+
+        case 'step': {
+            // n Generationen, solange das Zeitbudget reicht (mindestens eine)
+            const t0 = performance.now();
+            let done = 0;
+            const n = Math.max(1, data.n | 0);
+            for (let g = 0; g < Infinity && g < n; g++) {
+                cells = step(cells, config, viewport);
+                done++;
+                if (performance.now() - t0 > BUDGET_MS) break;
+            }
+            postCells(data.seq, data.epoch, done);
             break;
-            
+        }
+
         case 'setCell':
             if (data.alive) {
                 cells.add(data.x, data.y);
@@ -100549,20 +100575,19 @@ self.onmessage = function(e) {
                 cells.delete(data.x, data.y);
             }
             break;
-            
+
         case 'setCells':
             for (const [x, y] of data.positions) {
                 cells.add(x, y);
             }
             break;
-            
+
         case 'clear':
             cells.clear();
             break;
-            
-        case 'getCells':
-            postCells(data.generation);
-            break;
+
+        default:
+            throw new Error('game0f1ife-worker: unbekannte Nachricht ' + type);
     }
 };
 
