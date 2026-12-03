@@ -26264,7 +26264,6 @@ adding-circles.html
         let goldenRatio = (1 + Math.sqrt(5)) / 2;
         let circles = [];
         let growthValue = 0;
-        let tail = null;
         let spawnClock = 0;
 
         // Slider Elemente
@@ -26514,8 +26513,7 @@ adding-circles.html
         function setup() {
             createCanvas(windowWidth, windowHeight);
             let initialRadius = min(width, height) / 2;
-            tail = new Circle(width/2, height/2, initialRadius);
-            circles.push(tail);
+            circles.push(new Circle(width/2, height/2, initialRadius));
 
             // Slider initialisieren nachdem DOM bereit ist
             setTimeout(initSlider, 100);
@@ -26529,28 +26527,17 @@ adding-circles.html
             background(bgColor);
             // Zeit statt Bildrate: 1 step = ein Frame bei 60 fps; lange Lücken (Tab im Hintergrund) gedeckelt
             const step = Math.min(deltaTime, 100) / (1000 / 60);
+            // Alle Kreise bleiben im Array (kehrt das Wachstum um, kommen sie wieder); gezeichnet wird nur, was die Fläche nicht ganz umschließt
             for (let i = 0; i < circles.length; i++) {
-                circles[i].display(textColor);
-                circles[i].grow(growthValue * step);
+                const c = circles[i];
+                if (Math.abs(c.radius) <= Math.hypot(Math.max(c.x, width - c.x), Math.max(c.y, height - c.y)) + 4) c.display(textColor);
+                c.grow(growthValue * step);
             }
-            if (tail && tail.gone) tail.grow(growthValue * step);
-
-            // Unsichtbares (deckt die ganze Fläche) verlässt das Array; tail wächst weiter, damit die Kette weiterläuft
-            circles = circles.filter(c => {
-                const farX = Math.max(c.x, width - c.x);
-                const farY = Math.max(c.y, height - c.y);
-                const r = Math.abs(c.radius);
-                c.gone = r > Math.hypot(farX, farY) + 4;
-                return !c.gone;
-            });
 
             spawnClock += step;
             while (spawnClock >= 10) {
                 spawnClock -= 10;
-                tail = new Circle(width/2, height/2, tail.radius / goldenRatio);
-                // ~0 große Kreise nicht ins Array (bei Wachstum 0 würden sie sich endlos häufen); tail läuft trotzdem weiter
-                if (Math.abs(tail.radius) < 0.05) tail.gone = true;
-                else circles.push(tail);
+                circles.push(new Circle(width/2, height/2, circles[circles.length-1].radius / goldenRatio));
             }
         }
 
