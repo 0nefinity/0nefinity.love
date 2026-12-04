@@ -93846,6 +93846,10 @@ tools/life-core.js
  * gepackten, also passt jede Koordinate hinein, die JavaScript noch genau zaehlen kann:
  * +-Number.MAX_SAFE_INTEGER. Dahinter beginnt nicht die Welt von vorn, dahinter hoert das Zaehlen auf;
  * wer dort ankommt, bekommt einen Fehler, keinen stillen Verlust.
+ *
+ * Wie viel Leere "Birth 0" rechnet und wie viel spontanes Leben je Generation faellt, bestimmt der Aufrufer
+ * (opts.maxVoidTiles, opts.maxSprinkle): der Worker misst, was die Hardware schafft, und gibt es vor.
+ * Ein Schritt laesst sich nach Kachelzeilen teilen (stepRows), so rechnen mehrere Worker an einer Generation.
  * Laeuft im Worker (importScripts), im Hauptthread (script-Tag) und in Node (require).
  */
 (function (root) {
@@ -93853,8 +93857,9 @@ tools/life-core.js
 
     // Groesste Kachelkoordinate, deren 32 Zellen alle noch sicher zaehlbar sind
     const TILE_LIMIT = Math.floor(Number.MAX_SAFE_INTEGER / 32) - 1;
-    // Hoechstens so viele Kacheln Leere rechnet "Birth 0" je Generation (2^14 Kacheln = 2^24 Zellen)
+    // Ohne Vorgabe des Aufrufers (Tests, Node): so viel Leere rechnet "Birth 0" je Generation, so viel spontanes Leben faellt
     const VOID_TILE_LIMIT = 1 << 14;
+    const SPRINKLE_LIMIT = 1000;
 
     function checkCell(x, y) {
         if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
@@ -93870,7 +93875,7 @@ tools/life-core.js
     function popcount(v) {
         v = v - ((v >>> 1) & 0x55555555);
         v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-        return (((v + (v >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24;
+        return Math.imul((v + (v >>> 4)) & 0x0F0F0F0F, 0x01010101) >>> 24;
     }
 
     // Kachelkarte: ty -> (tx -> Zeilen)
@@ -93882,6 +93887,17 @@ tools/life-core.js
         let row = m.get(ty);
         if (row === undefined) { row = new Map(); m.set(ty, row); }
         row.set(tx, t);
+    }
+
+    // Erste Stelle i im sortierten Schnappschuss mit (ty_i, tx_i) >= (ty, tx)
+    function lowerBound(keys, ty, tx) {
+        let lo = 0, hi = keys.length / 2;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            const vy = keys[mid * 2], vx = keys[mid * 2 + 1];
+            if (vy < ty || (vy === ty && vx < tx)) lo = mid + 1; else hi = mid;
+        }
+        return lo;
     }
 
     /**
@@ -93911,15 +93927,8 @@ tools/life-core.js
         get tileCount() { return this.snapKeys.length / 2 + this.overCount; }
 
         _find(tx, ty) {
-            const keys = this.snapKeys;
-            let lo = 0, hi = keys.length / 2 - 1;
-            while (lo <= hi) {
-                const mid = (lo + hi) >>> 1;
-                const vy = keys[mid * 2], vx = keys[mid * 2 + 1];
-                if (vy === ty && vx === tx) return mid;
-                if (vy < ty || (vy === ty && vx < tx)) lo = mid + 1; else hi = mid - 1;
-            }
-            return -1;
+            const i = lowerBound(this.snapKeys, ty, tx);
+            return i < this.snapKeys.length / 2 && this.snapKeys[i * 2] === ty && this.snapKeys[i * 2 + 1] === tx ? i : -1;
         }
 
         // Kachelzeilen lesen (ohne Kopie), null wenn leer
@@ -94012,6 +94021,20 @@ tools/life-core.js
         // Sortierter, uebertragbarer Schnappschuss ohne leere Kacheln
         snapshot() {
             if (this.overCount === 0) return { keys: this.snapKeys.slice(), data: this.snapData.slice(), count: this.size };
+            return this._packed();
+        }
+
+        // Ohne Ueberlagerung: der Schnappschuss selbst (keine Kopie), sonst neu gepackt
+        normalized() {
+            if (this.overCount !== 0) {
+                const p = this._packed();
+                this.snapKeys = p.keys; this.snapData = p.data;
+                this.over.clear(); this.overCount = 0; this._cx = NaN; this._ct = null;
+            }
+            return { keys: this.snapKeys, data: this.snapData, count: this.size };
+        }
+
+        _packed() {
             const list = [];
             this.forEachTile((tx, ty, t) => {
                 for (let r = 0; r < 32; r++) if (t[r] !== 0) { list.push([ty, tx, t]); return; }
@@ -94047,119 +94070,196 @@ tools/life-core.js
         }
     }
 
-    const ZERO = new Uint32Array(32);
-    const EMPTY_ROW = new Map();
+    // Regel aus der Konfiguration: Nachbarzahl 0..8; nicht ganzzahlige Geburt trifft nie (count === 2.5 gibt es nicht)
+    function ruleOf(cfg) {
+        const birth = cfg.birthCount, smin = cfg.survivalMin, smax = cfg.survivalMax;
+        return {
+            birthEq: Number.isInteger(birth) && birth >= 0 && birth <= 8 ? birth : -1,
+            survLo: Math.max(0, Math.ceil(smin)),
+            survHi: Math.min(8, Math.floor(smax)),
+        };
+    }
+
+    /**
+     * Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht.
+     * Passt das Sichtfeld nicht in maxTiles Kacheln, wird ein Ausschnitt um die Bildmitte gerechnet:
+     * die Grenze kommt von der Rechenlast, nicht vom Zoom, und der Ausschnitt ist als helles Feld zu sehen.
+     * Ausserhalb entsteht nichts aus dem Nichts, sonst wuechse die Leere je Generation um einen Kachelring.
+     * Gibt {x0, y0, x1, y1 (Kacheln, einschliesslich), capped} oder null.
+     */
+    function voidWindow(viewport, birthEq, maxTiles) {
+        if (birthEq !== 0 || !(viewport.cols > 0) || !(viewport.rows > 0)) return null;
+        let x0 = Math.floor(Math.floor(viewport.x) / 32), y0 = Math.floor(Math.floor(viewport.y) / 32);
+        let nx = Math.ceil(viewport.cols / 32) + 1, ny = Math.ceil(viewport.rows / 32) + 1;
+        let capped = false;
+        maxTiles = Math.max(1, Math.floor(maxTiles));
+        if (nx * ny > maxTiles) {
+            capped = true;
+            const ratio = Math.min(nx / ny, maxTiles);
+            const cny = Math.max(1, Math.min(ny, Math.floor(Math.sqrt(maxTiles / ratio))));
+            const cnx = Math.max(1, Math.min(nx, Math.floor(maxTiles / cny)));
+            const cx = Math.floor((viewport.x + viewport.cols / 2) / 32), cy = Math.floor((viewport.y + viewport.rows / 2) / 32);
+            x0 = cx - Math.floor(cnx / 2); y0 = cy - Math.floor(cny / 2);
+            nx = cnx; ny = cny;
+        }
+        return { x0, y0, x1: x0 + nx - 1, y1: y0 + ny - 1, capped };
+    }
+
     // Arbeitszeilen einer Kachel (je eine Zeile Rand oben/unten), einmal angelegt und wiederverwendet
     const MID = new Uint32Array(34), WEST = new Uint32Array(34), EAST = new Uint32Array(34);
     const SP_MASK = new Uint32Array(32), DIE_MASK = new Uint32Array(32);
+    let CAND = new Float64Array(1024);
+    let ROWS = new Float64Array(1024);
+
+    function pushTo(arr, n, v) {
+        if (n >= arr.length) { const b = new Float64Array(arr.length * 2); b.set(arr); arr = b; }
+        arr[n] = v;
+        return arr;
+    }
+
+    // Zeile mit ty im Zeilenverzeichnis (rowTy aufsteigend), -1 wenn keine
+    function findRow(rowTy, nRows, ty) {
+        let lo = 0, hi = nRows - 1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >>> 1, v = rowTy[mid];
+            if (v === ty) return mid;
+            if (v < ty) lo = mid + 1; else hi = mid - 1;
+        }
+        return -1;
+    }
 
     /**
-     * Eine Generation. cfg: birthCount, survivalMin, survivalMax, spontaneousLife, randomDeath.
-     * viewport: {x, y, cols, rows}. rng: Zufallsquelle (Standard Math.random).
-     * Gibt einen neuen CellStore zurueck (der alte bleibt unveraendert).
+     * Eine Generation fuer die Kachelzeilen tyA..tyB (einschliesslich; -Infinity..Infinity = alles).
+     * keys/data: sortierter Schnappschuss, der mindestens die Zeilen tyA-1..tyB+1 enthaelt.
+     * win: Ausschnitt der Leere fuer Birth 0 (voidWindow) oder null.
+     * Gibt den sortierten Schnappschuss der neuen Zeilen zurueck, dazu work = gerechnete Kacheln.
      */
-    function step(store, cfg, viewport, rng) {
+    function stepRows(keys, data, cfg, win, tyA, tyB, rng) {
         rng = rng || Math.random;
-        const birth = cfg.birthCount, smin = cfg.survivalMin, smax = cfg.survivalMax;
+        const { birthEq, survLo, survHi } = ruleOf(cfg);
         const pSp = cfg.spontaneousLife, pDie = cfg.randomDeath;
-
-        // Nachbarzahl 0..8; nicht ganzzahlige Geburt trifft nie (count === 2.5 gibt es nicht)
-        const birthEq = Number.isInteger(birth) && birth >= 0 && birth <= 8 ? birth : -1;
-        const survLo = Math.max(0, Math.ceil(smin)), survHi = Math.min(8, Math.floor(smax));
-
-        // Arbeitsliste: lebende Kacheln und die Nachbarn, in die ein Randbit hineinwirkt
-        const live = new Map();     // ty -> Map(tx -> Zeilen)
-        const work = new Map();     // ty -> Set(tx)
-        const want = (tx, ty) => {
-            let row = work.get(ty);
-            if (row === undefined) { row = new Set(); work.set(ty, row); }
-            row.add(tx);
-        };
-        store.forEachTile((tx, ty, t) => {
-            let any = 0;
-            for (let r = 0; r < 32; r++) any |= t[r];
-            if (any === 0) return;
-            mapSet(live, tx, ty, t);
-            want(tx, ty);
-            let left = 0, right = 0;
-            for (let r = 0; r < 32; r++) { left |= t[r] & 1; right |= (t[r] >>> 31) & 1; }
-            if (left !== 0) want(tx - 1, ty);
-            if (right !== 0) want(tx + 1, ty);
-            if (t[0] !== 0) want(tx, ty - 1);
-            if (t[31] !== 0) want(tx, ty + 1);
-            if ((t[0] & 1) !== 0) want(tx - 1, ty - 1);
-            if (((t[0] >>> 31) & 1) !== 0) want(tx + 1, ty - 1);
-            if ((t[31] & 1) !== 0) want(tx - 1, ty + 1);
-            if (((t[31] >>> 31) & 1) !== 0) want(tx + 1, ty + 1);
-        });
-        // Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht.
-        // Sieht jemand sehr weit, wird nur ein Ausschnitt um die Bildmitte gerechnet (VOID_TILE_LIMIT Kacheln):
-        // die Grenze kommt von der Rechenlast, nicht vom Zoom, und der Ausschnitt ist als helles Feld zu sehen.
-        // Ausserhalb des Ausschnitts entsteht nichts aus dem Nichts, sonst wuechse die Leere je Generation um einen Kachelring
-        let voidCapped = false;
-        let vx0 = 0, vy0 = 0, vx1 = -1, vy1 = -1;
-        if (birthEq === 0 && viewport.cols > 0 && viewport.rows > 0) {
-            let x0 = Math.floor(Math.floor(viewport.x) / 32), y0 = Math.floor(Math.floor(viewport.y) / 32);
-            let nx = Math.ceil(viewport.cols / 32) + 1, ny = Math.ceil(viewport.rows / 32) + 1;
-            if (nx * ny > VOID_TILE_LIMIT) {
-                voidCapped = true;
-                const ratio = Math.min(nx / ny, VOID_TILE_LIMIT);
-                const cny = Math.max(1, Math.min(ny, Math.floor(Math.sqrt(VOID_TILE_LIMIT / ratio))));
-                const cnx = Math.max(1, Math.min(nx, Math.floor(VOID_TILE_LIMIT / cny)));
-                const cx = Math.floor((viewport.x + viewport.cols / 2) / 32), cy = Math.floor((viewport.y + viewport.rows / 2) / 32);
-                x0 = cx - Math.floor(cnx / 2); y0 = cy - Math.floor(cny / 2);
-                nx = cnx; ny = cny;
-            }
-            for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) want(x0 + i, y0 + j);
-            vx0 = x0; vy0 = y0; vx1 = x0 + nx - 1; vy1 = y0 + ny - 1;
-        }
-
-        const result = [];          // [ty, tx, Zeilen]
         const needSp = pSp > 0, needDie = pDie > 0;
-        let count = 0;
 
-        for (const [ty, cols] of work) {
+        // Zeilenverzeichnis: rowTy[r], Kacheln rowS[r]..rowS[r+1]-1
+        const nTiles = keys.length / 2;
+        const rowTy = [], rowS = [];
+        for (let i = 0; i < nTiles; i++) {
+            const y = keys[i * 2];
+            if (i === 0 || y !== keys[i * 2 - 2]) { rowTy.push(y); rowS.push(i); }
+        }
+        const nRows = rowTy.length;
+        rowS.push(nTiles);
+
+        // Zielzeilen: jede lebende Zeile wirkt auf sich und ihre Nachbarzeilen, dazu die Zeilen der Leere
+        let nt = 0;
+        for (let r = 0; r < nRows; r++) {
+            const y = rowTy[r];
+            for (let d = -1; d <= 1; d++) if (y + d >= tyA && y + d <= tyB) ROWS = pushTo(ROWS, nt++, y + d);
+        }
+        if (win) {
+            const a = Math.max(win.y0, tyA), b = Math.min(win.y1, tyB);
+            for (let y = a; y <= b; y++) ROWS = pushTo(ROWS, nt++, y);
+        }
+        const targets = ROWS.subarray(0, nt).sort();
+
+        let cap = 256, outN = 0, count = 0, work = 0;
+        let outKeys = new Float64Array(cap * 2), outData = new Uint32Array(cap * 32);
+
+        let lastTy = NaN;
+        for (let k = 0; k < nt; k++) {
+            const ty = targets[k];
+            if (ty === lastTy) continue;
+            lastTy = ty;
             checkTile(0, ty);
-            const rowN = live.get(ty - 1) || EMPTY_ROW, rowC = live.get(ty) || EMPTY_ROW, rowS = live.get(ty + 1) || EMPTY_ROW;
-            for (const tx of cols) {
+            const rN = findRow(rowTy, nRows, ty - 1), rC = findRow(rowTy, nRows, ty), rS = findRow(rowTy, nRows, ty + 1);
+
+            // Kandidaten dieser Zeile: Kacheln, in die ein lebendes Randbit hineinwirkt
+            let nc = 0;
+            if (rN >= 0) for (let i = rowS[rN]; i < rowS[rN + 1]; i++) {
+                const b = data[i * 32 + 31];
+                if (b === 0) continue;
+                const tx = keys[i * 2 + 1];
+                CAND = pushTo(CAND, nc++, tx);
+                if (b & 1) CAND = pushTo(CAND, nc++, tx - 1);
+                if (b >>> 31) CAND = pushTo(CAND, nc++, tx + 1);
+            }
+            if (rC >= 0) for (let i = rowS[rC]; i < rowS[rC + 1]; i++) {
+                const tx = keys[i * 2 + 1];
+                let left = 0, right = 0;
+                for (let r = 0; r < 32; r++) { const w = data[i * 32 + r]; left |= w & 1; right |= w >>> 31; }
+                CAND = pushTo(CAND, nc++, tx);
+                if (left) CAND = pushTo(CAND, nc++, tx - 1);
+                if (right) CAND = pushTo(CAND, nc++, tx + 1);
+            }
+            if (rS >= 0) for (let i = rowS[rS]; i < rowS[rS + 1]; i++) {
+                const b = data[i * 32];
+                if (b === 0) continue;
+                const tx = keys[i * 2 + 1];
+                CAND = pushTo(CAND, nc++, tx);
+                if (b & 1) CAND = pushTo(CAND, nc++, tx - 1);
+                if (b >>> 31) CAND = pushTo(CAND, nc++, tx + 1);
+            }
+            const inWinRow = win !== null && ty >= win.y0 && ty <= win.y1;
+            if (inWinRow) for (let x = win.x0; x <= win.x1; x++) CAND = pushTo(CAND, nc++, x);
+            if (nc === 0) continue;
+            const cand = CAND.subarray(0, nc).sort();
+
+            // Zeiger in die drei Nachbarzeilen, wandern mit den aufsteigenden Kandidaten
+            let pN = rN >= 0 ? rowS[rN] : 0, pC = rC >= 0 ? rowS[rC] : 0, pS = rS >= 0 ? rowS[rS] : 0;
+            const eN = rN >= 0 ? rowS[rN + 1] : 0, eC = rC >= 0 ? rowS[rC + 1] : 0, eS = rS >= 0 ? rowS[rS + 1] : 0;
+
+            let lastTx = NaN;
+            for (let c = 0; c < nc; c++) {
+                const tx = cand[c];
+                if (tx === lastTx) continue;
+                lastTx = tx;
                 checkTile(tx, 0);
-                const birthHere = birthEq === 0 && (tx < vx0 || tx > vx1 || ty < vy0 || ty > vy1) ? -1 : birthEq;
-                const C = rowC.get(tx) || ZERO;
-                const N = rowN.get(tx) || ZERO, S = rowS.get(tx) || ZERO;
-                const Wt = rowC.get(tx - 1) || ZERO, Et = rowC.get(tx + 1) || ZERO;
-                const NW = rowN.get(tx - 1) || ZERO, NE = rowN.get(tx + 1) || ZERO;
-                const SW = rowS.get(tx - 1) || ZERO, SE = rowS.get(tx + 1) || ZERO;
+                work++;
+
+                while (pN < eN && keys[pN * 2 + 1] < tx - 1) pN++;
+                while (pC < eC && keys[pC * 2 + 1] < tx - 1) pC++;
+                while (pS < eS && keys[pS * 2 + 1] < tx - 1) pS++;
+                let nw = -1, nn = -1, ne = -1, w = -1, cc = -1, e = -1, sw = -1, ss = -1, se = -1;
+                for (let q = pN; q < eN && q < pN + 3; q++) { const d = keys[q * 2 + 1] - tx; if (d === -1) nw = q * 32; else if (d === 0) nn = q * 32; else if (d === 1) ne = q * 32; }
+                for (let q = pC; q < eC && q < pC + 3; q++) { const d = keys[q * 2 + 1] - tx; if (d === -1) w = q * 32; else if (d === 0) cc = q * 32; else if (d === 1) e = q * 32; }
+                for (let q = pS; q < eS && q < pS + 3; q++) { const d = keys[q * 2 + 1] - tx; if (d === -1) sw = q * 32; else if (d === 0) ss = q * 32; else if (d === 1) se = q * 32; }
 
                 // Zeile i (= r + 1, r von -1 bis 32): mitte, Wert der Zelle links (WEST), rechts (EAST)
                 for (let i = 0; i < 34; i++) {
                     const r = i - 1;
                     let m, wl, er;
-                    if (r < 0) { m = N[31]; wl = NW[31]; er = NE[31]; }
-                    else if (r > 31) { m = S[0]; wl = SW[0]; er = SE[0]; }
-                    else { m = C[r]; wl = Wt[r]; er = Et[r]; }
+                    if (r < 0) { m = nn < 0 ? 0 : data[nn + 31]; wl = nw < 0 ? 0 : data[nw + 31]; er = ne < 0 ? 0 : data[ne + 31]; }
+                    else if (r > 31) { m = ss < 0 ? 0 : data[ss]; wl = sw < 0 ? 0 : data[sw]; er = se < 0 ? 0 : data[se]; }
+                    else { m = cc < 0 ? 0 : data[cc + r]; wl = w < 0 ? 0 : data[w + r]; er = e < 0 ? 0 : data[e + r]; }
                     MID[i] = m;
                     WEST[i] = (m << 1) | (wl >>> 31);
                     EAST[i] = (m >>> 1) | ((er & 1) << 31);
                 }
 
-                const out = new Uint32Array(32);
+                const birthHere = birthEq === 0 && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? -1 : birthEq;
+                if (outN >= cap) {
+                    cap *= 2;
+                    const k2 = new Float64Array(cap * 2); k2.set(outKeys); outKeys = k2;
+                    const d2 = new Uint32Array(cap * 32); d2.set(outData); outData = d2;
+                }
+                const o = outN * 32;
                 let any = 0;
                 if (needSp) randomMask(SP_MASK, pSp, rng);
                 if (needDie) randomMask(DIE_MASK, pDie, rng);
                 for (let r = 0; r < 32; r++) {
                     const u = r, m = r + 1, d = r + 2;
                     // Zeilensumme oben (3 Bits), unten (3 Bits), mitte (2 Bits)
-                    const a = WEST[u], b = MID[u], c = EAST[u];
-                    const s1 = a ^ b ^ c, c1 = (a & b) | (c & (a ^ b));
-                    const e = WEST[d], f = MID[d], g = EAST[d];
-                    const s2 = e ^ f ^ g, c2 = (e & f) | (g & (e ^ f));
+                    const a = WEST[u], b = MID[u], c3 = EAST[u];
+                    const s1 = a ^ b ^ c3, c1 = (a & b) | (c3 & (a ^ b));
+                    const ee = WEST[d], f = MID[d], g = EAST[d];
+                    const s2 = ee ^ f ^ g, c2 = (ee & f) | (g & (ee ^ f));
                     const h = WEST[m], i2 = EAST[m];
-                    const s3 = h ^ i2, c3 = h & i2;
+                    const s3 = h ^ i2, cm = h & i2;
                     const n0 = s1 ^ s2 ^ s3;
                     const k1 = (s1 & s2) | (s3 & (s1 ^ s2));
-                    const uu = c1 ^ c2, vv = c3 ^ k1;
+                    const uu = c1 ^ c2, vv = cm ^ k1;
                     const n1 = uu ^ vv;
-                    const x1 = c1 & c2, x2 = c3 & k1, x3 = uu & vv;
+                    const x1 = c1 & c2, x2 = cm & k1, x3 = uu & vv;
                     const n2 = x1 ^ x2 ^ x3;
                     const n3 = x1 & x2;
                     const alive = MID[m];
@@ -94174,42 +94274,195 @@ tools/life-core.js
                     let will = (alive & surv) | (~alive & born);
                     if (needSp) will |= SP_MASK[r] & (alive | any1);
                     if (needDie) will &= ~(DIE_MASK[r] & (any1 | alive));
-                    out[r] = will;
+                    outData[o + r] = will;
                     any |= will;
                 }
                 if (any !== 0) {
-                    result.push([ty, tx, out]);
-                    for (let r = 0; r < 32; r++) count += popcount(out[r]);
+                    outKeys[outN * 2] = ty;
+                    outKeys[outN * 2 + 1] = tx;
+                    for (let r = 0; r < 32; r++) count += popcount(outData[o + r]);
+                    outN++;
                 }
             }
         }
+        return { keys: outKeys.slice(0, outN * 2), data: outData.slice(0, outN * 32), count, work };
+    }
 
-        // Spontanes Leben im Sichtfeld
+    // Zwei sortierte Schnappschuesse mit verschiedenen Kacheln zusammenfuehren
+    function merge(a, b) {
+        const na = a.keys.length / 2, nb = b.keys.length / 2;
+        const keys = new Float64Array((na + nb) * 2), data = new Uint32Array((na + nb) * 32);
+        let i = 0, j = 0, o = 0;
+        while (i < na || j < nb) {
+            const takeA = j >= nb || (i < na && (a.keys[i * 2] < b.keys[j * 2] || (a.keys[i * 2] === b.keys[j * 2] && a.keys[i * 2 + 1] < b.keys[j * 2 + 1])));
+            const src = takeA ? a : b, s = takeA ? i++ : j++;
+            keys[o * 2] = src.keys[s * 2]; keys[o * 2 + 1] = src.keys[s * 2 + 1];
+            data.set(src.data.subarray(s * 32, s * 32 + 32), o * 32);
+            o++;
+        }
+        return { keys, data, count: a.count + b.count };
+    }
+
+    /**
+     * Spontanes Leben im Sichtfeld: im Mittel cols*rows*p Zellen, hoechstens maxCells (dann capped).
+     * Aendert snap (Bits setzen) oder gibt einen neuen Schnappschuss zurueck.
+     */
+    function sprinkle(snap, viewport, p, maxCells, rng) {
+        rng = rng || Math.random;
         const total = viewport.cols * viewport.rows;
-        const expected = Math.min(total * pSp, 1000);
+        let expected = total * p;
+        const capped = expected > maxCells;
+        if (capped) expected = maxCells;
         const actual = Math.floor(expected) + (rng() < (expected % 1) ? 1 : 0);
-        let born = null;            // nur angelegt, wenn wirklich spontan etwas entsteht
+        if (actual <= 0) return { snap, capped };
+        let extra = null;
         for (let i = 0; i < actual; i++) {
             const col = Math.floor(rng() * viewport.cols);
             const row = Math.floor(rng() * viewport.rows);
             const x = Math.floor(viewport.x + col), y = Math.floor(viewport.y + row);
             checkCell(x, y);
-            if (born === null) {
-                born = new Map();
-                for (const e of result) mapSet(born, e[1], e[0], e[2]);
-            }
             const tx = Math.floor(x / 32), ty = Math.floor(y / 32);
-            let t = mapGet(born, tx, ty);
-            if (t === undefined) { t = new Uint32Array(32); mapSet(born, tx, ty, t); result.push([ty, tx, t]); }
             const bit = 1 << (x - tx * 32), r = y - ty * 32;
-            if ((t[r] & bit) === 0) { t[r] |= bit; count++; }
+            const k = lowerBound(snap.keys, ty, tx);
+            let t;
+            if (k < snap.keys.length / 2 && snap.keys[k * 2] === ty && snap.keys[k * 2 + 1] === tx) {
+                t = snap.data.subarray(k * 32, k * 32 + 32);
+            } else {
+                if (extra === null) extra = new Map();
+                t = mapGet(extra, tx, ty);
+                if (t === undefined) { t = new Uint32Array(32); mapSet(extra, tx, ty, t); }
+            }
+            if ((t[r] & bit) === 0) { t[r] |= bit; snap.count++; }
         }
-        const next = CellStore.fromSnapshot(pack(result, count));
-        next.voidCapped = voidCapped;
+        if (extra !== null) {
+            const list = [];
+            for (const [ty, row] of extra) for (const [tx, t] of row) list.push([ty, tx, t]);
+            const add = pack(list, 0);
+            snap = merge(snap, add);
+        }
+        return { snap, capped };
+    }
+
+    /**
+     * Eine Generation. cfg: birthCount, survivalMin, survivalMax, spontaneousLife, randomDeath.
+     * viewport: {x, y, cols, rows}. rng: Zufallsquelle (Standard Math.random).
+     * opts: {maxVoidTiles, maxSprinkle} (Standard VOID_TILE_LIMIT, SPRINKLE_LIMIT).
+     * Gibt einen neuen CellStore zurueck (der alte bleibt unveraendert).
+     */
+    function step(store, cfg, viewport, rng, opts) {
+        rng = rng || Math.random;
+        opts = opts || {};
+        const snap = store.normalized ? store.snapshot() : store;
+        const win = voidWindow(viewport, ruleOf(cfg).birthEq, opts.maxVoidTiles || VOID_TILE_LIMIT);
+        const res = stepRows(snap.keys, snap.data, cfg, win, -Infinity, Infinity, rng);
+        const sp = sprinkle(res, viewport, cfg.spontaneousLife, opts.maxSprinkle || SPRINKLE_LIMIT, rng);
+        const next = CellStore.fromSnapshot(sp.snap);
+        next.voidCapped = win !== null && win.capped;
+        next.sprinkleCapped = sp.capped;
         return next;
     }
 
-    const api = { CellStore, step, TILE_LIMIT, VOID_TILE_LIMIT };
+    // Kacheln im Rechteck x0..x1, y0..y1 (Zellen, einschliesslich) als sortierter Schnappschuss
+    function tilesInRect(keys, data, x0, y0, x1, y1) {
+        const tx0 = Math.floor(x0 / 32), tx1 = Math.floor(x1 / 32), ty0 = Math.floor(y0 / 32), ty1 = Math.floor(y1 / 32);
+        const n = keys.length / 2;
+        const idx = [];
+        let count = 0;
+        for (let i = lowerBound(keys, ty0, tx0); i < n;) {
+            const ty = keys[i * 2];
+            if (ty > ty1) break;
+            const tx = keys[i * 2 + 1];
+            if (tx < tx0) { i = lowerBound(keys, ty, tx0); continue; }
+            if (tx > tx1) { i = lowerBound(keys, ty + 1, tx0); continue; }
+            idx.push(i);
+            for (let r = 0; r < 32; r++) count += popcount(data[i * 32 + r]);
+            i++;
+        }
+        const outK = new Float64Array(idx.length * 2), outD = new Uint32Array(idx.length * 32);
+        for (let j = 0; j < idx.length; j++) {
+            const i = idx[j];
+            outK[j * 2] = keys[i * 2]; outK[j * 2 + 1] = keys[i * 2 + 1];
+            outD.set(data.subarray(i * 32, i * 32 + 32), j * 32);
+        }
+        return { keys: outK, data: outD, count };
+    }
+
+    // === AUS DER FERNE: Dichtebild ===
+    // acc: {vpX, vpY, cellPx (Zelle in Dichtepixeln), W, H, counts Float32Array(W*H), lit Int32Array(W*H), n}
+    function densityAcc(vpX, vpY, cellPx, W, H) {
+        return { vpX, vpY, cellPx, W, H, counts: new Float32Array(W * H), lit: new Int32Array(W * H), n: 0 };
+    }
+    function densityLit(acc, px, py, n) {
+        if (px < 0 || py < 0 || px >= acc.W || py >= acc.H) return;
+        const i = py * acc.W + px;
+        if (acc.counts[i] === 0) acc.lit[acc.n++] = i;
+        acc.counts[i] += n;
+    }
+    // Eine Kachel (tx, ty, Zeilen t, ab Stelle o) ins Dichtebild
+    function densityTile(acc, tx, ty, t, o) {
+        o = o || 0;
+        const cellPx = acc.cellPx;
+        const tilePx = 32 * cellPx;
+        const sx = (tx * 32 - acc.vpX) * cellPx, sy = (ty * 32 - acc.vpY) * cellPx;
+        if (sx >= acc.W || sy >= acc.H || sx + tilePx < 0 || sy + tilePx < 0) return;
+        if (tilePx < 2) {
+            // ganze Kachel faellt auf ein Pixel
+            let n = 0;
+            for (let r = 0; r < 32; r++) n += popcount(t[o + r]);
+            if (n) densityLit(acc, Math.floor(sx + tilePx / 2), Math.floor(sy + tilePx / 2), n);
+            return;
+        }
+        // Blockkante s (Zweierpotenz): s x s Zellen teilen sich ungefaehr ein Pixel
+        const s = cellPx >= 1 ? 1 : Math.min(32, 2 ** Math.floor(Math.log2(1 / cellPx)));
+        if (s > 1) {
+            const nb = 32 / s, mask = s === 32 ? 0xFFFFFFFF : (1 << s) - 1;
+            for (let br = 0; br < nb; br++) {
+                const py = Math.floor(sy + (br * s + s / 2) * cellPx);
+                for (let bc = 0; bc < nb; bc++) {
+                    let n = 0;
+                    for (let r = br * s; r < br * s + s; r++) n += popcount((t[o + r] >>> (bc * s)) & mask);
+                    if (n) densityLit(acc, Math.floor(sx + (bc * s + s / 2) * cellPx), py, n);
+                }
+            }
+            return;
+        }
+        for (let r = 0; r < 32; r++) {
+            let w = t[o + r];
+            if (w === 0) continue;
+            const py = Math.floor(sy + (r + 0.5) * cellPx);
+            while (w !== 0) {
+                const c = 31 - Math.clz32(w & -w);
+                w &= w - 1;
+                densityLit(acc, Math.floor(sx + (c + 0.5) * cellPx), py, 1);
+            }
+        }
+    }
+    // Alle Kacheln eines Schnappschusses, die im Bild liegen (Zeilen ausserhalb werden uebersprungen)
+    function densitySnap(acc, keys, data) {
+        const n = keys.length / 2;
+        const tyMin = Math.floor(acc.vpY / 32) - 1, tyMax = Math.floor((acc.vpY + acc.H / acc.cellPx) / 32) + 1;
+        for (let i = lowerBound(keys, tyMin, -Infinity); i < n; i++) {
+            if (keys[i * 2] > tyMax) break;
+            densityTile(acc, keys[i * 2 + 1], keys[i * 2], data, i * 32);
+        }
+    }
+    // Leuchten nach Belegung: was lebt, bleibt sichtbar (mindestens floor), ein volles Pixel leuchtet ganz.
+    // out32: RGBA (little endian), unbelegte Pixel bleiben durchsichtig.
+    function densityColor(acc, rgb, floor, out32) {
+        const cellsPerPixel = 1 / (acc.cellPx * acc.cellPx);
+        const R = rgb[0], G = rgb[1], B = rgb[2];
+        for (let j = 0; j < acc.n; j++) {
+            const i = acc.lit[j];
+            const v = floor + (1 - floor) * Math.min(1, Math.sqrt(acc.counts[i] / cellsPerPixel));
+            out32[i] = 0xFF000000 | (Math.round(B * v) << 16) | (Math.round(G * v) << 8) | Math.round(R * v);
+        }
+    }
+
+    const api = {
+        CellStore, step, stepRows, sprinkle, merge, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
+        densityAcc, densityLit, densityTile, densitySnap, densityColor,
+        TILE_LIMIT, VOID_TILE_LIMIT, SPRINKLE_LIMIT, checkCell
+    };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.LifeCore = api;
 })(typeof self !== 'undefined' ? self : this);
