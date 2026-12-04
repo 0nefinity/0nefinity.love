@@ -12377,7 +12377,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `normales-mandelbrot.html` (`pass()`, `render()`, `preview()`, `keepSnap()`, `zoomAt()`) und `tools/workers/normales-mandelbrot-worker.js` (`self.onmessage`, Nachricht `{id,w,row0,row1,x0,y0,s,k,maxit}`). hardwareConcurrency-1 (max. 8) Worker rechnen z <- k z² + c in 16-Zeilen-Bändern, Mitte zuerst, grober Durchgang (step 4) dann voll; Generationszähler, Snapshot-Canvas als Vorschau, Distanzschätzung `|z| ln|z| / |dz/dc|`, Kardioiden-/Bulb-Test, adaptive maxit nach Zoomtiefe. Ausgefeilt; Worker direkt kopierbar, für andere Pixelfunktionen nur den Rechenkern tauschen.
 
 ### Game of Life unbegrenzt im Worker
-`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn im Sichtfeld), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, Einstellungen in der URL. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`.
+`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`.
 
 ### Fallsand-Zellularautomat und DOM-Hindernisse
 `10sand.html` (`stepSand()`, `updateCell()`; `getUiScreenRects()`, `isCellFullyCoveredByUi()`, `clearSandUnderRect()`, `clearSandAlongRectPath()`): Fallsand auf Typed Arrays (`grid`, `glyph`, `velocity`, `obstacle`), wechselnde Scanrichtung, Hash-Zufall für die Diagonale, optionale Schwerkraft in m/s²; DOM-Rechtecke blockieren Zellen, Sand unter UI wird weggeräumt, auch entlang des Bewegungspfads. Ausgefeilt bzw. brauchbar, herauslösen.
@@ -53063,6 +53063,7 @@ game0f1ife.html
             viewport: { x: 0, y: 0 },  // Offset in Zellen (links oben)
             placementMode: null,       // { pattern, rotation }
             touchAnchor: null,         // Vorschau am Handy: Weltzelle, an der das Muster wartet
+            voidCapped: false,         // Birth 0 weit draussen: nur ein Ausschnitt um die Bildmitte wird gerechnet
         };
 
         // === CANVAS SETUP ===
@@ -53112,6 +53113,7 @@ game0f1ife.html
             }
             editsSinceStep = [];
             state.generation += msg.steps;
+            state.voidCapped = msg.voidCapped;
             debt = Math.max(0, debt - msg.steps);
             touch();
         }
@@ -53305,18 +53307,126 @@ game0f1ife.html
             }
         }
 
+        // === AUS DER FERNE ===
+        // Unter DENSITY_PX Geraetepixeln je Zelle zaehlt jedes Pixel, wie viele Lebende auf ihm liegen, und leuchtet
+        // nach Belegung: was lebt, bleibt sichtbar (mindestens DENSITY_FLOOR), ein volles Pixel leuchtet ganz.
+        const DENSITY_PX = 2;
+        const DENSITY_FLOOR = 0.3;
+        const DENSITY_MAX_PIXELS = 1 << 20;
+        const densCanvas = document.createElement('canvas');
+        const densCtx = densCanvas.getContext('2d');
+        let densCount = null, densImg = null, dens32 = null, densW = 0, densH = 0;
+        let densLit = null, densN = 0;   // Pixel, die in diesem Bild etwas abbekommen haben
+
+        function bits(v) {
+            v = v - ((v >>> 1) & 0x55555555);
+            v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+            return Math.imul((v + (v >>> 4)) & 0x0F0F0F0F, 0x01010101) >>> 24;
+        }
+
+        function lifeRgb() {
+            const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(config.life.color);
+            const a = Number.isFinite(config.life.opacity) ? config.life.opacity : 1;
+            if (!m) return [255 * a, 255 * a, 255 * a];
+            return [parseInt(m[1], 16) * a, parseInt(m[2], 16) * a, parseInt(m[3], 16) * a];
+        }
+
+        function renderDensity(vpX, vpY, devCellPx) {
+            // Hoechstens DENSITY_MAX_PIXELS Dichtepixel, bei grossen Bildschirmen je k x k Geraetepixel eines
+            const k = Math.max(1, Math.ceil(Math.sqrt(canvas.width * canvas.height / DENSITY_MAX_PIXELS)));
+            const W = Math.ceil(canvas.width / k), H = Math.ceil(canvas.height / k);
+            const cellPx = devCellPx / k;
+            if (W !== densW || H !== densH || !densImg) {
+                densW = W; densH = H;
+                densCanvas.width = W; densCanvas.height = H;
+                densCount = new Float32Array(W * H);
+                densLit = new Int32Array(W * H);
+                densImg = densCtx.createImageData(W, H);
+                dens32 = new Uint32Array(densImg.data.buffer);
+                dens32.fill(0xFF000000);
+                densN = 0;
+            }
+            // Reste des letzten Bildes wieder schwarz
+            for (let j = 0; j < densN; j++) { const i = densLit[j]; densCount[i] = 0; dens32[i] = 0xFF000000; }
+            densN = 0;
+
+            const lit = (px, py, n) => {
+                if (px < 0 || py < 0 || px >= W || py >= H) return;
+                const i = py * W + px;
+                if (densCount[i] === 0) densLit[densN++] = i;
+                densCount[i] += n;
+            };
+            const tilePx = 32 * cellPx;
+            // Blockkante s (Zweierpotenz): s x s Zellen teilen sich ungefaehr ein Pixel
+            const s = cellPx >= 1 ? 1 : Math.min(32, 2 ** Math.floor(Math.log2(1 / cellPx)));
+            const nb = 32 / s, mask = s === 32 ? 0xFFFFFFFF : (1 << s) - 1;
+            state.cells.forEachTile((tx, ty, t) => {
+                const sx = (tx * 32 - vpX) * cellPx, sy = (ty * 32 - vpY) * cellPx;
+                if (sx >= W || sy >= H || sx + tilePx < 0 || sy + tilePx < 0) return;
+                if (tilePx < 2) {
+                    // ganze Kachel faellt auf ein Pixel
+                    let n = 0;
+                    for (let r = 0; r < 32; r++) n += bits(t[r]);
+                    if (n) lit(Math.floor(sx + tilePx / 2), Math.floor(sy + tilePx / 2), n);
+                    return;
+                }
+                if (s > 1) {
+                    for (let br = 0; br < nb; br++) {
+                        const py = Math.floor(sy + (br * s + s / 2) * cellPx);
+                        for (let bc = 0; bc < nb; bc++) {
+                            let n = 0;
+                            for (let r = br * s; r < br * s + s; r++) n += bits((t[r] >>> (bc * s)) & mask);
+                            if (n) lit(Math.floor(sx + (bc * s + s / 2) * cellPx), py, n);
+                        }
+                    }
+                    return;
+                }
+                for (let r = 0; r < 32; r++) {
+                    let w = t[r];
+                    if (w === 0) continue;
+                    const py = Math.floor(sy + (r + 0.5) * cellPx);
+                    while (w !== 0) {
+                        const c = 31 - Math.clz32(w & -w);
+                        w &= w - 1;
+                        lit(Math.floor(sx + (c + 0.5) * cellPx), py, 1);
+                    }
+                }
+            });
+
+            const cellsPerPixel = 1 / (cellPx * cellPx);
+            const [R, G, B] = lifeRgb();
+            for (let j = 0; j < densN; j++) {
+                const i = densLit[j];
+                const v = DENSITY_FLOOR + (1 - DENSITY_FLOOR) * Math.min(1, Math.sqrt(densCount[i] / cellsPerPixel));
+                dens32[i] = 0xFF000000 | (Math.round(B * v) << 16) | (Math.round(G * v) << 8) | Math.round(R * v);
+            }
+            densCtx.putImageData(densImg, 0, 0);
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(densCanvas, 0, 0, W * k, H * k);
+            ctx.imageSmoothingEnabled = true;
+        }
+
         function render() {
             const cellPx = config.cellSize * dpr;
             ensureGlyphAtlas(cellPx);
-
-            ctx.globalAlpha = 1;
-            ctx.fillStyle = '#000';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
 
             const vpX = state.viewport.x, vpY = state.viewport.y;
             const x0 = Math.floor(vpX), y0 = Math.floor(vpY);
             const x1 = Math.floor(vpX + cssW / config.cellSize), y1 = Math.floor(vpY + cssH / config.cellSize);
 
+            ctx.globalAlpha = 1;
+            if (cellPx < DENSITY_PX) {
+                renderDensity(vpX, vpY, cellPx);
+            } else {
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                drawCells(x0, y0, x1, y1, vpX, vpY, cellPx);
+            }
+            renderGhost(vpX, vpY, cellPx);
+        }
+
+        // Zellen einzeln als Symbol (ab DENSITY_PX Geraetepixeln je Zelle)
+        function drawCells(x0, y0, x1, y1, vpX, vpY, cellPx) {
             if (config.cellSize >= 10) {
                 // Grosse Zellen: wenige im Bild, jede bekommt ihr Symbol (has() trifft den Kachel-Cache)
                 for (let y = y0; y <= y1; y++) {
@@ -53344,9 +53454,11 @@ game0f1ife.html
                     });
                 }
             }
+        }
 
-            // === GHOST PREVIEW ===
-            // Vorschau leuchtet halb: so sieht man, was kommt, und was schon da ist
+        // === GHOST PREVIEW ===
+        // Vorschau leuchtet halb: so sieht man, was kommt, und was schon da ist
+        function renderGhost(vpX, vpY, cellPx) {
             const anchor = ghostAnchor();
             if (!anchor) return;
             if (state.placementMode) {
@@ -53517,8 +53629,9 @@ game0f1ife.html
         // Zoom2D Integration
         const zoom = Zoom2D.createZoom2D({
             container: canvas,
-            // Zoom-Grenzen: scale 0.025 (cellSize 0.4) bis scale 10 (cellSize 160)
-            minScale: 0.025,
+            // Zoom-Grenzen: rauszoomen bis eine Bildbreite rund 10^14 Zellen fasst (dahinter zaehlt JavaScript
+            // keine ganzen Zellen mehr genau), rein bis scale 10 (cellSize 160)
+            minScale: 1e-12,
             maxScale: 10,
             wheelSpeed: 0.12,
             wheelThrottleMs: 50,
@@ -95032,6 +95145,8 @@ tools/life-core.js
 
     // Groesste Kachelkoordinate, deren 32 Zellen alle noch sicher zaehlbar sind
     const TILE_LIMIT = Math.floor(Number.MAX_SAFE_INTEGER / 32) - 1;
+    // Hoechstens so viele Kacheln Leere rechnet "Birth 0" je Generation (2^14 Kacheln = 2^24 Zellen)
+    const VOID_TILE_LIMIT = 1 << 14;
 
     function checkCell(x, y) {
         if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
@@ -95073,6 +95188,7 @@ tools/life-core.js
             this.over = new Map();        // ty -> Map(tx -> Uint32Array(32)), ersetzt die Schnappschuss-Kachel
             this.overCount = 0;
             this.size = 0;
+            this.voidCapped = false;      // step(): Leere nur ausschnittweise gerechnet
             this._cx = NaN; this._cy = NaN; this._ct = null;   // Einzel-Cache fuer tile()
         }
 
@@ -95268,11 +95384,26 @@ tools/life-core.js
             if ((t[31] & 1) !== 0) want(tx - 1, ty + 1);
             if (((t[31] >>> 31) & 1) !== 0) want(tx + 1, ty + 1);
         });
-        // Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht
+        // Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht.
+        // Sieht jemand sehr weit, wird nur ein Ausschnitt um die Bildmitte gerechnet (VOID_TILE_LIMIT Kacheln):
+        // die Grenze kommt von der Rechenlast, nicht vom Zoom, und der Ausschnitt ist als helles Feld zu sehen.
+        // Ausserhalb des Ausschnitts entsteht nichts aus dem Nichts, sonst wuechse die Leere je Generation um einen Kachelring
+        let voidCapped = false;
+        let vx0 = 0, vy0 = 0, vx1 = -1, vy1 = -1;
         if (birthEq === 0 && viewport.cols > 0 && viewport.rows > 0) {
-            const x0 = Math.floor(Math.floor(viewport.x) / 32), y0 = Math.floor(Math.floor(viewport.y) / 32);
-            const nx = Math.ceil(viewport.cols / 32) + 1, ny = Math.ceil(viewport.rows / 32) + 1;
+            let x0 = Math.floor(Math.floor(viewport.x) / 32), y0 = Math.floor(Math.floor(viewport.y) / 32);
+            let nx = Math.ceil(viewport.cols / 32) + 1, ny = Math.ceil(viewport.rows / 32) + 1;
+            if (nx * ny > VOID_TILE_LIMIT) {
+                voidCapped = true;
+                const ratio = Math.min(nx / ny, VOID_TILE_LIMIT);
+                const cny = Math.max(1, Math.min(ny, Math.floor(Math.sqrt(VOID_TILE_LIMIT / ratio))));
+                const cnx = Math.max(1, Math.min(nx, Math.floor(VOID_TILE_LIMIT / cny)));
+                const cx = Math.floor((viewport.x + viewport.cols / 2) / 32), cy = Math.floor((viewport.y + viewport.rows / 2) / 32);
+                x0 = cx - Math.floor(cnx / 2); y0 = cy - Math.floor(cny / 2);
+                nx = cnx; ny = cny;
+            }
             for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) want(x0 + i, y0 + j);
+            vx0 = x0; vy0 = y0; vx1 = x0 + nx - 1; vy1 = y0 + ny - 1;
         }
 
         const result = [];          // [ty, tx, Zeilen]
@@ -95284,6 +95415,7 @@ tools/life-core.js
             const rowN = live.get(ty - 1) || EMPTY_ROW, rowC = live.get(ty) || EMPTY_ROW, rowS = live.get(ty + 1) || EMPTY_ROW;
             for (const tx of cols) {
                 checkTile(tx, 0);
+                const birthHere = birthEq === 0 && (tx < vx0 || tx > vx1 || ty < vy0 || ty > vy1) ? -1 : birthEq;
                 const C = rowC.get(tx) || ZERO;
                 const N = rowN.get(tx) || ZERO, S = rowS.get(tx) || ZERO;
                 const Wt = rowC.get(tx - 1) || ZERO, Et = rowC.get(tx + 1) || ZERO;
@@ -95328,7 +95460,7 @@ tools/life-core.js
                     let born = 0, surv = 0;
                     for (let q = 0; q <= 8; q++) {
                         const eq = ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
-                        if (q === birthEq) born = eq;
+                        if (q === birthHere) born = eq;
                         if (q >= survLo && q <= survHi) surv |= eq;
                     }
                     let will = (alive & surv) | (~alive & born);
@@ -95364,10 +95496,12 @@ tools/life-core.js
             const bit = 1 << (x - tx * 32), r = y - ty * 32;
             if ((t[r] & bit) === 0) { t[r] |= bit; count++; }
         }
-        return CellStore.fromSnapshot(pack(result, count));
+        const next = CellStore.fromSnapshot(pack(result, count));
+        next.voidCapped = voidCapped;
+        return next;
     }
 
-    const api = { CellStore, step, TILE_LIMIT };
+    const api = { CellStore, step, TILE_LIMIT, VOID_TILE_LIMIT };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.LifeCore = api;
 })(typeof self !== 'undefined' ? self : this);
@@ -100662,6 +100796,7 @@ let config = {
     randomDeath: 0.000,
 };
 let viewport = { x: 0, y: 0, cols: 100, rows: 100 };
+let wasCapped = false;
 
 // Hoechstens so lange rechnet ein Auftrag am Stueck, dann geht der Stand zurueck (die Seite fragt nach).
 const BUDGET_MS = 40;
@@ -100675,6 +100810,7 @@ function postCells(seq, epoch, steps) {
         keys: snap.keys,
         data: snap.data,
         count: snap.count,
+        voidCapped: cells.voidCapped === true,
         seq, epoch, steps
     }, [snap.keys.buffer, snap.data.buffer]);
 }
@@ -100706,6 +100842,10 @@ self.onmessage = function(e) {
             for (let g = 0; g < Infinity && g < n; g++) {
                 cells = step(cells, config, viewport);
                 done++;
+                if (cells.voidCapped !== wasCapped) {
+                    wasCapped = cells.voidCapped;
+                    if (wasCapped) console.warn('[game0f1ife] Birth 0 so weit draussen: gerechnet wird nur ein Ausschnitt um die Bildmitte (VOID_TILE_LIMIT)');
+                }
                 if (performance.now() - t0 > BUDGET_MS) break;
             }
             postCells(data.seq, data.epoch, done);

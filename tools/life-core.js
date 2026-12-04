@@ -16,6 +16,8 @@
 
     // Groesste Kachelkoordinate, deren 32 Zellen alle noch sicher zaehlbar sind
     const TILE_LIMIT = Math.floor(Number.MAX_SAFE_INTEGER / 32) - 1;
+    // Hoechstens so viele Kacheln Leere rechnet "Birth 0" je Generation (2^14 Kacheln = 2^24 Zellen)
+    const VOID_TILE_LIMIT = 1 << 14;
 
     function checkCell(x, y) {
         if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
@@ -57,6 +59,7 @@
             this.over = new Map();        // ty -> Map(tx -> Uint32Array(32)), ersetzt die Schnappschuss-Kachel
             this.overCount = 0;
             this.size = 0;
+            this.voidCapped = false;      // step(): Leere nur ausschnittweise gerechnet
             this._cx = NaN; this._cy = NaN; this._ct = null;   // Einzel-Cache fuer tile()
         }
 
@@ -252,11 +255,26 @@
             if ((t[31] & 1) !== 0) want(tx - 1, ty + 1);
             if (((t[31] >>> 31) & 1) !== 0) want(tx + 1, ty + 1);
         });
-        // Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht
+        // Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht.
+        // Sieht jemand sehr weit, wird nur ein Ausschnitt um die Bildmitte gerechnet (VOID_TILE_LIMIT Kacheln):
+        // die Grenze kommt von der Rechenlast, nicht vom Zoom, und der Ausschnitt ist als helles Feld zu sehen.
+        // Ausserhalb des Ausschnitts entsteht nichts aus dem Nichts, sonst wuechse die Leere je Generation um einen Kachelring
+        let voidCapped = false;
+        let vx0 = 0, vy0 = 0, vx1 = -1, vy1 = -1;
         if (birthEq === 0 && viewport.cols > 0 && viewport.rows > 0) {
-            const x0 = Math.floor(Math.floor(viewport.x) / 32), y0 = Math.floor(Math.floor(viewport.y) / 32);
-            const nx = Math.ceil(viewport.cols / 32) + 1, ny = Math.ceil(viewport.rows / 32) + 1;
+            let x0 = Math.floor(Math.floor(viewport.x) / 32), y0 = Math.floor(Math.floor(viewport.y) / 32);
+            let nx = Math.ceil(viewport.cols / 32) + 1, ny = Math.ceil(viewport.rows / 32) + 1;
+            if (nx * ny > VOID_TILE_LIMIT) {
+                voidCapped = true;
+                const ratio = Math.min(nx / ny, VOID_TILE_LIMIT);
+                const cny = Math.max(1, Math.min(ny, Math.floor(Math.sqrt(VOID_TILE_LIMIT / ratio))));
+                const cnx = Math.max(1, Math.min(nx, Math.floor(VOID_TILE_LIMIT / cny)));
+                const cx = Math.floor((viewport.x + viewport.cols / 2) / 32), cy = Math.floor((viewport.y + viewport.rows / 2) / 32);
+                x0 = cx - Math.floor(cnx / 2); y0 = cy - Math.floor(cny / 2);
+                nx = cnx; ny = cny;
+            }
             for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) want(x0 + i, y0 + j);
+            vx0 = x0; vy0 = y0; vx1 = x0 + nx - 1; vy1 = y0 + ny - 1;
         }
 
         const result = [];          // [ty, tx, Zeilen]
@@ -268,6 +286,7 @@
             const rowN = live.get(ty - 1) || EMPTY_ROW, rowC = live.get(ty) || EMPTY_ROW, rowS = live.get(ty + 1) || EMPTY_ROW;
             for (const tx of cols) {
                 checkTile(tx, 0);
+                const birthHere = birthEq === 0 && (tx < vx0 || tx > vx1 || ty < vy0 || ty > vy1) ? -1 : birthEq;
                 const C = rowC.get(tx) || ZERO;
                 const N = rowN.get(tx) || ZERO, S = rowS.get(tx) || ZERO;
                 const Wt = rowC.get(tx - 1) || ZERO, Et = rowC.get(tx + 1) || ZERO;
@@ -312,7 +331,7 @@
                     let born = 0, surv = 0;
                     for (let q = 0; q <= 8; q++) {
                         const eq = ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
-                        if (q === birthEq) born = eq;
+                        if (q === birthHere) born = eq;
                         if (q >= survLo && q <= survHi) surv |= eq;
                     }
                     let will = (alive & surv) | (~alive & born);
@@ -348,10 +367,12 @@
             const bit = 1 << (x - tx * 32), r = y - ty * 32;
             if ((t[r] & bit) === 0) { t[r] |= bit; count++; }
         }
-        return CellStore.fromSnapshot(pack(result, count));
+        const next = CellStore.fromSnapshot(pack(result, count));
+        next.voidCapped = voidCapped;
+        return next;
     }
 
-    const api = { CellStore, step, TILE_LIMIT };
+    const api = { CellStore, step, TILE_LIMIT, VOID_TILE_LIMIT };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.LifeCore = api;
 })(typeof self !== 'undefined' ? self : this);

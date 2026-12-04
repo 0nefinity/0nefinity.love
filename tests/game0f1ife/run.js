@@ -1,6 +1,7 @@
 // game0f1ife im Browser (Playwright). Aufruf:
 //   node tests/game0f1ife/run.js [baseUrl]      (Standard http://127.0.0.1:9137, z. B. tests/lib/serve.js)
-// Prueft: Zuruecksetzen nach Rauszoomen belebt das ganze Bild (nicht nur eine Ecke), Reset waehrend
+// Prueft: unbegrenztes Rauszoomen (Mausrad, scale 1e-12, Reset und Birth 0 dort, fps), Zuruecksetzen nach
+// Rauszoomen belebt das ganze Bild (nicht nur eine Ecke), Reset waehrend
 // laufender Rechnung, Speed ueber 60/s, Leertaste = Pause, Einstellungen in der URL, Handy: Vorschau
 // beim ersten Tippen, Setzen beim zweiten, Drehen durch erneutes Antippen des Musters, scharfe Pixel.
 // Screenshots nach $OUT_DIR (falls gesetzt). Playwright per PLAYWRIGHT_PATH, Chromium per CHROME_PATH.
@@ -19,11 +20,106 @@ async function open(ctx, query = '') {
     p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) failures.push('console.error: ' + m.text()); });
     p.on('response', r => { if (r.status() >= 400 && /game0f1ife|life-core|controls\.js|zoom\.js/.test(new URL(r.url()).pathname)) failures.push(`${r.status()} ${r.url()}`); });
     await p.goto(base + '/game0f1ife.html' + query, { waitUntil: 'load' });
-    await p.waitForFunction(() => window.game0f1ife && window.game0f1ife.state.generation > 0, null, { timeout: 10000 });
+    try {
+        await p.waitForFunction(() => window.game0f1ife && window.game0f1ife.state.generation > 0, null, { timeout: 10000 });
+    } catch (e) {
+        const st = await p.evaluate(() => { const g = window.game0f1ife; return g ? { gen: g.state.generation, n: g.state.cells.size, vp: g.state.viewport, cs: g.config.cellSize, paused: g.config.paused, url: location.search } : 'keine Seite'; });
+        throw new Error(`Seite ${query} startet nicht: ${JSON.stringify(st)} | ${failures.join(' | ')}`);
+    }
     return p;
 }
 
-const g = (p, fn) => p.evaluate(fn);
+const g = (p, fn, arg) => p.evaluate(fn, arg);
+
+// Bilder pro Sekunde (rAF) ueber ms Millisekunden; die Seite zeichnet im rAF neu, also misst das auch das Rendern
+const fps = (p, ms = 2000) => p.evaluate((ms) => new Promise(res => {
+    let n = 0; const t0 = performance.now();
+    const f = () => { n++; if (performance.now() - t0 < ms) requestAnimationFrame(f); else res(n * 1000 / (performance.now() - t0)); };
+    requestAnimationFrame(f);
+}), ms);
+
+// Leuchtende Pixel zaehlen, Farbe (Kanaele ungleich) gesondert, Mitte des Bildes
+const pixels = (p) => p.evaluate(() => {
+    const c = document.getElementById('game-canvas');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let lit = 0, colored = 0;
+    for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], gg = d[i + 1], b = d[i + 2];
+        if (r | gg | b) lit++;
+        if (Math.max(r, gg, b) - Math.min(r, gg, b) > 8) colored++;
+    }
+    // hellstes Pixel im 9 x 9-Feld um die Bildmitte
+    let center = 0;
+    for (let y = (c.height >> 1) - 4; y <= (c.height >> 1) + 4; y++) for (let x = (c.width >> 1) - 4; x <= (c.width >> 1) + 4; x++) center = Math.max(center, d[(y * c.width + x) * 4]);
+    return { lit, colored, center, w: c.width, h: c.height };
+});
+
+// Ansicht direkt setzen: scale, Bildmitte auf Weltursprung
+const viewAt = (p, scale) => p.evaluate((scale) => {
+    window.game0f1ife.zoom.setView({ scale, offsetX: innerWidth / 2, offsetY: innerHeight / 2 }, false);
+}, scale);
+
+// Unbegrenztes Rauszoomen: Mausrad ueber die alte Grenze, ganz weit raus, Reset, Birth 0, viele Lebende
+async function farOut(ctx, label, minFps) {
+    const res = {};
+    let p = await open(ctx);
+    if (label === 'desktop') {
+        await p.mouse.move(640, 360);
+        for (let i = 0; i < 45; i++) { await p.mouse.wheel(0, 120); await p.waitForTimeout(60); }
+        await p.waitForTimeout(1000);
+        const sc = await g(p, () => window.game0f1ife.zoom.getState().scale);
+        check(`${label}: Mausrad zoomt ueber die alte Grenze 0.025 hinaus`, sc < 0.025, String(sc));
+        await p.mouse.move(5, 5);
+    }
+
+    // ganz weit: eine Bildbreite fasst ~10^14 Zellen
+    await viewAt(p, 1e-12);
+    await p.waitForTimeout(1500);
+    const st = await g(p, () => ({ scale: window.game0f1ife.zoom.getState().scale, cs: window.game0f1ife.config.cellSize, n: window.game0f1ife.state.cells.size }));
+    check(`${label}: ganz weit draussen (scale 1e-12)`, st.scale <= 1.0001e-12, JSON.stringify(st));
+    res.farFps = await fps(p);
+    check(`${label}: weit draussen fluessig`, res.farFps >= minFps, res.farFps.toFixed(1) + ' fps');
+    const px = await pixels(p);
+    check(`${label}: weit draussen leuchtet Leben (random life)`, px.lit > 50, JSON.stringify(px));
+    check(`${label}: weit draussen nur Graustufen`, px.colored === 0, String(px.colored));
+    await shot(p, `${label}-weit-draussen`);
+
+    // Reset ganz weit draussen: kein Fehler, neue Welt, Leben im Bild
+    await g(p, () => document.querySelector('.ctrl-reset-btn').click());
+    await p.waitForTimeout(1200);
+    const rs = await g(p, () => ({ gen: window.game0f1ife.state.generation, scale: window.game0f1ife.zoom.getState().scale }));
+    const rpx = await pixels(p);
+    check(`${label}: Reset weit draussen`, rs.gen < 30 && rs.scale <= 1.0001e-12 && rpx.lit > 50, JSON.stringify({ ...rs, lit: rpx.lit }));
+    await p.close();
+
+    // Birth 0 ganz weit draussen: Leere wird nur um die Bildmitte gerechnet, das sieht man als helles Feld
+    // Surv 0-8: was einmal lebt, bleibt (sonst blinkt Birth 0 zwischen voll und leer)
+    p = await open(ctx, '?birthCount=0&survivalMin=0&survivalMax=8&spontaneousLife=0');
+    await viewAt(p, 1e-12);
+    await p.waitForTimeout(2000);
+    const b0 = await g(p, () => ({ capped: window.game0f1ife.state.voidCapped, tiles: window.game0f1ife.state.cells.tileCount }));
+    check(`${label}: Birth 0 weit draussen gedeckelt`, b0.capped === true && b0.tiles <= 20000, JSON.stringify(b0));
+    res.b0Fps = await fps(p);
+    check(`${label}: Birth 0 weit draussen fluessig`, res.b0Fps >= minFps, res.b0Fps.toFixed(1) + ' fps');
+    const bpx = await pixels(p);
+    check(`${label}: Birth 0 weit draussen: Bildmitte hell`, bpx.center > 0, JSON.stringify(bpx));
+    await shot(p, `${label}-birth0-weit-draussen`);
+
+    // Viele Lebende knapp unter einem Pixel je Zelle: Birth 0 fuellt Millionen Zellen ins Bild
+    const dpr = await g(p, () => devicePixelRatio);
+    await viewAt(p, 0.5 / (16 * dpr));
+    await p.waitForTimeout(2500);
+    // Birth 0 mit Surv 2-3 blinkt: alles lebt, alles stirbt; also das Maximum ueber einige Proben
+    const big = await g(p, () => new Promise(res => {
+        let m = 0, k = 0;
+        const t = setInterval(() => { m = Math.max(m, window.game0f1ife.state.cells.size); if (++k >= 15) { clearInterval(t); res(m); } }, 100);
+    }));
+    res.bigFps = await fps(p);
+    check(`${label}: ${big} Lebende bei halbem Pixel je Zelle fluessig`, big > 1e6 && res.bigFps >= minFps, res.bigFps.toFixed(1) + ' fps');
+    await shot(p, `${label}-birth0-halbes-pixel`);
+    await p.close();
+    return res;
+}
 
 (async () => {
     const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
@@ -125,6 +221,9 @@ const g = (p, fn) => p.evaluate(fn);
     });
     check('keine roten Pixel', red === 0, String(red));
     await shot(p, 'desktop-vorschau-loeschen');
+    await p.close();
+    const dFar = await farOut(dctx, 'desktop', 30);
+    console.log('  fps desktop', JSON.stringify(dFar));
     await dctx.close();
 
     // ---- Handy 412 px ----
@@ -150,6 +249,9 @@ const g = (p, fn) => p.evaluate(fn);
     const placed = await g(p, () => window.game0f1ife.state.cells.size);
     check('zweites Tippen auf die Vorschau setzt das Muster', placed === n0 + 5, `${n0} -> ${placed}`);
     await shot(p, 'handy-gesetzt');
+    await p.close();
+    const mFar = await farOut(mctx, 'handy', 30);
+    console.log('  fps handy', JSON.stringify(mFar));
     await mctx.close();
 
     // ---- 320 px ----
