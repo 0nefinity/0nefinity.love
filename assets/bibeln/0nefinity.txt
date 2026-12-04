@@ -85645,7 +85645,8 @@ tools/controls.js
                 const atEnd = Number.isFinite(pos) && pos >= cfg.max - Math.max(cfg.step || 0, (cfg.max - cfg.min) * 0.002);
                 if (!atEnd || now - st.lastExt < 300) return false;
                 st.lastExt = now;
-                target = Math.max(target, pos * 1.25);
+                // Beim Ziehen nur sanft (Wert x 1.25); Spitze x Puffer wuerde den Wert am Fingerende verdoppeln springen lassen. Das Loslassen holt den Puffer nach.
+                target = pos * 1.25;
             }
             if (!(target > cfg.max)) return false;
             cfg.max = Math.ceil(target * 100) / 100;
