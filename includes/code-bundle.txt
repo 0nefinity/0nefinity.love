@@ -12379,6 +12379,9 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 ### Game of Life unbegrenzt im Worker
 `tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`.
 
+### Life-Musterbibliothek (RLE, gestückelt, faul geladen)
+`tools/life-rle.js` (`parseRLE()`, `decodeBody()`, `encodeBody()`, `isLifeRule()`; Browser und Node, Test `tests/life-rle/run.js`), `tools/life-library.js` (`LifeLibrary.attach({panel, onSelect})`: Suchfeld plus Liste im Panel, Index erst wenn sichtbar, Stücke je sichtbarer Zeile per IntersectionObserver, Icons erst im Bild, große Muster als Dichtebild) und `tools/import-life-patterns.py` (ZIP mit RLE-Dateien, nur Life, nur typisierte Felder, neu kodiert, dedupliziert, Stücke à ~160 KB nach `assets/life-patterns/`). Browser-Test `tests/game0f1ife/library.js`.
+
 ### Fallsand-Zellularautomat und DOM-Hindernisse
 `10sand.html` (`stepSand()`, `updateCell()`; `getUiScreenRects()`, `isCellFullyCoveredByUi()`, `clearSandUnderRect()`, `clearSandAlongRectPath()`): Fallsand auf Typed Arrays (`grid`, `glyph`, `velocity`, `obstacle`), wechselnde Scanrichtung, Hash-Zufall für die Diagonale, optionale Schwerkraft in m/s²; DOM-Rechtecke blockieren Zellen, Sand unter UI wird weggeräumt, auch entlang des Bewegungspfads. Ausgefeilt bzw. brauchbar, herauslösen.
 
@@ -52909,6 +52912,8 @@ game0f1ife.html
 <body>
     <canvas id="game-canvas"></canvas>
     <script src="/tools/life-core.js"></script>
+    <script src="/tools/life-rle.js"></script>
+    <script src="/tools/life-library.js"></script>
     <script>
     /**
      * Game 0f 1ife - Conway's Game of Life mit 0 und 1 (etc.)
@@ -53211,15 +53216,22 @@ game0f1ife.html
         }
 
         // Zellen des Musters relativ zur Ankerzelle (Muster um den Anker zentriert)
+        // Schleife statt Math.min(...xs): Bibliotheksmuster haben bis zu einigen 100 000 Zellen, so viele Argumente
+        // vertraegt kein Funktionsaufruf. Ergebnis je Muster und Drehung gemerkt, die Vorschau fragt jedes Bild.
+        const offsetCache = new WeakMap();
         function patternOffsets(mode) {
+            let byRotation = offsetCache.get(mode.pattern);
+            if (!byRotation) offsetCache.set(mode.pattern, byRotation = []);
+            if (byRotation[mode.rotation]) return byRotation[mode.rotation];
             const cells = mode.pattern.cells.map(([x, y]) => rotatePoint(x, y, mode.rotation));
-            const xs = cells.map(c => c[0]);
-            const ys = cells.map(c => c[1]);
-            const minX = Math.min(...xs), maxX = Math.max(...xs);
-            const minY = Math.min(...ys), maxY = Math.max(...ys);
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (const [x, y] of cells) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+            }
             const offsetX = Math.floor((maxX - minX + 1) / 2) + minX;
             const offsetY = Math.floor((maxY - minY + 1) / 2) + minY;
-            return cells.map(([dx, dy]) => [dx - offsetX, dy - offsetY]);
+            return (byRotation[mode.rotation] = cells.map(([dx, dy]) => [dx - offsetX, dy - offsetY]));
         }
 
         function placePattern(centerX, centerY) {
@@ -53708,16 +53720,34 @@ game0f1ife.html
                 buttonSize: 36,
                 columns: 4,
                 onChange: (patternId, pattern) => {
-                    // dasselbe Muster noch einmal antippen dreht es (am Handy gibt es kein R)
-                    if (pattern && state.placementMode && state.placementMode.pattern.id === patternId) {
-                        state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
-                    } else {
-                        state.placementMode = pattern ? { pattern, rotation: 0 } : null;
-                        if (!pattern) state.touchAnchor = null;
-                    }
-                    touch();
+                    if (library) library.clearActive();
+                    choosePattern(pattern);
                 }
-            })
+            });
+
+        // Alle bekannten Muster (LifeWiki), unter dem Picker; Auswahl wirkt wie ein Picker-Muster
+        const library = LifeLibrary.attach({
+            panel,
+            onSelect: (pattern) => {
+                const grid = panel.el && panel.el.querySelector('.ctrl-pattern-picker[data-key="pattern"]');
+                if (!grid) throw new Error('game0f1ife: Pattern-Picker nicht gefunden');
+                for (const b of grid.querySelectorAll('.ctrl-pattern-btn')) b.classList.remove('active');
+                choosePattern(pattern);
+            }
+        });
+
+        function choosePattern(pattern) {
+            // dasselbe Muster noch einmal antippen dreht es (am Handy gibt es kein R)
+            if (pattern && state.placementMode && state.placementMode.pattern.id === pattern.id) {
+                state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
+            } else {
+                state.placementMode = pattern ? { pattern, rotation: 0 } : null;
+                if (!pattern) state.touchAnchor = null;
+            }
+            touch();
+        }
+
+        panel
             .addDivider()
             .addTextStyled('life', {
                 label: 'Life =',
@@ -61081,6 +61111,83 @@ html.oe-editing .ctrl-panel .ctrl-button {
     white-space: nowrap;
     pointer-events: none;
     z-index: 1000;
+}
+
+/* Musterbibliothek (tools/life-library.js): Suche und Liste unter dem Pattern-Picker */
+.ctrl-life-library {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.ctrl-life-search {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.ctrl-life-list {
+    max-height: min(40vh, 320px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ctrl-life-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 2px 6px 2px 2px;
+    background: transparent;
+    border: 2px solid transparent;
+    border-radius: 6px;
+    color: var(--text-color, #fff);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.ctrl-life-row:hover {
+    background: var(--ui-fill-15);
+}
+
+.ctrl-life-row.active {
+    border-color: var(--ui-text-80);
+    background: var(--ui-fill-20);
+}
+
+.ctrl-life-row span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ctrl-life-icon {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 4px;
+    background: var(--ui-fill-08);
+    image-rendering: pixelated;
+}
+
+.ctrl-life-more {
+    min-height: 1px;
+}
+
+.ctrl-life-failed .ctrl-life-list {
+    opacity: 0.35;
+    animation: ctrl-life-wackeln 0.4s ease-in-out 2;
+}
+
+@keyframes ctrl-life-wackeln {
+    25% { transform: translateX(-3px); }
+    75% { transform: translateX(3px); }
 }
 
 .ctrl-metrics-overlay {
@@ -95504,6 +95611,305 @@ tools/life-core.js
     const api = { CellStore, step, TILE_LIMIT, VOID_TILE_LIMIT };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.LifeCore = api;
+})(typeof self !== 'undefined' ? self : this);
+
+tools/life-library.js
+// Musterbibliothek fuer game0f1ife: alle bekannten Life-Muster (LifeWiki), Suche und Liste im Panel.
+// Daten: /assets/life-patterns/index.json (Namen, Groessen) und Stuecke NNN.json (RLE-Koerper);
+// beides wird erst geladen, wenn die Liste ins Bild kommt bzw. ein Muster gebraucht wird.
+// Braucht tools/life-rle.js (LifeRLE).
+(function (root) {
+    'use strict';
+
+    const PAGE = 60;          // so viele Zeilen kommen je Nachladen dazu
+    const ICON = 36;
+
+    function attach({ panel, base = '/assets/life-patterns/', onSelect }) {
+        if (!panel || !panel._currentContainer) throw new Error('life-library: Panel fehlt');
+        if (!root.LifeRLE) throw new Error('life-library: tools/life-rle.js fehlt');
+        const color = getComputedStyle(document.documentElement).getPropertyValue('--text-color').trim() || '#fff';
+
+        const box = document.createElement('div');
+        box.className = 'ctrl-life-library';
+        box.innerHTML = `
+            <input class="ctrl-input ctrl-life-search" type="search" autocomplete="off" autocapitalize="off"
+                spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other"
+                enterkeyhint="search" aria-label="LifeWiki">
+            <div class="ctrl-life-list" role="listbox"></div>`;
+        panel._currentContainer.appendChild(box);
+        const input = box.querySelector('.ctrl-life-search');
+        const list = box.querySelector('.ctrl-life-list');
+
+        let index = null, indexPromise = null;
+        const chunks = new Map();     // Stueck-Nummer -> Promise<string[]>
+        let hits = [], shown = 0, activeId = null, failed = false;
+
+        function fail(err) {
+            // laut, aber wortlos: Konsole plus gedimmte, wackelnde Liste
+            console.error('[life-library]', err);
+            failed = true;
+            box.classList.add('ctrl-life-failed');
+        }
+
+        function fetchJson(url) {
+            return fetch(url).then((r) => {
+                if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+                return r.json();
+            });
+        }
+
+        function loadIndex() {
+            if (!indexPromise) {
+                indexPromise = fetchJson(base + 'index.json').then((d) => {
+                    if (!d || !Array.isArray(d.muster)) throw new Error('index.json: Feld "muster" fehlt');
+                    index = d.muster.map((m, i) => ({ id: 'lib:' + i, i, name: m[0], low: m[0].toLowerCase(), chunk: m[1], n: m[2] }));
+                    return index;
+                });
+                indexPromise.catch(fail);
+            }
+            return indexPromise;
+        }
+
+        function loadChunk(k) {
+            if (!chunks.has(k)) {
+                const p = fetchJson(base + String(k).padStart(3, '0') + '.json');
+                p.catch((e) => { chunks.delete(k); fail(e); });
+                chunks.set(k, p);
+            }
+            return chunks.get(k);
+        }
+
+        // Position eines Musters in seinem Stueck: die Stuecke folgen der Index-Reihenfolge
+        const firstOfChunk = new Map();
+        function cellsOf(entry) {
+            if (!firstOfChunk.size) index.forEach((e) => { if (!firstOfChunk.has(e.chunk)) firstOfChunk.set(e.chunk, e.i); });
+            return loadChunk(entry.chunk).then((bodies) => {
+                const body = bodies[entry.i - firstOfChunk.get(entry.chunk)];
+                if (typeof body !== 'string') throw new Error(`Stueck ${entry.chunk}: Muster ${entry.i} fehlt`);
+                return LifeRLE.decodeBody(body);
+            });
+        }
+
+        function drawIcon(canvas, cells) {
+            const dpr = Math.max(1, Math.round(root.devicePixelRatio || 1));
+            const size = ICON * dpr;
+            canvas.width = canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            let maxX = 0, maxY = 0;
+            for (const [x, y] of cells) { if (x > maxX) maxX = x; if (y > maxY) maxY = y; }
+            const w = maxX + 1, h = maxY + 1, pad = 3 * dpr, avail = size - 2 * pad;
+            const s = avail / Math.max(w, h);
+            ctx.fillStyle = color;
+            if (s >= 1) {
+                const ox = pad + (avail - w * s) / 2, oy = pad + (avail - h * s) / 2;
+                const gap = s > 3 ? 1 : 0;
+                for (const [x, y] of cells) ctx.fillRect(Math.floor(ox + x * s), Math.floor(oy + y * s), Math.max(1, Math.ceil(s) - gap), Math.max(1, Math.ceil(s) - gap));
+            } else {
+                // mehr Zellen als Pixel: Dichte je Pixel, wie das Spielfeld von weit weg
+                const n = Math.max(1, Math.round(avail)), grid = new Float32Array(n * n);
+                for (const [x, y] of cells) grid[Math.min(n - 1, Math.floor(y * s)) * n + Math.min(n - 1, Math.floor(x * s))] += s * s;
+                for (let i = 0; i < grid.length; i++) {
+                    if (!grid[i]) continue;
+                    ctx.globalAlpha = Math.min(1, 0.25 + grid[i]);
+                    ctx.fillRect(pad + (i % n), pad + Math.floor(i / n), 1, 1);
+                }
+                ctx.globalAlpha = 1;
+            }
+        }
+
+        const io = new IntersectionObserver((entries) => {
+            for (const e of entries) {
+                if (!e.isIntersecting) continue;
+                const row = e.target;
+                io.unobserve(row);
+                if (row.classList.contains('ctrl-life-more')) { showMore(); continue; }
+                const entry = index[+row.dataset.i];
+                cellsOf(entry).then((cells) => drawIcon(row.querySelector('canvas'), cells)).catch(fail);
+            }
+        }, { root: list, rootMargin: '120px' });
+
+        function rowFor(entry) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'ctrl-life-row' + (entry.id === activeId ? ' active' : '');
+            b.dataset.i = entry.i;
+            b.setAttribute('role', 'option');
+            const c = document.createElement('canvas');
+            c.className = 'ctrl-life-icon';
+            const label = document.createElement('span');
+            label.textContent = entry.name;
+            b.append(c, label);
+            io.observe(b);
+            return b;
+        }
+
+        function showMore() {
+            list.querySelector('.ctrl-life-more')?.remove();
+            const frag = document.createDocumentFragment();
+            // so weit die Treffer reichen, und darueber hinaus nicht
+            for (let k = 0; k < PAGE && shown < hits.length && shown < Infinity; k++) frag.appendChild(rowFor(hits[shown++]));
+            if (shown < hits.length) {
+                const more = document.createElement('div');
+                more.className = 'ctrl-life-more';
+                frag.appendChild(more);
+                io.observe(more);
+            }
+            list.appendChild(frag);
+        }
+
+        function search(q) {
+            const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+            if (!words.length) return index.slice();
+            const found = index.filter((e) => words.every((w) => e.low.includes(w)));
+            const head = words[0];
+            // erst die Namen, die mit dem Suchwort anfangen, dann die kleineren Muster
+            return found.sort((a, b) => (b.low.startsWith(head) - a.low.startsWith(head)) || (a.n - b.n));
+        }
+
+        function render() {
+            if (!index) return;
+            list.replaceChildren();
+            hits = search(input.value);
+            shown = 0;
+            list.scrollTop = 0;
+            showMore();
+        }
+
+        let typing = 0;
+        input.addEventListener('input', () => {
+            clearTimeout(typing);
+            typing = setTimeout(() => loadIndex().then(render), 120);
+        });
+
+        // Liste erst fuellen, wenn das Panel sie zeigt
+        const appear = new IntersectionObserver((entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+                appear.disconnect();
+                loadIndex().then(render);
+            }
+        });
+        appear.observe(box);
+
+        list.addEventListener('click', (e) => {
+            const row = e.target.closest('.ctrl-life-row');
+            if (!row || failed) return;
+            const entry = index[+row.dataset.i];
+            cellsOf(entry).then((cells) => {
+                setActive(entry.id);
+                onSelect({ id: entry.id, name: entry.name, cells });
+            }).catch(fail);
+        });
+
+        function setActive(id) {
+            activeId = id;
+            for (const r of list.querySelectorAll('.ctrl-life-row')) r.classList.toggle('active', index[+r.dataset.i].id === id);
+        }
+
+        return {
+            clearActive: () => setActive(null),
+            // fuer Tests: wie viele Muster die Bibliothek kennt
+            count: () => loadIndex().then((ix) => ix.length),
+        };
+    }
+
+    root.LifeLibrary = { attach };
+})(typeof self !== 'undefined' ? self : this);
+
+tools/life-rle.js
+// RLE, das Austauschformat fuer Life-Muster: Lauflaengen aus b (0, tot), o (1, lebt), $ (Zeilenende), ! (Ende).
+// Laeuft in Seite und Node (Test tests/life-rle/run.js).
+(function (root) {
+    'use strict';
+
+    // Life ist B3/S23, in allen Schreibweisen, die im Umlauf sind; eine endliche Welt (":P..", ":T..") ist es nicht
+    function isLifeRule(rule) {
+        const r = String(rule || 'B3/S23').trim().toUpperCase().replace(/\s+/g, '');
+        if (r.includes(':')) return false;
+        let m = r.match(/^B(\d*)\/S(\d*)$/) || r.match(/^S(\d*)\/B(\d*)$/);
+        if (m && r[0] === 'S') m = [m[0], m[2], m[1]];
+        if (!m) {
+            const old = r.match(/^(\d*)\/(\d*)$/);   // alte Schreibweise: Ueberleben/Geburt
+            if (old) m = [old[0], old[2], old[1]];
+        }
+        if (!m) return false;
+        const norm = (s) => [...new Set(s)].sort().join('');
+        return norm(m[1]) === '3' && norm(m[2]) === '23';
+    }
+
+    // Koerper in Zellen; Laengen ohne Zahl sind 1
+    function decodeBody(body) {
+        const cells = [];
+        let x = 0, y = 0, n = '';
+        for (let i = 0; i < body.length; i++) {
+            const c = body[i];
+            if (c >= '0' && c <= '9') { n += c; continue; }
+            if (c === ' ' || c === '\n' || c === '\r' || c === '\t') continue;   // Umbruch mitten im Koerper, auch mitten in einer Zahl
+            const run = n === '' ? 1 : parseInt(n, 10);
+            n = '';
+            if (c === 'b' || c === '.') x += run;
+            else if (c === 'o') { for (let k = 0; k < run; k++) cells.push([x + k, y]); x += run; }
+            else if (c === '$') { y += run; x = 0; }
+            else if (c === '!') break;
+            else throw new Error(`RLE: Zustand "${c}" gibt es in Life nicht`);
+        }
+        return cells;
+    }
+
+    // Zellen in Koerper, auf 0,0 normalisiert
+    function encodeBody(cells) {
+        if (!cells.length) return '!';
+        let minX = Infinity, minY = Infinity;
+        for (const [x, y] of cells) { if (x < minX) minX = x; if (y < minY) minY = y; }
+        const rows = new Map();
+        for (const [x, y] of cells) {
+            const r = y - minY;
+            if (!rows.has(r)) rows.set(r, []);
+            rows.get(r).push(x - minX);
+        }
+        const ys = [...rows.keys()].sort((a, b) => a - b);
+        const run = (k, ch) => (k === 1 ? '' : String(k)) + ch;
+        let out = '', lastY = 0;
+        for (const y of ys) {
+            if (y > lastY) out += run(y - lastY, '$');
+            lastY = y;
+            const xs = [...new Set(rows.get(y))].sort((a, b) => a - b);
+            let x = 0;
+            for (let i = 0; i < xs.length;) {
+                let j = i;
+                while (j + 1 < xs.length && xs[j + 1] === xs[j] + 1) j++;
+                if (xs[i] > x) out += run(xs[i] - x, 'b');
+                out += run(j - i + 1, 'o');
+                x = xs[j] + 1;
+                i = j + 1;
+            }
+        }
+        return out + '!';
+    }
+
+    function parseRLE(text) {
+        const lines = String(text).split(/\r?\n/);
+        let name = '', header = null, i = 0;
+        for (; i < lines.length; i++) {
+            const l = lines[i].trim();
+            if (l === '') continue;
+            if (l[0] === '#') {
+                if (/^#N\s/.test(l)) name = l.slice(3).trim();
+                continue;
+            }
+            const m = l.match(/^x\s*=\s*(\d+)\s*,\s*y\s*=\s*(\d+)(?:\s*,\s*rule\s*=\s*(\S+))?/i);
+            if (!m) break;
+            header = { width: +m[1], height: +m[2], rule: m[3] || 'B3/S23' };
+            i++;
+            break;
+        }
+        if (!header) throw new Error('RLE: Kopf "x = .., y = .." fehlt');
+        const cells = decodeBody(lines.slice(i).join('\n'));
+        return { name, rule: header.rule, isLife: isLifeRule(header.rule), width: header.width, height: header.height, cells };
+    }
+
+    const api = { parseRLE, decodeBody, encodeBody, isLifeRule };
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    else root.LifeRLE = api;
 })(typeof self !== 'undefined' ? self : this);
 
 tools/live-reload.js
