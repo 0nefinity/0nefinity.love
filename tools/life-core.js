@@ -296,12 +296,27 @@
      * keys/data: sortierter Schnappschuss, der mindestens die Zeilen tyA-1..tyB+1 enthaelt.
      * win: Ausschnitt der Leere fuer Birth 0 (voidWindow) oder null.
      * Gibt den sortierten Schnappschuss der neuen Zeilen zurueck, dazu work = gerechnete Kacheln.
+     * quiet (Quiet.prepare, nur deterministische Regeln): ruhige Kacheln kopieren statt rechnen; dann kommen
+     * c1/c2 (Kachel anders als vor 1/2 Generationen), gone (verschwundene Kacheln) und skipped mit zurueck.
      */
-    function stepRows(keys, data, cfg, win, tyA, tyB, rng) {
+    function stepRows(keys, data, cfg, win, tyA, tyB, rng, quiet) {
         rng = rng || Math.random;
         const { birthEq, survLo, survHi } = ruleOf(cfg);
         const pSp = cfg.spontaneousLife, pDie = cfg.randomDeath;
         const needSp = pSp > 0, needDie = pDie > 0;
+        quiet = quiet || null;
+        if (quiet !== null && (needSp || needDie || birthEq === 0)) throw new Error('Ruhige Kacheln nur bei deterministischer Regel ohne Birth 0');
+        const ch1 = quiet !== null ? quiet.ch1 : null, ch2 = quiet !== null ? quiet.ch2 : null;
+        const dirty1 = quiet !== null ? dilate(quiet.gone1) : null, dirty2 = quiet !== null ? dilate(quiet.gone2) : null;
+        const prevK = quiet !== null ? quiet.prevKeys : null, prevD = quiet !== null ? quiet.prevData : null;
+        let pp = -1;   // Zeiger in den Schnappschuss vor einer Generation, waechst mit (ty, tx)
+        const prevAt = (ty, tx) => {
+            if (pp < 0) pp = lowerBound(prevK, ty, tx);
+            const n = prevK.length / 2;
+            while (pp < n && (prevK[pp * 2] < ty || (prevK[pp * 2] === ty && prevK[pp * 2 + 1] < tx))) pp++;
+            return pp < n && prevK[pp * 2] === ty && prevK[pp * 2 + 1] === tx ? pp * 32 : -1;
+        };
+        let outC1 = null, outC2 = null, gone = null, goneN = 0, skipped = 0;
 
         // Zeilenverzeichnis: rowTy[r], Kacheln rowS[r]..rowS[r+1]-1
         const nTiles = keys.length / 2;
@@ -327,6 +342,7 @@
 
         let cap = 256, outN = 0, count = 0, work = 0;
         let outKeys = new Float64Array(cap * 2), outData = new Uint32Array(cap * 32);
+        if (quiet !== null) { outC1 = new Uint8Array(cap); outC2 = new Uint8Array(cap); gone = new Float64Array(64); }
 
         let lastTy = NaN;
         for (let k = 0; k < nt; k++) {
@@ -377,7 +393,6 @@
                 if (tx === lastTx) continue;
                 lastTx = tx;
                 checkTile(tx, 0);
-                work++;
 
                 while (pN < eN && keys[pN * 2 + 1] < tx - 1) pN++;
                 while (pC < eC && keys[pC * 2 + 1] < tx - 1) pC++;
@@ -386,6 +401,45 @@
                 for (let q = pN; q < eN && q < pN + 3; q++) { const d = keys[q * 2 + 1] - tx; if (d === -1) nw = q * 32; else if (d === 0) nn = q * 32; else if (d === 1) ne = q * 32; }
                 for (let q = pC; q < eC && q < pC + 3; q++) { const d = keys[q * 2 + 1] - tx; if (d === -1) w = q * 32; else if (d === 0) cc = q * 32; else if (d === 1) e = q * 32; }
                 for (let q = pS; q < eS && q < pS + 3; q++) { const d = keys[q * 2 + 1] - tx; if (d === -1) sw = q * 32; else if (d === 0) ss = q * 32; else if (d === 1) se = q * 32; }
+
+                if (outN >= cap) {
+                    cap *= 2;
+                    const k2 = new Float64Array(cap * 2); k2.set(outKeys); outKeys = k2;
+                    const d2 = new Uint32Array(cap * 32); d2.set(outData); outData = d2;
+                    if (quiet !== null) {
+                        const a2 = new Uint8Array(cap); a2.set(outC1); outC1 = a2;
+                        const b2 = new Uint8Array(cap); b2.set(outC2); outC2 = b2;
+                    }
+                }
+                const o = outN * 32;
+
+                // Ruhe: ist die ganze Nachbarschaft wie vor einer Generation, bleibt die Kachel wie sie ist
+                // (f(S_t) = f(S_t-1) = S_t); ist sie wie vor zwei, kommt die Kachel von vor einer zurueck.
+                if (ch1 !== null) {
+                    let src = -1, srcData = null, mode = 0;
+                    if (calm(ch1, nw, nn, ne, w, cc, e, sw, ss, se) && !hit(dirty1, ty, tx)) { mode = 1; src = cc; srcData = data; }
+                    else if (ch2 !== null && calm(ch2, nw, nn, ne, w, cc, e, sw, ss, se) && !hit(dirty2, ty, tx)) { mode = 2; src = prevAt(ty, tx); srcData = prevD; }
+                    if (mode !== 0) {
+                        skipped++;
+                        let any = 0, diff = 0;
+                        for (let r = 0; r < 32; r++) {
+                            const v = src < 0 ? 0 : srcData[src + r];
+                            outData[o + r] = v;
+                            any |= v;
+                            if (mode === 2) diff |= v ^ (cc < 0 ? 0 : data[cc + r]);
+                        }
+                        if (any !== 0) {
+                            outKeys[outN * 2] = ty;
+                            outKeys[outN * 2 + 1] = tx;
+                            for (let r = 0; r < 32; r++) count += popcount(outData[o + r]);
+                            outC1[outN] = diff !== 0 ? 1 : 0;
+                            outC2[outN] = 0;
+                            outN++;
+                        } else if (cc >= 0) gone = pushPair(gone, goneN++, ty, tx);
+                        continue;
+                    }
+                }
+                work++;
 
                 // Zeile i (= r + 1, r von -1 bis 32): mitte, Wert der Zelle links (WEST), rechts (EAST)
                 for (let i = 0; i < 34; i++) {
@@ -400,13 +454,7 @@
                 }
 
                 const birthHere = birthEq === 0 && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? -1 : birthEq;
-                if (outN >= cap) {
-                    cap *= 2;
-                    const k2 = new Float64Array(cap * 2); k2.set(outKeys); outKeys = k2;
-                    const d2 = new Uint32Array(cap * 32); d2.set(outData); outData = d2;
-                }
-                const o = outN * 32;
-                let any = 0;
+                let any = 0, diff = 0;
                 if (needSp) randomMask(SP_MASK, pSp, rng);
                 if (needDie) randomMask(DIE_MASK, pDie, rng);
                 for (let r = 0; r < 32; r++) {
@@ -428,27 +476,148 @@
                     const alive = MID[m];
                     const any1 = n0 | n1 | n2 | n3;
                     const nn0 = ~n0, nn1 = ~n1, nn2 = ~n2, nn3 = ~n3;
-                    let born = 0, surv = 0;
-                    for (let q = 0; q <= 8; q++) {
-                        const eq = ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
-                        if (q === birthHere) born = eq;
-                        if (q >= survLo && q <= survHi) surv |= eq;
-                    }
+                    // Bitmaske "genau q Nachbarn" nur fuer die Zahlen, die die Regel braucht
+                    const born = birthHere < 0 ? 0 : ((birthHere & 1) ? n0 : nn0) & ((birthHere & 2) ? n1 : nn1) & ((birthHere & 4) ? n2 : nn2) & ((birthHere & 8) ? n3 : nn3);
+                    let surv = 0;
+                    for (let q = survLo; q <= survHi; q++) surv |= ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
                     let will = (alive & surv) | (~alive & born);
                     if (needSp) will |= SP_MASK[r] & (alive | any1);
                     if (needDie) will &= ~(DIE_MASK[r] & (any1 | alive));
                     outData[o + r] = will;
                     any |= will;
+                    diff |= will ^ alive;
                 }
                 if (any !== 0) {
                     outKeys[outN * 2] = ty;
                     outKeys[outN * 2 + 1] = tx;
                     for (let r = 0; r < 32; r++) count += popcount(outData[o + r]);
+                    if (quiet !== null) {
+                        outC1[outN] = diff !== 0 ? 1 : 0;
+                        if (diff === 0) outC2[outN] = ch1 === null ? 1 : ch1[cc >> 5];   // wie zuvor: so alt wie die Eingabe
+                        else if (prevK === null) outC2[outN] = 1;
+                        else {
+                            const pv = prevAt(ty, tx);
+                            let d2 = 0;
+                            if (pv < 0) d2 = 1;
+                            else for (let r = 0; r < 32; r++) if (outData[o + r] !== prevD[pv + r]) { d2 = 1; break; }
+                            outC2[outN] = d2;
+                        }
+                    }
                     outN++;
-                }
+                } else if (quiet !== null && cc >= 0) gone = pushPair(gone, goneN++, ty, tx);
             }
         }
-        return { keys: outKeys.slice(0, outN * 2), data: outData.slice(0, outN * 32), count, work };
+        const res = { keys: outKeys.slice(0, outN * 2), data: outData.slice(0, outN * 32), count, work };
+        if (quiet !== null) {
+            res.c1 = outC1.slice(0, outN); res.c2 = outC2.slice(0, outN);
+            res.gone = gone.slice(0, goneN * 2); res.skipped = skipped;
+        }
+        return res;
+    }
+
+    // Ruhe-Hilfen: alle neun Nachbarkacheln (Index*32 oder -1 = leer) unveraendert?
+    function calm(ch, a, b, c, d, e, f, g, h, i) {
+        return (a < 0 || ch[a >> 5] === 0) && (b < 0 || ch[b >> 5] === 0) && (c < 0 || ch[c >> 5] === 0) &&
+            (d < 0 || ch[d >> 5] === 0) && (e < 0 || ch[e >> 5] === 0) && (f < 0 || ch[f >> 5] === 0) &&
+            (g < 0 || ch[g >> 5] === 0) && (h < 0 || ch[h >> 5] === 0) && (i < 0 || ch[i >> 5] === 0);
+    }
+    // Verschwundene Kacheln (leer, aber vorher nicht) samt Nachbarn: dort gilt "leer = unveraendert" nicht
+    function dilate(gone) {
+        if (gone === null || gone.length === 0) return null;
+        const m = new Map();
+        for (let i = 0; i < gone.length; i += 2) {
+            for (let dy = -1; dy <= 1; dy++) {
+                const y = gone[i] + dy;
+                let row = m.get(y);
+                if (row === undefined) { row = new Set(); m.set(y, row); }
+                for (let dx = -1; dx <= 1; dx++) row.add(gone[i + 1] + dx);
+            }
+        }
+        return m;
+    }
+    function hit(m, ty, tx) {
+        if (m === null) return false;
+        const row = m.get(ty);
+        return row !== undefined && row.has(tx);
+    }
+    function pushPair(arr, n, a, b) {
+        if (n * 2 + 1 >= arr.length) { const c = new Float64Array(arr.length * 2); c.set(arr); arr = c; }
+        arr[n * 2] = a; arr[n * 2 + 1] = b;
+        return arr;
+    }
+
+    /**
+     * Ruhige Kacheln ueber Generationen verfolgen (Koordinator). prepare(snap, cfg) vor stepRows: gibt das
+     * quiet-Argument zurueck, oder null bei Zufall/Birth 0. Passt snap nicht zum letzten commit (Eingriff,
+     * Regelwechsel, anderer Rechenweg), faengt es von vorn an: dann wird nichts uebersprungen, nur gemessen.
+     * commit(snapIn, res) nach dem Schritt (res mit c1/c2/gone, auch zusammengesetzt per concatRows).
+     */
+    class Quiet {
+        constructor() { this.reset(); }
+        reset() {
+            this.lastKeys = null; this.lastData = null; this.rule = '';
+            this.ch1 = null; this.ch2 = null; this.gone1 = null; this.goneOld = null;
+            this.prevKeys = null; this.prevData = null; this.prevPrevKeys = null;
+        }
+        prepare(snap, cfg) {
+            const { birthEq, survLo, survHi } = ruleOf(cfg);
+            if (cfg.spontaneousLife > 0 || cfg.randomDeath > 0 || birthEq === 0) { this.reset(); return null; }
+            const rule = birthEq + ',' + survLo + ',' + survHi;
+            if (snap.keys !== this.lastKeys || snap.data !== this.lastData || rule !== this.rule) {
+                this.reset();
+                this.rule = rule;
+                return { ch1: null, ch2: null, gone1: null, gone2: null, prevKeys: null, prevData: null };
+            }
+            // vor zwei Generationen da, jetzt weg: seit einer weg (und vor zweien da) oder seit zweien weg (und
+            // noch immer). Genau, sonst blockiert eine Kachel, die mit Periode 2 kommt und geht, ihre Nachbarn.
+            const g2 = [];
+            const has = (keys, ty, tx) => { const i = lowerBound(keys, ty, tx); return i < keys.length / 2 && keys[i * 2] === ty && keys[i * 2 + 1] === tx; };
+            for (let i = 0; i < this.gone1.length; i += 2) {
+                if (this.prevPrevKeys === null || has(this.prevPrevKeys, this.gone1[i], this.gone1[i + 1])) g2.push(this.gone1[i], this.gone1[i + 1]);
+            }
+            if (this.goneOld !== null) for (let i = 0; i < this.goneOld.length; i += 2) {
+                if (!has(snap.keys, this.goneOld[i], this.goneOld[i + 1])) g2.push(this.goneOld[i], this.goneOld[i + 1]);
+            }
+            return { ch1: this.ch1, ch2: this.ch2, gone1: this.gone1, gone2: Float64Array.from(g2), prevKeys: this.prevKeys, prevData: this.prevData };
+        }
+        commit(snapIn, res) {
+            if (res.c1 === undefined) { this.reset(); return; }
+            this.prevPrevKeys = this.prevKeys;
+            this.prevKeys = snapIn.keys; this.prevData = snapIn.data;
+            this.lastKeys = res.keys; this.lastData = res.data;
+            this.ch1 = res.c1; this.ch2 = res.c2;
+            this.goneOld = this.gone1; this.gone1 = res.gone;
+        }
+        // quiet-Argument fuer den Ausschnitt i0..i1 (Kacheln) eines Streifens, ohne Kopie
+        static slice(q, i0, i1) {
+            return {
+                ch1: q.ch1 === null ? null : q.ch1.subarray(i0, i1), ch2: q.ch2 === null ? null : q.ch2.subarray(i0, i1),
+                gone1: q.gone1, gone2: q.gone2, prevKeys: q.prevKeys, prevData: q.prevData,
+            };
+        }
+    }
+
+    /**
+     * Ergebnisse der Streifen (aufsteigende Zeilen) zu einem Schnappschuss zusammensetzen.
+     * shared: Ziel in SharedArrayBuffer (die naechste Generation teilen die Hilfs-Worker dann ohne Kopie).
+     */
+    function concatRows(results, shared) {
+        let nk = 0, ng = 0, count = 0, work = 0, skipped = 0;
+        const withQuiet = results.length > 0 && results.every(r => r.c1 !== undefined);
+        for (const r of results) { nk += r.keys.length; count += r.count; work += r.work; if (withQuiet) { ng += r.gone.length; skipped += r.skipped; } }
+        const n = nk / 2;
+        const alloc = (T, len) => shared ? new T(new SharedArrayBuffer(len * T.BYTES_PER_ELEMENT)) : new T(len);
+        const keys = alloc(Float64Array, nk), data = alloc(Uint32Array, n * 32);
+        const res = { keys, data, count, work };
+        if (withQuiet) { res.c1 = alloc(Uint8Array, n); res.c2 = alloc(Uint8Array, n); res.gone = new Float64Array(ng); res.skipped = skipped; }
+        let o = 0, g = 0;
+        for (const r of results) {
+            const m = r.keys.length / 2;
+            keys.set(r.keys, o * 2); data.set(r.data, o * 32);
+            if (withQuiet) { res.c1.set(r.c1, o); res.c2.set(r.c2, o); res.gone.set(r.gone, g); g += r.gone.length; }
+            o += m;
+        }
+        return res;
     }
 
     // Zwei sortierte Schnappschuesse mit verschiedenen Kacheln zusammenfuehren
@@ -622,7 +791,7 @@
     }
 
     const api = {
-        CellStore, step, stepRows, sprinkle, merge, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
+        CellStore, step, stepRows, Quiet, concatRows, sprinkle, merge, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
         densityAcc, densityLit, densityTile, densitySnap, densityColor,
         TILE_LIMIT, VOID_TILE_LIMIT, SPRINKLE_LIMIT, checkCell
     };

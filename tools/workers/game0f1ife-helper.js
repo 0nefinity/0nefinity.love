@@ -6,10 +6,13 @@
 importScripts('/tools/life-core.js');
 
 self.onmessage = function (e) {
-    const { id, keys, data, cfg, win, tyA, tyB } = e.data;
+    // keys/data (und quiet) sind Sichten in den geteilten Speicher oder hinuebergereichte Kopien
+    const { id, keys, data, cfg, win, tyA, tyB, quiet } = e.data;
     try {
-        const r = LifeCore.stepRows(keys, data, cfg, win, tyA, tyB);
-        self.postMessage({ id, keys: r.keys, data: r.data, count: r.count, work: r.work }, [r.keys.buffer, r.data.buffer]);
+        const r = LifeCore.stepRows(keys, data, cfg, win, tyA, tyB, undefined, quiet);
+        const transfer = [r.keys.buffer, r.data.buffer];
+        if (r.c1 !== undefined) transfer.push(r.c1.buffer, r.c2.buffer, r.gone.buffer);
+        self.postMessage({ id, ...r }, transfer);
     } catch (err) {
         self.postMessage({ id, error: String((err && err.stack) || err) });
     }

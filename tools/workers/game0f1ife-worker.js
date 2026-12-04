@@ -44,6 +44,29 @@ const MAX_NODES = Math.floor((nav.deviceMemory || 4) * 2 ** 30 / 16 / 40);
 // Gemessene Kosten je Kachel und Generation (ms): allein und verteilt
 let msTile1 = 0.002, msTileP = 0;
 
+// Welt im SharedArrayBuffer: Hilfs-Worker und Seite lesen dieselben Kacheln, ohne Kopie je Generation.
+// Geht nur in einer abgeschotteten Seite (COOP/COEP, .htaccess). Fehlt das, rechnet es weiter wie bisher, aber laut.
+const SHARED = self.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function';
+if (!SHARED) console.warn('game0f1ife: Seite nicht abgeschottet (crossOriginIsolated fehlt, COOP/COEP-Header pruefen): Welt wird je Generation zu den Hilfs-Workern kopiert');
+const isShared = (a) => a !== null && typeof SharedArrayBuffer === 'function' && a.buffer instanceof SharedArrayBuffer;
+function toShared(a) {
+    const b = new a.constructor(new SharedArrayBuffer(a.byteLength));
+    b.set(a);
+    return b;
+}
+// Ausschnitt fuer einen Hilfs-Worker: geteilt als Sicht (keine Kopie), sonst als Kopie, die hinuebergereicht wird
+function part(a, from, to, transfer) {
+    if (a === null) return null;
+    if (isShared(a)) return a.subarray(from, to);
+    const c = a.slice(from, to);
+    transfer.push(c.buffer);
+    return c;
+}
+
+// Ruhige Kacheln (unveraendert oder Periode 2) werden kopiert statt gerechnet; nur bei deterministischen Regeln
+const quiet = new LC.Quiet();
+let quietSkipped = 0;
+
 function deterministic() {
     return !(config.spontaneousLife > 0) && !(config.randomDeath > 0) && LC.ruleOf(config).birthEq !== 0;
 }
@@ -127,8 +150,11 @@ function onHelper(w, msg, transfer) {
 }
 
 // Eine Generation in Streifen: Zeilen nach Arbeit gewichtet, jeder Streifen bekommt seine Kacheln samt Randzeile
-async function parallelRows(snap, win, parts) {
-    const keys = snap.keys, data = snap.data, n = keys.length / 2;
+async function parallelRows(snap, win, parts, qin) {
+    // einmal in den geteilten Speicher (nach Eingriffen oder einem Schritt ohne Hilfe), danach bleibt die Welt dort
+    const keys = SHARED && !isShared(snap.keys) ? toShared(snap.keys) : snap.keys;
+    const data = SHARED && !isShared(snap.data) ? toShared(snap.data) : snap.data;
+    const n = keys.length / 2;
     const weight = new Map();
     for (let i = 0; i < n; i++) weight.set(keys[i * 2], (weight.get(keys[i * 2]) || 0) + 1);
     if (win) for (let y = win.y0; y <= win.y1; y++) weight.set(y, (weight.get(y) || 0) + (win.x1 - win.x0 + 1));
@@ -150,17 +176,24 @@ async function parallelRows(snap, win, parts) {
     const jobs = strips.slice(1).map((s, c) => {
         const i0 = s.tyA === -Infinity ? 0 : LC.lowerBound(keys, s.tyA - 1, -Infinity);
         const i1 = s.tyB === Infinity ? n : LC.lowerBound(keys, s.tyB + 2, -Infinity);
-        const k = keys.slice(i0 * 2, i1 * 2), d = data.slice(i0 * 32, i1 * 32);
-        return onHelper(hs[c], { keys: k, data: d, cfg: config, win, tyA: s.tyA, tyB: s.tyB }, [k.buffer, d.buffer]);
+        const transfer = [];
+        const k = part(keys, i0 * 2, i1 * 2, transfer), d = part(data, i0 * 32, i1 * 32, transfer);
+        let q = null;
+        if (qin !== null) {
+            // Vorgaenger-Kacheln braucht der Streifen nur in seinen eigenen Zeilen
+            const pk = qin.prevKeys;
+            const p0 = pk === null || s.tyA === -Infinity ? 0 : LC.lowerBound(pk, s.tyA, -Infinity);
+            const p1 = pk === null ? 0 : s.tyB === Infinity ? pk.length / 2 : LC.lowerBound(pk, s.tyB + 1, -Infinity);
+            q = {
+                ch1: part(qin.ch1, i0, i1, transfer), ch2: part(qin.ch2, i0, i1, transfer), gone1: qin.gone1, gone2: qin.gone2,
+                prevKeys: part(pk, p0 * 2, p1 * 2, transfer), prevData: part(qin.prevData, p0 * 32, p1 * 32, transfer),
+            };
+        }
+        return onHelper(hs[c], { keys: k, data: d, cfg: config, win, tyA: s.tyA, tyB: s.tyB, quiet: q }, transfer);
     });
-    const first = LC.stepRows(keys, data, config, win, strips[0].tyA, strips[0].tyB);
+    const first = LC.stepRows(keys, data, config, win, strips[0].tyA, strips[0].tyB, undefined, qin);
     const results = [first, ...(await Promise.all(jobs))];
-    let nk = 0, count = 0, work = 0;
-    for (const r of results) { nk += r.keys.length; count += r.count; work += r.work; }
-    const outK = new Float64Array(nk), outD = new Uint32Array(nk * 16);
-    let o = 0;
-    for (const r of results) { outK.set(r.keys, o); outD.set(r.data, o * 16); o += r.keys.length; }
-    return { keys: outK, data: outD, count, work };
+    return LC.concatRows(results, SHARED);
 }
 
 // So viel Leere (Birth 0) und spontanes Leben, wie eine Generation im Budget kostet
@@ -177,17 +210,19 @@ async function tileGeneration() {
     const tiles = snap.keys.length / 2 + (win ? (win.x1 - win.x0 + 1) * (win.y1 - win.y0 + 1) : 0);
     const parts = CORES - 1;
     const t0 = performance.now();
+    const qin = quiet.prepare(snap, config);
     let res;
     if (parts < 2 || tiles * msTile1 < 4) {
-        res = LC.stepRows(snap.keys, snap.data, config, win, -Infinity, Infinity);
+        res = LC.stepRows(snap.keys, snap.data, config, win, -Infinity, Infinity, undefined, qin);
         if (res.work > 64) msTile1 = 0.7 * msTile1 + 0.3 * (performance.now() - t0) / res.work;
     } else {
-        res = await parallelRows(snap, win, parts);
+        res = await parallelRows(snap, win, parts, qin);
         if (res.work > 64) {
             const m = (performance.now() - t0) / res.work;
             msTileP = msTileP > 0 ? 0.7 * msTileP + 0.3 * m : m;
         }
     }
+    if (qin !== null) { quiet.commit(snap, res); quietSkipped += res.skipped || 0; }
     const sp = LC.sprinkle(res, viewport, config.spontaneousLife, maxTiles, Math.random);
     cells = LC.CellStore.fromSnapshot(sp.snap);
     capped = (win !== null && win.capped) || sp.capped;
@@ -203,6 +238,9 @@ function backup(transfer) {
     if (engine === 'hash') {
         b = { kind: 'tree', ...hl.exportTree() };
         transfer.push(b.children.buffer);
+    } else if (cells.overCount === 0 && isShared(cells.snapKeys) && isShared(cells.snapData)) {
+        // geteilt: die Seite haelt dieselben Kacheln, ohne Kopie (eine Generation aendert sie nie, sie legt neue an)
+        b = { kind: 'tiles', keys: cells.snapKeys, data: cells.snapData, count: cells.size };
     } else {
         b = { kind: 'tiles', ...cells.snapshot() };
         transfer.push(b.keys.buffer, b.data.buffer);
@@ -215,7 +253,9 @@ function backup(transfer) {
 // Nur was die Seite zeigt: Kacheln im Bild mit halbem Bild Rand je Seite, oder das fertige Dichtebild
 function postView(seq, epoch, steps, edge = false) {
     const v = viewport;
-    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null, edge };
+    // shared/quietSkipped: nur zum Messen (Tests), die Seite zeigt sie nicht
+    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null, edge, shared: SHARED, quietSkipped };
+    quietSkipped = 0;
     const transfer = [];
     msg.backup = backup(transfer);
     // Dichtebild unter 2 Geraetepixeln je Zelle (oder unter k, auf grossen Bildschirmen). Ein Pixel des Dichtebilds

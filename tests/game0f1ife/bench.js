@@ -30,11 +30,31 @@ const measure = (p) => p.evaluate((ms) => new Promise(res => {
 async function open(ctx, query) {
     const p = await ctx.newPage();
     await p.goto(base + '/game0f1ife.html' + query, { waitUntil: 'load' });
-    await p.waitForFunction(() => window.game0f1ife && window.game0f1ife.state.generation > 0, null, { timeout: 15000 });
+    // leere Welt zaehlt keine Generationen: nur warten, bis die Seite steht
+    await p.waitForFunction(() => window.game0f1ife && window.game0f1ife.state, null, { timeout: 15000 });
+    await p.waitForTimeout(300);
     return p;
 }
 
+// Koordinator-Nachrichten mitlesen: Rechenweg und uebersprungene ruhige Kacheln (aeltere Fassungen melden keine)
+const SPY = () => {
+    const m = window.__bench = { skipped: 0, engines: {} };
+    const W = window.Worker;
+    window.Worker = class extends W {
+        constructor(...a) {
+            super(...a);
+            this.addEventListener('message', (e) => {
+                const d = e.data;
+                if (!d || d.type !== 'cells') return;
+                m.skipped += d.quietSkipped || 0; m.engines[d.engine] = (m.engines[d.engine] || 0) + 1;
+            });
+        }
+    };
+};
+const spy = (p) => g(p, () => window.__bench);
+
 async function run(ctx, label, throttle) {
+    await ctx.addInitScript(SPY);
     const out = {};
     const prep = async (p) => {
         if (!throttle) return;
@@ -49,7 +69,13 @@ async function run(ctx, label, throttle) {
     await p.waitForTimeout(3000);
     await setVal(p, 'spontaneousLife', 0);
     await p.waitForTimeout(1000);
-    out.suppe = { ...(await measure(p)), lebende: await pop(p) };
+    out.suppe = { ...(await measure(p)), lebende: await pop(p), ...(await spy(p)) };
+    out.isoliert = await g(p, () => self.crossOriginIsolated === true);
+    // dieselbe Suppe spaeter: Asche aus Stillleben und Blinkern (ruhige Kacheln)
+    await p.waitForTimeout(20000);
+    const s0 = (await spy(p)).skipped;
+    out.asche = { ...(await measure(p)), lebende: await pop(p), gen: await gen(p) };
+    out.asche.skipped = (await spy(p)).skipped - s0;
     await p.close();
 
     // Glider Gun, Speed 9999: periodisches Muster, waechst gleichmaessig
@@ -61,7 +87,7 @@ async function run(ctx, label, throttle) {
     else await p.mouse.click(cx, cy);
     await p.waitForTimeout(500);
     const gg0 = await gen(p);
-    out.gun = { ...(await measure(p)), lebende: await pop(p) };
+    out.gun = { ...(await measure(p)), lebende: await pop(p), ...(await spy(p)) };
     out.gun.genIn5s = (await gen(p)) - gg0;
     await p.close();
 
