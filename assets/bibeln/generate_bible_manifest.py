@@ -31,6 +31,7 @@ EXCLUDED_DIRECTORY_PREFIXES = (
     ".git/",
     ".gitnexus/",
     "assets/bibeln/",     # fremde Bibeln und diese Datei selbst
+    "assets/life-patterns/",  # fremde Musterbibliothek (LifeWiki), Lauflaengen statt Text
     "fonts/",             # base64-Schriften in CSS
     "node_modules/",
     "profilbilder/",      # SVG/CSS mit eingebetteten Daten
