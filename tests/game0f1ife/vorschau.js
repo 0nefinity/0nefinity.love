@@ -1,13 +1,12 @@
-// game0f1ife: Mustervorschau am Handy verschieben und drehen (Playwright). Aufruf:
+// game0f1ife: keine stehengebliebene Vorschau (Playwright). Aufruf:
 //   node tests/game0f1ife/vorschau.js [baseUrl]   (Standard http://127.0.0.1:9137, z. B. tests/lib/serve.js)
-// Handy (Touch, 412 px):
-// 1. Erstes Tippen zeigt die Vorschau und den Drehknopf.
-// 2. Ziehen, das auf der Vorschau beginnt, schiebt die Vorschau; die Welt (Viewport) bleibt stehen, nichts wird gesetzt.
-// 3. Ziehen neben der Vorschau verschiebt weiter die Welt.
-// 4. Drehknopf dreht um 90 Grad, setzt nichts; erneutes Antippen des Musterknopfs dreht weiter.
-// 5. Tippen auf die Vorschau setzt das Muster an der verschobenen Stelle; danach ist der Drehknopf weg.
-// Desktop: die Vorschau folgt der Maus, der Drehknopf erscheint dort nicht.
-// OUT_DIR: Screenshots je Schritt.
+// Anlass: am Handy blieben halbe 1en dort stehen, wo ein Muster gesetzt worden war, und liessen sich nicht wegtippen.
+// Ursache: die Vorschau folgte jedem mousemove. Am Handy kommen mousemove/mouseup auch ohne Maus: Stift-Hover
+// und die Kompatibilitaets-Mausereignisse nach einem Tippen. Die Vorschau blieb an der letzten Stelle stehen,
+// mouseup setzte bzw. schaltete ein zweites Mal.
+// Geprueft am Handy (412 px, Touch): Setzen per Tippen, Stift-Hover, Kompat-Maus nach Tippen, Loeschen per
+// Tippen, Musterwechsel, Abwaehlen, Esc, Reset. Am Desktop: Maus-Vorschau folgt, verschwindet beim Verlassen,
+// Klick setzt genau einmal.
 const path = require('path');
 const { chromium, devices } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
 const base = process.argv.find(a => a.startsWith('http')) || 'http://127.0.0.1:9137';
@@ -16,7 +15,7 @@ const failures = [];
 const check = (name, ok, info) => { console.log(`  ${ok ? 'ok' : 'x '} ${name}${info ? ': ' + info : ''}`); if (!ok) failures.push(name + (info ? ': ' + info : '')); };
 const shot = async (p, name) => { if (OUT) await p.screenshot({ path: path.join(OUT, name + '.png') }); };
 const g = (p, fn, arg) => p.evaluate(fn, arg);
-const settle = (p, ms = 250) => g(p, (ms) => new Promise(r => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), ms)), ms);
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function open(ctx) {
     const p = await ctx.newPage();
@@ -24,111 +23,138 @@ async function open(ctx) {
     p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) failures.push('console.error: ' + m.text()); });
     await p.goto(base + '/game0f1ife.html?spontaneousLife=0', { waitUntil: 'load' });
     await p.waitForFunction(() => window.game0f1ife && window.game0f1ife.state.generation > 0, null, { timeout: 10000 });
-    await g(p, () => document.querySelector('.ctrl-header-btn[title="Play/Pause"]').click());
-    await g(p, () => document.querySelector('.ctrl-reset-btn').click());
-    await settle(p);
+    await pause(p, true);
+    await g(p, () => window.game0f1ife.state.cells.clear());
     return p;
 }
-
-// Finger-Zug ueber CDP: echte touchstart/touchmove/touchend in Schritten
-async function drag(p, cdp, x0, y0, x1, y1, steps = 8) {
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: y0 }] });
-    for (let i = 1; i <= steps; i++) {
-        const x = x0 + (x1 - x0) * i / steps, y = y0 + (y1 - y0) * i / steps;
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+const pause = (p, want) => g(p, (want) => {
+    if (window.game0f1ife.config.paused !== want) document.querySelector('.ctrl-header-btn[title="Play/Pause"]').click();
+}, want);
+const pick = (p, title) => g(p, (title) => {
+    const b = [...document.querySelectorAll('.ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn')].find(b => b.title === title);
+    if (!b) throw new Error('kein Knopf ' + title);
+    b.click();
+}, title);
+const ghost = (p) => g(p, () => window.game0f1ife.ghost);
+const mode = (p) => g(p, () => window.game0f1ife.state.placementMode && window.game0f1ife.state.placementMode.pattern.name);
+const pop = (p) => g(p, () => window.game0f1ife.state.cells.size);
+// Zellenmitte der Bildmitte in Bildschirm-Koordinaten (oberhalb des Panels)
+const spot = (p) => g(p, () => {
+    const { config, state } = window.game0f1ife;
+    const cx = Math.floor(state.viewport.x + innerWidth / 2 / config.cellSize);
+    const cy = Math.floor(state.viewport.y + innerHeight / 4 / config.cellSize);
+    return { cell: { x: cx, y: cy }, x: (cx + 0.5 - state.viewport.x) * config.cellSize, y: (cy + 0.5 - state.viewport.y) * config.cellSize };
+});
+const alive = (p, c) => g(p, (c) => window.game0f1ife.state.cells.has(c.x, c.y), c);
+// so feuert Chrome nach einem Tippen, wenn touchstart nicht verhindert wurde: Mausereignisse ohne Pointer-Ereignisse
+const compatMouse = (p, s) => g(p, (s) => {
+    const c = document.querySelector('canvas');
+    for (const type of ['mousemove', 'mousedown', 'mouseup', 'click']) {
+        c.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: s.x, clientY: s.y, button: 0 }));
     }
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await settle(p);
+}, s);
+const penHover = async (p, cdp, s) => {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: s.x, y: s.y, pointerType: 'pen' });
+};
+
+async function handy(browser) {
+    console.log('handy');
+    const ctx = await browser.newContext({ ...devices['Pixel 7'], viewport: { width: 412, height: 915 } });
+    const p = await open(ctx);
+    const cdp = await ctx.newCDPSession(p);
+    const s = await spot(p);
+
+    // 1. Setzen per Tippen: erstes Tippen Vorschau, zweites setzt, danach keine Vorschau mehr
+    await pick(p, 'Glider');
+    await p.touchscreen.tap(s.x, s.y);
+    check('erstes Tippen zeigt Vorschau', !!(await ghost(p)));
+    await p.touchscreen.tap(s.x, s.y);
+    await wait(150);
+    check('zweites Tippen setzt das Muster', (await pop(p)) === 5, 'Zellen ' + (await pop(p)));
+    check('nach dem Setzen keine Vorschau', !(await ghost(p)), JSON.stringify(await ghost(p)));
+
+    // 2. Kompat-Maus nach dem Tippen: keine Vorschau, kein zweites Setzen
+    await compatMouse(p, s);
+    await wait(100);
+    check('Kompat-Maus: keine Vorschau', !(await ghost(p)), JSON.stringify(await ghost(p)));
+    check('Kompat-Maus: nicht zweimal gesetzt', (await pop(p)) === 5, 'Zellen ' + (await pop(p)));
+
+    // 3. Stift schwebt ueber der Stelle: keine Vorschau, die dort stehen bleibt
+    await penHover(p, cdp, s);
+    await wait(100);
+    await pause(p, false);
+    await wait(800);
+    await pause(p, true);
+    await shot(p, 'handy-nach-setzen');
+    check('Stift-Hover: keine stehende Vorschau', !(await ghost(p)), JSON.stringify(await ghost(p)));
+
+    // 4. Loeschen per Tippen (ohne Muster): Zelle geht weg und bleibt weg, auch wenn Kompat-Maus folgt
+    await pick(p, 'Glider');            // abwaehlen: dasselbe Muster dreht nur, also ueber "kein Muster"
+    await g(p, () => document.querySelector('.ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn').click());
+    check('abgewaehlt', !(await mode(p)), await mode(p));
+    await g(p, () => window.game0f1ife.state.cells.clear());
+    await p.touchscreen.tap(s.x, s.y);
+    await wait(100);
+    check('Tippen setzt Zelle', await alive(p, s.cell));
+    await p.touchscreen.tap(s.x, s.y);
+    await compatMouse(p, s);
+    await wait(100);
+    check('Tippen loescht Zelle, bleibt geloescht', !(await alive(p, s.cell)));
+    check('ohne Muster keine Vorschau nach Tippen', !(await ghost(p)), JSON.stringify(await ghost(p)));
+
+    // 5. Vorschau verschwindet bei Musterwechsel, Abwaehlen, Esc, Reset
+    await pick(p, 'Glider');
+    await p.touchscreen.tap(s.x, s.y);
+    check('Vorschau steht', !!(await ghost(p)));
+    await pick(p, 'Blinker');
+    check('Musterwechsel: Vorschau weg', !(await ghost(p)), JSON.stringify(await ghost(p)));
+    await p.touchscreen.tap(s.x, s.y);
+    await pick(p, 'Blinker');
+    check('dasselbe Muster dreht, Vorschau bleibt', !!(await ghost(p)));
+    await g(p, () => document.querySelector('.ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn').click());
+    check('Abwaehlen: Vorschau weg', !(await ghost(p)), JSON.stringify(await ghost(p)));
+    await pick(p, 'Glider');
+    await p.touchscreen.tap(s.x, s.y);
+    await p.keyboard.press('Escape');
+    check('Esc: Vorschau weg', !(await ghost(p)), JSON.stringify(await ghost(p)));
+    await pick(p, 'Glider');
+    await p.touchscreen.tap(s.x, s.y);
+    await g(p, () => document.querySelector('.ctrl-header-btn[title="Reset"], .ctrl-reset-btn, [data-action="reset"]').click());
+    check('Reset: Vorschau weg', !(await ghost(p)), JSON.stringify(await ghost(p)));
+    await ctx.close();
 }
 
-const view = (p) => g(p, () => ({ ...window.game0f1ife.state.viewport }));
-const anchor = (p) => g(p, () => window.game0f1ife.state.touchAnchor);
-const count = (p) => g(p, () => window.game0f1ife.state.cells.size);
-const btn = (p) => g(p, () => {
-    const b = document.querySelector('.life-rotate-btn');
-    if (!b || b.hidden) return null;
-    const r = b.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width };
-});
+async function desktop(browser) {
+    console.log('desktop');
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const p = await open(ctx);
+    const s = await spot(p);
+    await pick(p, 'Glider');
+    await p.mouse.move(s.x, s.y);
+    await wait(50);
+    check('Maus: Vorschau folgt', JSON.stringify(await ghost(p)) === JSON.stringify(s.cell), JSON.stringify(await ghost(p)));
+    await p.mouse.click(s.x, s.y);
+    await wait(100);
+    check('Klick setzt genau einmal', (await pop(p)) === 5, 'Zellen ' + (await pop(p)));
+    await p.mouse.move(5, 790);                       // aus dem Bild ins Panel-freie Eck? Fenster verlassen:
+    await g(p, () => document.querySelector('canvas').dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' })));
+    check('Maus raus: Vorschau weg', !(await ghost(p)), JSON.stringify(await ghost(p)));
+    await g(p, () => document.querySelector('.ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn').click());
+    await g(p, () => window.game0f1ife.state.cells.clear());
+    await p.mouse.click(s.x, s.y);
+    await wait(100);
+    check('Klick schaltet Zelle genau einmal', await alive(p, s.cell));
+    await ctx.close();
+}
 
 (async () => {
-    const browser = await chromium.launch();
-
-    console.log('Handy 412 px');
-    const mctx = await browser.newContext({ ...devices['Pixel 7'], viewport: { width: 412, height: 860 } });
-    const p = await open(mctx);
-    const cdp = await mctx.newCDPSession(p);
-    await g(p, () => [...document.querySelectorAll('.ctrl-pattern-btn')].find(b => b.title === 'Glider').click());
-    check('vor dem ersten Tippen kein Drehknopf', (await btn(p)) === null);
-    await p.touchscreen.tap(150, 200);
-    await settle(p);
-    const a0 = await anchor(p);
-    check('erstes Tippen: Vorschau steht', a0 !== null, JSON.stringify(a0));
-    const b0 = await btn(p);
-    check('Drehknopf sichtbar', b0 !== null && b0.w >= 36, JSON.stringify(b0));
-    await shot(p, 'vorschau-1-tippen');
-
-    // 2. Vorschau ziehen
-    const v0 = await view(p), n0 = await count(p);
-    const cs = await g(p, () => window.game0f1ife.config.cellSize);
-    await drag(p, cdp, 150, 200, 150 + 4 * cs, 200 + 3 * cs);
-    const a1 = await anchor(p), v1 = await view(p);
-    check('Ziehen auf der Vorschau verschiebt die Vorschau', a1 && a1.x === a0.x + 4 && a1.y === a0.y + 3, `${JSON.stringify(a0)} -> ${JSON.stringify(a1)}`);
-    check('dabei bleibt die Welt stehen', v1.x === v0.x && v1.y === v0.y, `${JSON.stringify(v0)} -> ${JSON.stringify(v1)}`);
-    check('dabei wird nichts gesetzt', (await count(p)) === n0);
-    const b1 = await btn(p);
-    check('Drehknopf wandert mit', b1 && Math.round(b1.x - b0.x) === Math.round(4 * cs) && Math.round(b1.y - b0.y) === Math.round(3 * cs), `${JSON.stringify(b0)} -> ${JSON.stringify(b1)}`);
-    await shot(p, 'vorschau-2-gezogen');
-
-    // 3. Ziehen neben der Vorschau verschiebt die Welt
-    await drag(p, cdp, 340, 420, 290, 380);
-    const v2 = await view(p), a2 = await anchor(p);
-    check('Ziehen daneben verschiebt die Welt', v2.x !== v1.x || v2.y !== v1.y, `${JSON.stringify(v1)} -> ${JSON.stringify(v2)}`);
-    check('Vorschau bleibt an ihrer Weltzelle', a2.x === a1.x && a2.y === a1.y);
-
-    // 4. Drehen per Knopf und per Musterknopf
-    const b2 = await btn(p);
-    await p.touchscreen.tap(b2.x, b2.y);
-    await settle(p);
-    check('Drehknopf dreht um 90 Grad', (await g(p, () => window.game0f1ife.state.placementMode.rotation)) === 1);
-    check('Drehknopf setzt nichts', (await count(p)) === n0);
-    await shot(p, 'vorschau-3-gedreht');
-    await g(p, () => [...document.querySelectorAll('.ctrl-pattern-btn')].find(b => b.title === 'Glider').click());
-    check('Musterknopf dreht weiter', (await g(p, () => window.game0f1ife.state.placementMode.rotation)) === 2);
-
-    // 5. Tippen auf die Vorschau setzt dort
-    const scr = await g(p, () => {
-        const s = window.game0f1ife.state, c = window.game0f1ife.config;
-        return { x: (s.touchAnchor.x + 0.5 - s.viewport.x) * c.cellSize, y: (s.touchAnchor.y + 0.5 - s.viewport.y) * c.cellSize };
-    });
-    await p.touchscreen.tap(scr.x, scr.y);
-    await settle(p);
-    check('Tippen auf die Vorschau setzt das Muster', (await count(p)) === n0 + 5);
-    const at = await g(p, ({ a }) => {
-        let n = 0;
-        for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) if (window.game0f1ife.state.cells.has(a.x + dx, a.y + dy)) n++;
-        return n;
-    }, { a: a2 });
-    check('an der verschobenen Stelle', at === 5, String(at));
-    check('danach kein Drehknopf', (await btn(p)) === null);
-    await shot(p, 'vorschau-4-gesetzt');
-    await mctx.close();
-
-    console.log('Desktop 1280 px');
-    const dctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-    const d = await open(dctx);
-    await g(d, () => [...document.querySelectorAll('.ctrl-pattern-btn')].find(b => b.title === 'Glider').click());
-    await d.mouse.move(700, 300);
-    await settle(d);
-    check('Desktop: kein Drehknopf', (await btn(d)) === null);
-    const before = await g(d, () => window.game0f1ife.ghostAnchor && window.game0f1ife.ghostAnchor());
-    await d.mouse.move(800, 400);
-    await settle(d);
-    const after = await g(d, () => window.game0f1ife.ghostAnchor && window.game0f1ife.ghostAnchor());
-    check('Desktop: Vorschau folgt der Maus', before && after && (after.x !== before.x || after.y !== before.y), `${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
-    await dctx.close();
-
-    await browser.close();
+    const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
+    try {
+        await handy(browser);
+        await desktop(browser);
+    } finally {
+        await browser.close();
+    }
     if (failures.length) { console.log('FEHLER:\n  ' + failures.join('\n  ')); process.exit(1); }
     console.log('alles ok');
 })().catch(e => { console.error(e); process.exit(1); });
