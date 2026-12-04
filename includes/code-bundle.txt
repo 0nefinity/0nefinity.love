@@ -12160,7 +12160,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `fonts-of-0nefinity.html` (`fontLooksApplied()`, `loadAndVerifyFont()`, `hydrateFonts()` mit 3 parallelen Arbeitern): Breiten- und Pixelvergleich gegen serif/sans/mono, bis 5 Versuche mit Wartezeit; Normalisierung aller Schriften auf gleiche optische Größe. Ausgefeilt, herauslösen. `heart.html` (`fontHasGlyph()`): FontFaceObserver-Technik, Breite "Font, serif" gegen "serif"; klein, brauchbar, direkt kopierbar (leicht falsch bei gleich breiten Glyphen).
 
 ### Glyph-Atlas und Sprite-Pool
-`10sand.html` (`ensureHiresAtlas()`, `getHiresGlyph()`, `updateHiresAtlasTexture()`: 64-px-Glyphen in 16x16-Atlas, Neuaufbau bei Farbwechsel, CSS-Farben nur alle 30 Frames lesen), `game0f1ife.html` (`ensureGlyphAtlas()`: Zeichen einmal in Offscreen-Canvas, dann `drawImage`), `tools/unfolding-view.js` (`buildAtlas()`), `n0thingsp1s.html` und `0sp1wns.html` (`createTextTexture()`, `rebuildTextureCache()`, `getSprite()`/`recycleSprite()`: Pixi-Sprite-Pool mit Textur-Cache in 2x). Brauchbar bis ausgefeilt; Muster für jedes Raster oder jeden Baum aus Zeichen, herauslösen.
+`10sand.html` (`ensureHiresAtlas()`, `getHiresGlyph()`, `updateHiresAtlasTexture()`: 64-px-Glyphen in 16x16-Atlas, Neuaufbau bei Farbwechsel, CSS-Farben nur alle 30 Frames lesen), `game0f1ife.html` (`ensureGlyphAtlas()`: Zeichen einmal in Offscreen-Canvas, dann `drawImage`; `solidWeight()`/`lifeFill(w)`: Zeichen blendet beim Herauszoomen logarithmisch in die volle Farbe, ohne Helligkeitssprung bis zum Dichtebild, Test `tests/game0f1ife/helligkeit.js`), `tools/unfolding-view.js` (`buildAtlas()`), `n0thingsp1s.html` und `0sp1wns.html` (`createTextTexture()`, `rebuildTextureCache()`, `getSprite()`/`recycleSprite()`: Pixi-Sprite-Pool mit Textur-Cache in 2x). Brauchbar bis ausgefeilt; Muster für jedes Raster oder jeden Baum aus Zeichen, herauslösen.
 
 ### Glyph-Kontur und Skelett (Moore-Tracing, Zhang-Suen)
 `fun-with-circles/co0rdinates.html` (`extractCharContour()`, `zhangSuenThin()`, `extractCharSkeleton()`, `resamplePath()`, `connectContours()`, `normalizeContour()`, `computeWindingArea()`, `layoutTextContours()`, `generateTextControlPoints()`), `fourieous.html` (`extractContourFromCanvas()`, `mergeContoursWithIds()`, `resampleContour()`, `optimizeContourOrder()`). Glyph-Umriss per Randverfolgung, optional ausgedünntes Skelett, gleichmäßig nach Bogenlänge neu abgetastet, mehrere Zeichen zu einem Pfad. Brauchbar; Funktionen weitgehend rein, aber inline in großen Seiten (herauslösen). Ähnlich auch in: `Kuriositäten/bitte keine Hakenkreuze/bitte warum quadrat machen Hakenkreuz - fun-with-circles/co0rdinates.html` (ältere Fassung).
@@ -48008,6 +48008,11 @@ fun-with-circles/kreisausdingen-weird-8.html
         canvas:active {
             cursor: grabbing;
         }
+        /* GPU-Leinwand fürs Unendliche: liegt über #canvas, lässt alle Finger und Mäuse durch */
+        #glcanvas {
+            pointer-events: none;
+            background: transparent;
+        }
         #controls {
             position: fixed;
             top: 4.375rem; /* Direkt unter den meta.js buttons (70px) */
@@ -48159,6 +48164,7 @@ fun-with-circles/kreisausdingen-weird-8.html
         </div>
     </div>
     <canvas id="canvas"></canvas>
+    <canvas id="glcanvas"></canvas>
 
     <script>
         // ============================================
@@ -48311,6 +48317,7 @@ fun-with-circles/kreisausdingen-weird-8.html
         let radiusPercent = 80;  // Basis-Radius in Prozent
         let zoomFactor = 1.0;     // Zoom-Multiplikator
         const baseFontSize = 30;  // Basis-Schriftgröße in Pixel
+        const ZOOM_MIN = 1e-6;    // nur Zahlenschutz: rauszoomen, so weit die Finger tragen
 
         // Synchronisiere radiusPercent mit dem Input-Feld
         function syncRadiusToInput() {
@@ -48424,17 +48431,361 @@ fun-with-circles/kreisausdingen-weird-8.html
             // Setze Canvas-Pixel-Größe auf die tatsächliche Display-Größe
             canvas.width = rect.width;
             canvas.height = rect.height;
+            glcanvas.width = canvas.width;
+            glcanvas.height = canvas.height;
 
-            draw();
+            // Größe setzen löscht beide Leinwände, also sofort neu zeichnen statt erst im nächsten Frame
+            renderNow();
         }
 
-        window.addEventListener('resize', resizeCanvas);
-        window.addEventListener('orientationchange', () => {
-            setTimeout(resizeCanvas, 100);
-        });
-        resizeCanvas();
+        // ============================================
+        // UNENDLICH-MODUS (nur 8en)
+        // ============================================
+        // Früher: jede 8 einzeln mit fillText, alle bis zum Rand, bei jedem Tastendruck.
+        // Jetzt fragt auf der GPU jeder Bildpunkt selbst, welche 8en über ihm liegen.
+        // Die Arbeit hängt an der Zahl der Bildpunkte, nicht an der Zahl der 8en:
+        // es dürfen so viele 8en werden, wie man will. ∞ kostet hier dasselbe wie 8.
+        const glcanvas = document.getElementById('glcanvas');
+        const TAU = 2 * Math.PI;
+        const SPACING = 1.5;          // Abstand der 8en auf einem Ring, in Schriftgrößen (wie bisher)
 
-        function draw() {
+        let gl = null;
+        let glProg = null;
+        let glU = null;
+        let glGlyphTex = null;
+        let glTexFont = 0;            // Schriftgröße der 8 in der Textur
+        let glGlyphExt = 0.5;         // halbe Ausdehnung der 8, in Schriftgrößen (aus measureText)
+        let glShowing = false;
+        let glMaxTex = 4096;
+
+        // Wie viele Ringe ein Bildpunkt pro Frame höchstens befragt. Kein Deckel für die 8en,
+        // sondern das gemessene Tempo des Geräts: wird angepasst, solange gezogen/gezoomt wird.
+        let ringBudget = 48;
+        let refreshMs = 16.7;
+        let lastFrameAt = 0;
+        let lastLimited = false;
+        let refineTimer = null;
+        const stats = { renderer: 'none', frames: 0, lastMs: 0, stride: 1, budget: ringBudget, eights: 0, mode: '' };
+
+        const VERT = `#version 300 es
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+        const FRAG = `#version 300 es
+precision highp float;
+uniform vec2 u_res;
+uniform vec2 u_center;
+uniform float u_step;      // Abstand der Ringe (radius / anzahl), darf negativ oder 0 sein
+uniform float u_font;      // Schriftgröße in Pixeln
+uniform float u_ext;       // halbe Kantenlänge der 8 in Pixeln (+ Rand für die Kantenglättung)
+uniform float u_reach;     // wie weit ein Ring entfernt sein darf, um diesen Punkt zu treffen
+uniform float u_uvScale;   // Schriftgröße in der Textur / Texturgröße
+uniform float u_lod;       // Mipmap-Stufe passend zur Fläche einer Abtastung
+uniform float u_ss;        // Abtastungen je Bildpunkt und Achse (winzige 8en: mehr Blicke statt Brei)
+uniform float u_stride;    // jeder wievielte Ring befragt wird (1 = alle)
+uniform int u_maxIter;
+uniform sampler2D u_glyph;
+out vec4 outColor;
+
+const float TAU = 6.283185307179586;
+const float HALF_PI = 1.5707963267948966;
+float keep;                // Anteil, den noch keine 8 bedeckt (weiß über weiß bleibt weiß)
+
+void eight(vec2 d, float r, float a) {
+    vec2 dir = vec2(cos(a), sin(a));
+    vec2 q = d - r * dir;
+    // canvas: translate(x, y); rotate(a + PI/2)
+    vec2 local = vec2(dot(q, vec2(-dir.y, dir.x)), -dot(q, dir));
+    if (abs(local.x) > u_ext || abs(local.y) > u_ext) return;
+    float a8 = textureLod(u_glyph, local / u_font * u_uvScale + 0.5, u_lod).a;
+    keep *= pow(1.0 - a8, u_stride);
+}
+
+void ring(vec2 d, float ang, float r) {
+    float n = max(1.0, floor(TAU * r / (u_font * 1.5)));
+    if (n <= 8.0) {
+        for (int j = 0; j < 8; j++) {
+            if (float(j) >= n) break;
+            eight(d, r, float(j) / n * TAU - HALF_PI);
+        }
+    } else {
+        float jc = floor((ang + HALF_PI) / TAU * n + 0.5);
+        for (int k = -1; k <= 1; k++) {
+            eight(d, r, (jc + float(k)) / n * TAU - HALF_PI);
+        }
+    }
+}
+
+float coverage(vec2 p) {
+    vec2 d = p - u_center;
+    keep = 1.0;
+    float ang = atan(d.y, d.x);
+    if (u_step == 0.0) {
+        // Radius 0: alle unendlich vielen Ringe liegen auf einem Punkt. Unendlich viele 8en = eine 8.
+        ring(d, ang, 0.0);
+    } else {
+        float s = abs(u_step);
+        // negativer Abstand: jeder Ring hat nur eine 8, sie stehen als Säule unter der Mitte
+        float t = u_step > 0.0 ? length(d) : d.y;
+        float i0 = max(0.0, ceil((t - u_reach) / s));
+        float i1 = (t + u_reach) / s;
+        i0 = ceil(i0 / u_stride) * u_stride;
+        for (int k = 0; k < u_maxIter; k++) {
+            float i = i0 + float(k) * u_stride;
+            if (i > i1 || keep < 0.002) break;
+            ring(d, ang, i * u_step);
+        }
+    }
+    return 1.0 - keep;
+}
+
+void main() {
+    vec2 px = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y);
+    int S = int(u_ss);
+    float sum = 0.0;
+    for (int sy = 0; sy < S; sy++) {
+        for (int sx = 0; sx < S; sx++) {
+            sum += coverage(px + (vec2(float(sx), float(sy)) + 0.5) / u_ss - 0.5);
+        }
+    }
+    float c = sum / (u_ss * u_ss);
+    outColor = vec4(c, c, c, c);
+}`;
+
+        function glFail(where, err) {
+            console.error(`kreisausdingen-weird-8: GPU-Weg aus (${where}), zeichne ab jetzt mit Canvas2D:`, err);
+            gl = null;
+            glShowing = false;
+            stats.renderer = 'canvas2d';
+        }
+
+        function compileShader(type, src) {
+            const sh = gl.createShader(type);
+            gl.shaderSource(sh, src);
+            gl.compileShader(sh);
+            if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+                throw new Error(gl.getShaderInfoLog(sh));
+            }
+            return sh;
+        }
+
+        function initGL() {
+            try {
+                gl = glcanvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false });
+                if (!gl) throw new Error('kein WebGL2');
+                glProg = gl.createProgram();
+                gl.attachShader(glProg, compileShader(gl.VERTEX_SHADER, VERT));
+                gl.attachShader(glProg, compileShader(gl.FRAGMENT_SHADER, FRAG));
+                gl.linkProgram(glProg);
+                if (!gl.getProgramParameter(glProg, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(glProg));
+                glU = {};
+                for (const n of ['u_res', 'u_center', 'u_step', 'u_font', 'u_ext', 'u_reach', 'u_uvScale', 'u_lod', 'u_ss', 'u_stride', 'u_maxIter', 'u_glyph']) {
+                    glU[n] = gl.getUniformLocation(glProg, n);
+                }
+                glMaxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+                glGlyphTex = gl.createTexture();
+                glTexFont = 0;
+                gl.bindVertexArray(gl.createVertexArray());
+                stats.renderer = 'webgl2';
+            } catch (e) {
+                glFail('Start', e);
+            }
+        }
+
+        glcanvas.addEventListener('webglcontextlost', (e) => {
+            e.preventDefault();
+            ringBudget = Math.max(4, Math.floor(ringBudget / 2));
+            glFail('Kontext verloren', new Error('webglcontextlost'));
+            draw();
+        });
+        glcanvas.addEventListener('webglcontextrestored', () => {
+            initGL();
+            draw();
+        });
+
+        function nextPow2(x) {
+            return Math.pow(2, Math.ceil(Math.log2(Math.max(1, x))));
+        }
+
+        // Die 8 einmal groß malen, wie fillText sie malen würde. Wird sie größer gezoomt, neu und schärfer.
+        function ensureGlyphTexture(fontSize) {
+            const want = Math.min(Math.max(128, nextPow2(fontSize)), Math.floor(glMaxTex / 2));
+            if (want === glTexFont) return;
+            const size = want * 2;
+            const c = document.createElement('canvas');
+            c.width = size;
+            c.height = size;
+            const g = c.getContext('2d');
+            g.font = `${want}px Arial`;
+            g.fillStyle = 'white';
+            g.textAlign = 'center';
+            g.textBaseline = 'middle';
+            g.fillText('8', size / 2, size / 2);
+            const m = g.measureText('8');
+            const ext = Math.max(m.actualBoundingBoxLeft, m.actualBoundingBoxRight, m.actualBoundingBoxAscent, m.actualBoundingBoxDescent);
+            glGlyphExt = (isFinite(ext) && ext > 0 ? ext : want * 0.6) / want;
+
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            gl.bindTexture(gl.TEXTURE_2D, glGlyphTex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+            gl.generateMipmap(gl.TEXTURE_2D);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+            glTexFont = want;
+        }
+
+        function clearGL() {
+            if (gl && glShowing) {
+                gl.clearColor(0, 0, 0, 0);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+            }
+            glShowing = false;
+        }
+
+        // Wie viele 8en gerade im Bild stehen (Schätzung über die Dichte: eine 8 je Ringabstand x 1,5 Schriftgrößen)
+        function visibleEights(step, fontSize) {
+            if (!(fontSize > 0) || !isFinite(step)) return 0;
+            if (step === 0) return 1;
+            if (step < 0) return Math.ceil(canvas.height / -step);
+            return Math.round(canvas.width * canvas.height / (step * SPACING * fontSize));
+        }
+
+        // Gibt zurück, ob gespart werden musste (dann wird im Stillstand fein nachgezeichnet)
+        function renderInfiniteGL(step, fontSize, centerX, centerY, budget) {
+            ensureGlyphTexture(fontSize);
+            const extPx = glGlyphExt * fontSize;
+            // Ab 2 px Schrift: ein Blick je Bildpunkt, jede 8 mit ihrer Pixel-Deckung übereinander wie bei fillText.
+            // Darunter: mehrere scharfe Blicke je Bildpunkt; ein Blick sieht nur die 8en, die genau dort liegen,
+            // so bleibt die Arbeit gleich, egal wie weit hinausgezoomt wird.
+            const tiny = fontSize < 2;
+            const ssWant = tiny ? Math.min(8, Math.max(1, Math.ceil(6 / fontSize))) : 1;
+            const footprint = (ss) => tiny ? Math.min(1 / ss, extPx) : 1;   // Fläche eines Blicks, in px
+            const ringsFor = (ss) => {
+                const ext = extPx + footprint(ss);
+                return step === 0 ? 1 : Math.ceil(2 * ext * Math.SQRT2 / Math.abs(step)) + 1;
+            };
+            let ss = ssWant;
+            while (ss > 1 && ss * ss * ringsFor(ss) > budget) ss--;
+            const ext = extPx + footprint(ss);
+            const need = ringsFor(ss);
+            const lod = Math.max(0, Math.log2(glTexFont * footprint(ss) / fontSize) - (tiny ? 0 : 0.5));
+            const stride = Math.max(1, Math.ceil(ss * ss * need / budget));
+            const maxIter = Math.ceil(need / stride) + 2;
+
+            gl.viewport(0, 0, glcanvas.width, glcanvas.height);
+            gl.useProgram(glProg);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, glGlyphTex);
+            gl.uniform1i(glU.u_glyph, 0);
+            gl.uniform2f(glU.u_res, glcanvas.width, glcanvas.height);
+            gl.uniform2f(glU.u_center, centerX, centerY);
+            gl.uniform1f(glU.u_step, step);
+            gl.uniform1f(glU.u_font, fontSize);
+            gl.uniform1f(glU.u_ext, ext);
+            gl.uniform1f(glU.u_reach, ext * Math.SQRT2);
+            gl.uniform1f(glU.u_uvScale, 0.5);
+            gl.uniform1f(glU.u_lod, lod);
+            gl.uniform1f(glU.u_ss, ss);
+            gl.uniform1f(glU.u_stride, stride);
+            gl.uniform1i(glU.u_maxIter, maxIter);
+            gl.disable(gl.BLEND);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            glShowing = true;
+            stats.stride = stride;
+            stats.samples = ss * ss;
+            stats.ringsPerSample = need;
+            return stride > 1 || ss < ssWant;
+        }
+
+        // ---- Rückfall ohne WebGL2: Canvas2D, aber nur Sichtbares, eine fertige 8 als Bild, in Häppchen ----
+        let fallbackGen = 0;
+        let spriteCache = null;
+
+        function eightSprite(fontSize) {
+            if (spriteCache && spriteCache.font === fontSize) return spriteCache;
+            const m = (() => { ctx.font = `${fontSize}px Arial`; return ctx.measureText('8'); })();
+            const ext = Math.max(m.actualBoundingBoxLeft, m.actualBoundingBoxRight, m.actualBoundingBoxAscent, m.actualBoundingBoxDescent) || fontSize * 0.6;
+            const half = Math.ceil(ext) + 2;
+            const c = document.createElement('canvas');
+            c.width = half * 2;
+            c.height = half * 2;
+            const g = c.getContext('2d');
+            g.font = `${fontSize}px Arial`;
+            g.fillStyle = 'white';
+            g.textAlign = 'center';
+            g.textBaseline = 'middle';
+            g.fillText('8', half, half);
+            spriteCache = { font: fontSize, img: c, half };
+            return spriteCache;
+        }
+
+        function renderInfinite2D(step, fontSize, centerX, centerY) {
+            const gen = ++fallbackGen;
+            if (!(fontSize > 0) || !isFinite(step)) return;
+            const sp = eightSprite(fontSize);
+            const W = canvas.width, H = canvas.height, h = sp.half;
+            const put = (r, a) => {
+                const x = centerX + r * Math.cos(a), y = centerY + r * Math.sin(a);
+                if (x < -h || y < -h || x > W + h || y > H + h) return;
+                const t = a + Math.PI / 2, c = Math.cos(t), s = Math.sin(t);
+                ctx.setTransform(c, s, -s, c, x, y);
+                ctx.drawImage(sp.img, -h, -h);
+            };
+            if (step === 0) { put(0, -Math.PI / 2); ctx.setTransform(1, 0, 0, 1, 0, 0); return; }
+
+            // sichtbarer Bereich in Ringen
+            const dx = Math.max(0, -centerX, centerX - W), dy = Math.max(0, -centerY, centerY - H);
+            const s = Math.abs(step);
+            let i, iEnd;
+            if (step > 0) {
+                const rMax = Math.hypot(Math.max(centerX, W - centerX), Math.max(centerY, H - centerY));
+                i = Math.max(0, Math.floor((Math.hypot(dx, dy) - h * 1.5) / s));
+                iEnd = Math.ceil((rMax + h * 1.5) / s);
+            } else {
+                i = Math.max(0, Math.floor((-centerY - h) / s));
+                iEnd = Math.ceil((H - centerY + h) / s);
+            }
+            const inside = dx === 0 && dy === 0;
+            const corners = [[-centerX, -centerY], [W - centerX, -centerY], [-centerX, H - centerY], [W - centerX, H - centerY]];
+            const base = Math.atan2(H / 2 - centerY, W / 2 - centerX);
+            let dMin = 0, dMax = 0;
+            for (const [cx, cy] of corners) {
+                let d = Math.atan2(cy, cx) - base;
+                d = Math.atan2(Math.sin(d), Math.cos(d));
+                dMin = Math.min(dMin, d);
+                dMax = Math.max(dMax, d);
+            }
+
+            const chunk = () => {
+                if (gen !== fallbackGen) return;
+                const until = performance.now() + 8;
+                for (; i <= iEnd; i++) {
+                    const r = i * step;
+                    const n = Math.max(1, Math.floor(TAU * r / (fontSize * SPACING)));
+                    if (inside || n <= 8 || r <= 0) {
+                        for (let j = 0; j < n; j++) put(r, (j / n) * TAU - Math.PI / 2);
+                    } else {
+                        const margin = Math.asin(Math.min(1, h * 1.5 / r));
+                        const a0 = base + dMin - margin, a1 = base + dMax + margin;
+                        const j0 = Math.floor((a0 + Math.PI / 2) / TAU * n), j1 = Math.ceil((a1 + Math.PI / 2) / TAU * n);
+                        for (let j = j0; j <= j1; j++) put(r, (j / n) * TAU - Math.PI / 2);
+                    }
+                    if (performance.now() > until) { i++; break; }
+                }
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                if (i <= iEnd) requestAnimationFrame(chunk);
+            };
+            chunk();
+        }
+
+        function renderNow(now) {
+            const t0 = performance.now();
+            now = now || t0;
             const count = parseInt(countNumber.value) || 0;
             const character = characterInput.value || " "; // Standard ist ein Leerzeichen
 
@@ -48447,6 +48798,7 @@ fun-with-circles/kreisausdingen-weird-8.html
             const radius = maxRadius * (radiusPercent / 100) * zoomFactor;
 
             // Canvas löschen
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.clearRect(0, 0, canvas.width, canvas.height);
 
             // Schriftgröße: baseFontSize * zoomFactor (unabhängig von radiusPercent!)
@@ -48462,33 +48814,40 @@ fun-with-circles/kreisausdingen-weird-8.html
             const isInfiniteMode = character.match(/^8+$/);
 
             if (isInfiniteMode) {
-                // Infinite-Modus: Zeichne mehrere konzentrische Kreise
-                // Berechne wie viele Kreise wir brauchen um den ganzen Canvas zu füllen
-                const maxDistance = Math.sqrt(canvas.width * canvas.width + canvas.height * canvas.height);
-                const radiusStep = radius / count; // Abstand zwischen Zeichen auf einem Kreis
-
-                // Zeichne von Mitte nach außen, bis wir über den Canvas hinaus sind
-                for (let ringIndex = 0; ringIndex * radiusStep < maxDistance; ringIndex++) {
-                    const currentRadius = ringIndex * radiusStep;
-
-                    // Berechne wie viele Zeichen auf diesen Ring passen
-                    const circumference = 2 * Math.PI * currentRadius;
-                    const charsOnRing = Math.max(1, Math.floor(circumference / (fontSize * 1.5)));
-
-                    for (let i = 0; i < charsOnRing; i++) {
-                        const angle = (i / charsOnRing) * 2 * Math.PI - Math.PI / 2;
-
-                        const x = centerX + currentRadius * Math.cos(angle);
-                        const y = centerY + currentRadius * Math.sin(angle);
-
-                        ctx.save();
-                        ctx.translate(x, y);
-                        ctx.rotate(angle + Math.PI / 2);
-                        ctx.fillText('8', 0, 0);
-                        ctx.restore();
+                fallbackGen++;
+                // Abstand zwischen den Ringen (wie bisher radius / anzahl; anzahl 0 heißt: kein Ring)
+                const step = radius / count;
+                stats.eights = visibleEights(step, fontSize);
+                if (gl && !(fontSize > 0 && isFinite(step))) {
+                    clearGL();
+                    stats.mode = 'infinite-empty';
+                } else if (gl) {
+                    // Gerätetempo messen: nur wenn der vorige Frame direkt davor kam (Ziehen, Zoomen, Tippen)
+                    const dt = now - lastFrameAt;
+                    if (lastFrameAt && dt < 120) {
+                        refreshMs = Math.min(refreshMs * 1.002, Math.max(4, dt));
+                        if (dt > refreshMs * 1.6) ringBudget = Math.max(2, ringBudget * 0.75);
+                        else if (dt < refreshMs * 1.25 && lastLimited) ringBudget *= 1.15;
                     }
+                    lastLimited = renderInfiniteGL(step, fontSize, centerX, centerY, ringBudget);
+                    stats.mode = 'infinite-gl';
+                    // Im Stillstand einmal mit voller Feinheit nachzeichnen
+                    clearTimeout(refineTimer);
+                    if (lastLimited) {
+                        refineTimer = setTimeout(() => {
+                            if (gl) renderInfiniteGL(step, fontSize, centerX, centerY, ringBudget * 8);
+                            lastFrameAt = 0;
+                        }, 200);
+                    }
+                } else {
+                    renderInfinite2D(step, fontSize, centerX, centerY);
+                    stats.mode = 'infinite-2d';
                 }
             } else {
+                fallbackGen++;
+                clearGL();
+                stats.mode = 'normal';
+                stats.eights = 0;
                 // Normal-Modus: Zeichne einen Kreis
                 for (let i = 0; i < count; i++) {
                     const angle = (i / count) * 2 * Math.PI - Math.PI / 2;
@@ -48503,13 +48862,42 @@ fun-with-circles/kreisausdingen-weird-8.html
                     ctx.restore();
                 }
             }
+            lastFrameAt = now;
+            stats.frames++;
+            stats.lastMs = performance.now() - t0;
+            stats.budget = ringBudget;
         }
+
+        // Alle Aufrufer (Tippen, Ziehen, Zoomen, Knöpfe) landen hier: höchstens einmal pro Frame zeichnen
+        let drawPending = false;
+        function draw() {
+            if (drawPending) return;
+            drawPending = true;
+            requestAnimationFrame((now) => {
+                drawPending = false;
+                renderNow(now);
+            });
+        }
+
+        // Testhaken
+        window.kreisWeird8 = {
+            stats: () => Object.assign({ canvas: [canvas.width, canvas.height] }, stats),
+            renderNow: () => renderNow(),
+            setBudget: (b) => { ringBudget = b; },
+        };
+
+        initGL();
+        window.addEventListener('resize', resizeCanvas);
+        window.addEventListener('orientationchange', () => {
+            setTimeout(resizeCanvas, 100);
+        });
+        resizeCanvas();
 
         // URL aktualisieren
         function updateURL() {
             const anzahl = countNumber.value;
             const radius = radiusPercent;
-            const zoom = zoomFactor.toFixed(2); // 2 Dezimalstellen für Zoom
+            const zoom = zoomFactor >= 0.01 ? zoomFactor.toFixed(2) : zoomFactor.toPrecision(3); // 2 Dezimalstellen, ganz klein: 3 gültige Ziffern
             const px = panX.toFixed(2); // 2 Dezimalstellen für panX
             const py = panY.toFixed(2); // 2 Dezimalstellen für panY
             let zeichen = characterInput.value;
@@ -48781,7 +49169,7 @@ fun-with-circles/kreisausdingen-weird-8.html
             // Mausrad → Zoom (beeinflusst BEIDE: Radius und Schriftgröße)
             const zoomIntensity = 0.001;
             const deltaScale = 1 + e.deltaY * -zoomIntensity;
-            const newZoomFactor = Math.max(0.001, Math.min(100, zoomFactor * deltaScale));
+            const newZoomFactor = Math.max(ZOOM_MIN, Math.min(100, zoomFactor * deltaScale));
 
             zoomFactor = newZoomFactor;
 
@@ -48842,7 +49230,7 @@ fun-with-circles/kreisausdingen-weird-8.html
                 );
 
                 const scale = currentDistance / initialDistance;
-                zoomFactor = Math.max(0.001, Math.min(100, initialZoom * scale));
+                zoomFactor = Math.max(ZOOM_MIN, Math.min(100, initialZoom * scale));
 
                 draw();
             }
@@ -79227,18 +79615,7 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
-      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
-      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
-      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
-      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
-      ro = new ResizeObserver(function () {
-        var pw = canvasEl.width, ph = canvasEl.height;
-        resize();
-        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
-          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
-        }
-      });
+      ro = new ResizeObserver(resize);
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -83290,7 +83667,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '';
+  let letzterDiag = '', letzterStand = '', diagBis = {};
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -83318,8 +83695,25 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
-    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
+    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
+    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
+    if (typeof d === 'object' && typeof d.text === 'string') {
+      const neu = (liste, feld) => {
+        if (!Array.isArray(liste)) return;
+        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
+        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
+      };
+      neu(d.rahmen, 'rahmen');
+      neu(d.ereignisse, 'ereignisse');
+      const stand = {};
+      if (d.fahrt) stand.fahrt = d.fahrt;
+      if (d.turm) stand.turm = d.turm;
+      if (Object.keys(stand).length) {
+        const st = JSON.stringify(stand);
+        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
+      }
+      d = { text: d.text };
+    }
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -83344,7 +83738,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);
