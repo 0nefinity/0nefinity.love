@@ -201,4 +201,10 @@ IndexIgnore .git .ssh .vscode .htaccess .htpasswd .env .env.* .gitignore .gitatt
   Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' https://kanal.0nefinity.love; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
   Header always set X-Content-Type-Options "nosniff"
+  # game0f1ife teilt die Welt per SharedArrayBuffer zwischen den Workern: das geht nur
+  # in einer abgeschotteten Seite (crossOriginIsolated). Die Worker brauchen den Header selbst.
+  <If "%{REQUEST_URI} =~ m#^/(game0f1ife(\.html)?|tools/workers/game0f1ife-(worker|helper)\.js)$#">
+    Header always set Cross-Origin-Opener-Policy "same-origin"
+    Header always set Cross-Origin-Embedder-Policy "require-corp"
+  </If>
 </IfModule>
