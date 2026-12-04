@@ -233,6 +233,52 @@
         }
     }
 
+    /**
+     * Zufall nach Ort und Generation statt nach Aufrufreihenfolge (optionaler Modus, Tests und GPU): ein Bit ist
+     * gesetzt, wenn mix(Schluessel, Wortkoordinate, Bitnummer) < Schwelle. Gleiche Zelle, gleiche Generation, gleiche
+     * Zahl, egal wer rechnet; tools/life-gpu.js rechnet dieselben u32-Operationen in WGSL und stimmt bitgleich ueberein.
+     * hashRng(seed, gen) gibt {hashed, seed, gen}; der Aufrufer zaehlt gen je Generation hoch.
+     */
+    const HASH_C = 0x9E3779B9, HASH_S = 0x9E3779B1;
+    function mix(x) {
+        x ^= x >>> 16; x = Math.imul(x, 0x7feb352d);
+        x ^= x >>> 15; x = Math.imul(x, 0x846ca68b);
+        x ^= x >>> 16;
+        return x >>> 0;
+    }
+    function hashRng(seed, gen) { return { hashed: true, seed: seed >>> 0, gen: gen >>> 0 }; }
+    // stream: 1 spontanes Leben, 2 Tod, 3 Position spontaner Zellen im Sichtfeld
+    function hashKey(h, stream) { return mix((mix((h.seed ^ Math.imul(stream, HASH_S)) >>> 0) + h.gen) >>> 0); }
+    function hashThreshold(p) { return p <= 0 ? 0 : p >= 1 ? 0xFFFFFFFF : Math.min(0xFFFFFFFF, Math.ceil(p * 4294967296)); }
+    // Maske fuer das Wort (tx, Zeile y = ty*32 + r)
+    function hashWord(thr, key, tx, y) {
+        if (thr === 0) return 0;
+        if (thr === 0xFFFFFFFF) return 0xFFFFFFFF;
+        const cw = mix((mix((key ^ (tx | 0)) >>> 0) ^ (y | 0)) >>> 0);
+        let w = 0;
+        for (let c = 0; c < 32; c++) if (mix((cw + Math.imul(c + 1, HASH_C)) >>> 0) < thr) w |= 1 << c;
+        return w >>> 0;
+    }
+    function hashMask(out, thr, key, tx, ty) {
+        for (let r = 0; r < 32; r++) out[r] = hashWord(thr, key, tx, ty * 32 + r);
+    }
+    // Zufallsstrom fuer spontane Zellen im Sichtfeld: Aufruf k gibt mix(key + k*C) / 2^32
+    function hashStream(h) {
+        const key = hashKey(h, 3);
+        let k = 0;
+        const u32 = () => mix((key + Math.imul(k++, HASH_C)) >>> 0);
+        const f = () => u32() / 4294967296;
+        f.u32 = u32;
+        return f;
+    }
+    // Obere 32 Bit von a*b (exakt, ohne 64-Bit-Rechnung); GPU rechnet dasselbe in WGSL
+    function mulhi32(a, b) {
+        const a0 = a & 0xFFFF, a1 = a >>> 16, b0 = b & 0xFFFF, b1 = b >>> 16;
+        const p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+        const mid = (p00 >>> 16) + (p01 & 0xFFFF) + (p10 & 0xFFFF);
+        return (p11 + (p01 >>> 16) + (p10 >>> 16) + (mid >>> 16)) >>> 0;
+    }
+
     // Regel aus der Konfiguration: Nachbarzahl 0..8; nicht ganzzahlige Geburt trifft nie (count === 2.5 gibt es nicht)
     function ruleOf(cfg) {
         const birth = cfg.birthCount, smin = cfg.survivalMin, smax = cfg.survivalMax;
@@ -301,8 +347,11 @@
      */
     function stepRows(keys, data, cfg, win, tyA, tyB, rng, quiet) {
         rng = rng || Math.random;
+        const hashed = rng.hashed === true;
         const { birthEq, survLo, survHi } = ruleOf(cfg);
         const pSp = cfg.spontaneousLife, pDie = cfg.randomDeath;
+        const thrSp = hashed ? hashThreshold(pSp) : 0, thrDie = hashed ? hashThreshold(pDie) : 0;
+        const keySp = hashed ? hashKey(rng, 1) : 0, keyDie = hashed ? hashKey(rng, 2) : 0;
         const needSp = pSp > 0, needDie = pDie > 0;
         quiet = quiet || null;
         if (quiet !== null && (needSp || needDie || birthEq === 0)) throw new Error('Ruhige Kacheln nur bei deterministischer Regel ohne Birth 0');
@@ -455,8 +504,8 @@
 
                 const birthHere = birthEq === 0 && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? -1 : birthEq;
                 let any = 0, diff = 0;
-                if (needSp) randomMask(SP_MASK, pSp, rng);
-                if (needDie) randomMask(DIE_MASK, pDie, rng);
+                if (needSp) { if (hashed) hashMask(SP_MASK, thrSp, keySp, tx, ty); else randomMask(SP_MASK, pSp, rng); }
+                if (needDie) { if (hashed) hashMask(DIE_MASK, thrDie, keyDie, tx, ty); else randomMask(DIE_MASK, pDie, rng); }
                 for (let r = 0; r < 32; r++) {
                     const u = r, m = r + 1, d = r + 2;
                     // Zeilensumme oben (3 Bits), unten (3 Bits), mitte (2 Bits)
@@ -639,18 +688,21 @@
      * Spontanes Leben im Sichtfeld: im Mittel cols*rows*p Zellen, hoechstens maxCells (dann capped).
      * Aendert snap (Bits setzen) oder gibt einen neuen Schnappschuss zurueck.
      */
-    function sprinkle(snap, viewport, p, maxCells, rng) {
-        rng = rng || Math.random;
+    function sprinkleCount(viewport, p, maxCells, rng) {
         const total = viewport.cols * viewport.rows;
         let expected = total * p;
         const capped = expected > maxCells;
         if (capped) expected = maxCells;
-        const actual = Math.floor(expected) + (rng() < (expected % 1) ? 1 : 0);
+        return { actual: Math.floor(expected) + (rng() < (expected % 1) ? 1 : 0), capped };
+    }
+    function sprinkle(snap, viewport, p, maxCells, rng) {
+        rng = rng || Math.random;
+        const { actual, capped } = sprinkleCount(viewport, p, maxCells, rng);
         if (actual <= 0) return { snap, capped };
         let extra = null;
         for (let i = 0; i < actual; i++) {
-            const col = Math.floor(rng() * viewport.cols);
-            const row = Math.floor(rng() * viewport.rows);
+            const col = rng.u32 ? mulhi32(rng.u32(), viewport.cols) : Math.floor(rng() * viewport.cols);
+            const row = rng.u32 ? mulhi32(rng.u32(), viewport.rows) : Math.floor(rng() * viewport.rows);
             const x = Math.floor(viewport.x + col), y = Math.floor(viewport.y + row);
             checkCell(x, y);
             const tx = Math.floor(x / 32), ty = Math.floor(y / 32);
@@ -687,7 +739,7 @@
         const snap = store.normalized ? store.snapshot() : store;
         const win = voidWindow(viewport, ruleOf(cfg).birthEq, opts.maxVoidTiles || VOID_TILE_LIMIT);
         const res = stepRows(snap.keys, snap.data, cfg, win, -Infinity, Infinity, rng);
-        const sp = sprinkle(res, viewport, cfg.spontaneousLife, opts.maxSprinkle || SPRINKLE_LIMIT, rng);
+        const sp = sprinkle(res, viewport, cfg.spontaneousLife, opts.maxSprinkle || SPRINKLE_LIMIT, rng.hashed ? hashStream(rng) : rng);
         const next = CellStore.fromSnapshot(sp.snap);
         next.voidCapped = win !== null && win.capped;
         next.sprinkleCapped = sp.capped;
@@ -791,7 +843,7 @@
     }
 
     const api = {
-        CellStore, step, stepRows, Quiet, concatRows, sprinkle, merge, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
+        CellStore, step, stepRows, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
         densityAcc, densityLit, densityTile, densitySnap, densityColor,
         TILE_LIMIT, VOID_TILE_LIMIT, SPRINKLE_LIMIT, checkCell
     };

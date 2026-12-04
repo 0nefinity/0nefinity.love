@@ -1,0 +1,106 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>life-gpu bitgleich</title>
+<script src="/tools/life-core.js"></script>
+<script src="/tools/life-gpu.js"></script>
+<script>
+// Bitgleichheit GPU gegen life-core: Aufruf window.runAll() im Browser mit WebGPU (tests/life-gpu/run.py)
+const LC = self.LifeCore, G = self.LifeGpuCore;
+function sig(snap) {
+    let h = 2166136261 >>> 0, tiles = 0, count = 0;
+    const n = snap.keys.length / 2;
+    for (let i = 0; i < n; i++) {
+        let any = 0;
+        for (let r = 0; r < 32; r++) any |= snap.data[i * 32 + r];
+        if (!any) continue;
+        tiles++;
+        h = Math.imul(h ^ (snap.keys[i * 2] | 0), 16777619) >>> 0;
+        h = Math.imul(h ^ (snap.keys[i * 2 + 1] | 0), 16777619) >>> 0;
+        for (let r = 0; r < 32; r++) { const w = snap.data[i * 32 + r]; h = Math.imul(h ^ w, 16777619) >>> 0; count += LC.popcount(w); }
+    }
+    return { h, tiles, count };
+}
+function soup(w, hgt, x0, y0, density, seed) {
+    const st = new LC.CellStore();
+    let s = seed >>> 0;
+    const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+    for (let y = 0; y < hgt; y++) for (let x = 0; x < w; x++) if (rnd() < density) st.add(x0 + x, y0 + y);
+    return st;
+}
+const BASE = { birthCount: 3, survivalMin: 2, survivalMax: 3, spontaneousLife: 0, randomDeath: 0 };
+const SCEN = [
+    { name: 'conway soup', cfg: {}, w: 300, h: 200, d: 0.35, gens: 120 },
+    { name: 'conway soup versetzt negativ', cfg: {}, w: 130, h: 90, d: 0.4, gens: 90, x0: -777, y0: -513 },
+    { name: 'highlife B36/S23', cfg: { birthCount: 6 }, w: 200, h: 200, d: 0.3, gens: 60 },
+    { name: 'survival 0..8 (alles bleibt)', cfg: { survivalMin: 0, survivalMax: 8 }, w: 100, h: 100, d: 0.2, gens: 20 },
+    { name: 'survival 0 B2', cfg: { birthCount: 2, survivalMin: 0, survivalMax: 0 }, w: 120, h: 120, d: 0.3, gens: 30 },
+    { name: 'birth 8', cfg: { birthCount: 8, survivalMin: 1, survivalMax: 8 }, w: 150, h: 150, d: 0.5, gens: 30 },
+    { name: 'birth 1 (waechst)', cfg: { birthCount: 1, survivalMin: 1, survivalMax: 1 }, w: 40, h: 40, d: 0.2, gens: 40 },
+    { name: 'birth 0 (Fenster)', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 0 }, w: 60, h: 60, d: 0.1, gens: 12, vp: { x: -50, y: -40, cols: 200, rows: 150 } },
+    { name: 'birth 0 survival 2-3', cfg: { birthCount: 0, survivalMin: 2, survivalMax: 3 }, w: 80, h: 80, d: 0.3, gens: 10, vp: { x: -30, y: -30, cols: 160, rows: 160 } },
+    { name: 'random death', cfg: { randomDeath: 0.02 }, w: 250, h: 250, d: 0.4, gens: 60 },
+    { name: 'random life', cfg: { spontaneousLife: 0.0005 }, w: 200, h: 200, d: 0.3, gens: 60, vp: { x: 0, y: 0, cols: 200, rows: 200 } },
+    { name: 'random life+death', cfg: { spontaneousLife: 0.001, randomDeath: 0.05 }, w: 180, h: 180, d: 0.35, gens: 50, vp: { x: -20, y: -20, cols: 220, rows: 220 } },
+    { name: 'random life p=1 klein', cfg: { spontaneousLife: 1, randomDeath: 0 }, w: 10, h: 10, d: 0.3, gens: 3, vp: { x: 0, y: 0, cols: 40, rows: 40 } },
+    { name: 'death p=1', cfg: { randomDeath: 1 }, w: 60, h: 60, d: 0.5, gens: 3 },
+    { name: 'feldwachstum B1 S1-8 (700 Gen, alle Seiten)', cfg: { birthCount: 1, survivalMin: 1, survivalMax: 8 }, w: 3, h: 3, d: 1, gens: 700 },
+    { name: 'gleiter waechst weit', cfg: {}, glider: true, gens: 400 },
+];
+function glider(x, y) { const st = new LC.CellStore(); for (const [a, b] of [[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]]) st.add(x + a, y + b); return st; }
+async function runOne(gpu, sc) {
+    const cfg = { ...BASE, ...sc.cfg };
+    const vp = sc.vp || { x: 0, y: 0, cols: 64, rows: 64 };
+    const seed = 123456789;
+    let cpu = sc.glider ? glider(0, 0) : soup(sc.w, sc.h, sc.x0 || 0, sc.y0 || 0, sc.d, 42);
+    const start = cpu.snapshot();
+    const t0 = performance.now();
+    for (let g = 0; g < sc.gens; g++) cpu = LC.step(cpu, cfg, vp, LC.hashRng(seed, g));
+    const tc = performance.now() - t0;
+    const csig = sig(cpu.snapshot());
+    const need = null;
+    if (!gpu.load(start, need)) return { name: sc.name, ok: false, why: 'load passt nicht' };
+    const t1 = performance.now();
+    let done = 0, res;
+    while (done < sc.gens) {
+        res = await gpu.run(cfg, seed, done, sc.gens - done, vp);
+        if (res.failed) return { name: sc.name, ok: false, why: res.failed, done };
+        done += res.done;
+    }
+    const tg = performance.now() - t1;
+    const gsig = sig(await gpu.download());
+    const ok = csig.h === gsig.h && csig.count === gsig.count && csig.tiles === gsig.tiles && gpu.population === csig.count;
+    return { name: sc.name, ok, cpu: csig, gpu: gsig, pop: gpu.population, msCpu: Math.round(tc), msGpu: Math.round(tg), field: gpu.wd + 'x' + gpu.hd };
+}
+window.runAll = async function (only) {
+    const out = { adapter: null, results: [] };
+    try {
+        const gpu = await G.LifeGpu.create((m) => { out.results.push({ name: 'FEHLER', ok: false, why: m }); });
+        out.adapter = gpu.adapterInfo ? { v: gpu.adapterInfo.vendor, a: gpu.adapterInfo.architecture } : 'unbekannt';
+        for (const sc of SCEN) {
+            if (only && !sc.name.includes(only)) continue;
+            try { out.results.push(await runOne(gpu, sc)); } catch (e) { out.results.push({ name: sc.name, ok: false, why: String(e && e.stack || e) }); }
+        }
+        // Wiedergabe in Stuecken (mehrere run()-Aufrufe mit wachsender Generation) ist oben schon abgedeckt (Gleiter)
+    } catch (e) { out.fatal = String(e && e.stack || e); }
+    out.ok = !out.fatal && out.results.length > 0 && out.results.every(r => r.ok);
+    return out;
+};
+
+// Dichtebild von der GPU gegen life-core (densitySnap): gleiche Summe; die CPU zaehlt in Zweierbloecken, die GPU im genauen Kasten, einzelne Pixel weichen daher ab
+window.runDensity = async function () {
+    const res = [];
+    const gpu = await G.LifeGpu.create((m) => res.push({ ok: false, why: m }));
+    const st = soup(2000, 1500, -700, -300, 0.3, 7);
+    const snap = st.snapshot();
+    gpu.load(snap, null);
+    for (const [cellPx, W, H, vx, vy] of [[0.5, 800, 600, -700, -300], [0.25, 400, 300, -650.5, -250.25], [0.1, 300, 200, -800, -400], [0.0625, 128, 94, -705, -300]]) {
+        const a = LC.densityAcc(vx, vy, cellPx, W, H); LC.densitySnap(a, snap.keys, snap.data);
+        const b = LC.densityAcc(vx, vy, cellPx, W, H); await gpu.density(b);
+        let tot = 0, totA = 0, maxd = 0, n = 0;
+        for (let i = 0; i < W * H; i++) { totA += a.counts[i]; tot += b.counts[i]; maxd = Math.max(maxd, Math.abs(a.counts[i] - b.counts[i])); if (a.counts[i] !== b.counts[i]) n++; }
+        const per = 1 / (cellPx * cellPx);
+        res.push({ cellPx, cpu: totA, gpu: tot, diffPixels: n, maxDiff: maxd, per, ok: maxd <= per * 0.75 + 1 && Math.abs(totA - tot) <= totA * 0.002 + 8 });
+    }
+    return { ok: res.every(r => r.ok), res };
+};
+</script>

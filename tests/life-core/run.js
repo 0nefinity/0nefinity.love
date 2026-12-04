@@ -328,4 +328,25 @@ for (const cfg of [
     assert.strictEqual(q.prepare(snapOf(P.glider, 0, 0), { ...base, birthCount: 0 }), null);
     console.log('ok ruhig: Zufall und Birth 0 ohne Abkuerzung');
 }
+
+{
+    // Hash-Zufall: Ergebnis haengt nur von Seed, Generation und Ort ab (Grundlage fuer die bitgleiche GPU)
+    const lc = require('../../tools/life-core.js');
+    const thr = lc.hashThreshold(0.25);
+    let ones = 0, n = 0;
+    for (let tx = -20; tx < 20; tx++) for (let y = -20; y < 20; y++) { const w = lc.hashWord(thr, lc.hashKey(lc.hashRng(7, 3), 1), tx, y); for (let c = 0; c < 32; c++) ones += (w >>> c) & 1; n += 32; }
+    assert(Math.abs(ones / n - 0.25) < 0.01, 'hash rate ' + ones / n);
+    assert.strictEqual(lc.hashWord(0, 5, 1, 1), 0);
+    assert.strictEqual(lc.hashWord(0xFFFFFFFF, 5, 1, 1), 0xFFFFFFFF);
+    assert.notStrictEqual(lc.hashWord(thr, 11, 1, 1), lc.hashWord(thr, 12, 1, 1));
+    const cfg = { ...base, spontaneousLife: 0.02, randomDeath: 0.03 };
+    const run1 = () => {
+        let st = new CellStore();
+        for (const [x, y] of random(5, 3000, 150)) st.add(x - 75, y - 75);
+        for (let g = 0; g < 40; g++) st = step(st, cfg, vp, lc.hashRng(99, g));
+        return st.cells().map(([x, y]) => cellKey(x, y)).sort().join(';');
+    };
+    assert.strictEqual(run1(), run1());
+    console.log('ok hash-zufall deterministisch');
+}
 console.log('ALLE GRUEN');

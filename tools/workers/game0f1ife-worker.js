@@ -5,16 +5,19 @@
  *
  * Wie viel gerechnet wird, entscheidet das Geraet: der Worker misst laufend, was eine Generation kostet,
  * und nimmt sich so viel, wie in das Zeitbudget passt, das die Seite schickt (ein Bild lang).
- * Zwei Rechenwege:
+ * Drei Rechenwege, gewaehlt wird nach Messung (kommt der Worker nicht hinterher, probiert er den anderen):
  *  - HashLife (tools/hashlife.js) fuer deterministische Regeln: springt 2^k Generationen auf einmal.
  *  - Kachel-Bitgrid (tools/life-core.js) fuer Zufall und Birth 0, bei grosser Last verteilt auf Hilfs-Worker,
  *    einen je Kern (navigator.hardwareConcurrency).
+ *  - WebGPU (tools/life-gpu.js) fuer dichte, wilde Gebiete: die Welt bleibt als Bitfeld auf der Grafikkarte,
+ *    bitgenau wie life-core (Zufall per Hash statt Math.random). Ohne WebGPU laut gemeldet, dann nur CPU.
  * Zur Seite geht nur, was sie zeigt: die Kacheln im Bild (mit Rand) oder, weit draussen, das fertige Dichtebild.
  */
 
-importScripts('/tools/life-core.js', '/tools/hashlife.js');
+importScripts('/tools/life-core.js', '/tools/hashlife.js', '/tools/life-gpu.js');
 const LC = LifeCore;
 const { HashLife, MAX_K } = HashLifeCore;
+const { LifeGpu } = LifeGpuCore;
 
 // === SIMULATION STATE ===
 let config = {
@@ -74,27 +77,87 @@ function deterministic() {
 // HashLife glaenzt bei Ordnung (Guns, Raumschiffe, Stillleben), Kacheln bei Chaos (Suppe).
 // Bei deterministischen Regeln misst der Worker beide: kommt er nicht hinterher, probiert er den anderen Weg
 // (hoechstens alle EXPLORE_MS) und bleibt beim schnelleren.
-const EXPLORE_MS = 8000;
-const msPerGen = { hash: 0, tile: 0 }, measuredAt = { hash: -Infinity, tile: -Infinity };
+const EXPLORE_MS = 8000, EXPLORE_GPU_MS = 20000;
+const msPerGen = { hash: 0, tile: 0, gpu: 0 }, measuredAt = { hash: -Infinity, tile: -Infinity, gpu: -Infinity };
 let behind = false, ruleKey = '';
 let hashK = 0;                       // Sprungweite 2^hashK, nach gemessener Sprungdauer geregelt
 
+// === WEBGPU ===
+// Die Welt liegt im Gpu-Weg als Bitfeld auf der Grafikkarte. Hineingehen lohnt erst ab GPU_MIN_CELLS Zellen
+// (Hin- und Rueckweg kosten eine Uebertragung), Herausgehen, wenn das Feld fast leer ist (Raumschiffe, Breeder).
+const GPU_MIN_CELLS = 250000, GPU_LEAVE_FILL = 0.003, GPU_BLOCK_MS = 60000, GPU_EDIT_PAUSE_MS = 3000;
+let gpu = null, gpuState = 'init';   // 'init' | 'ready' | 'none'
+let gpuBlockedUntil = 0;
+let gpuGen = 0;
+const gpuSeed = (Math.random() * 4294967296) >>> 0;
+if (!nav.gpu) {
+    gpuState = 'none';
+    console.warn('game0f1ife: kein WebGPU (navigator.gpu fehlt): dichte Gebiete laufen auf der CPU');
+} else {
+    LifeGpu.create((m) => fatal(m)).then((g) => { gpu = g; gpuState = 'ready'; }).catch((err) => {
+        gpuState = 'none';
+        console.warn('game0f1ife: WebGPU nicht verfuegbar, rechnet auf der CPU: ' + ((err && err.message) || err));
+    });
+}
+
+function gpuEligible() {
+    if (gpuState !== 'ready' || performance.now() < gpuBlockedUntil) return false;
+    if (engine === 'gpu') return gpu.population >= GPU_MIN_CELLS / 5 && gpu.population / (gpu.fieldWords * 32) >= GPU_LEAVE_FILL;
+    return population() >= GPU_MIN_CELLS;
+}
+
 function wantEngine() {
-    if (!deterministic()) return 'tile';
-    const key = [config.birthCount, config.survivalMin, config.survivalMax].join();
-    if (key !== ruleKey) { ruleKey = key; measuredAt.hash = measuredAt.tile = -Infinity; }
-    if (engine === 'tile' && measuredAt.tile === -Infinity) return 'hash';
-    if (!behind) return engine;
-    const other = engine === 'hash' ? 'tile' : 'hash';
-    if (performance.now() - measuredAt[other] > EXPLORE_MS) return other;
-    return msPerGen.hash <= msPerGen.tile ? 'hash' : 'tile';
+    const now = performance.now();
+    const key = [config.birthCount, config.survivalMin, config.survivalMax, config.spontaneousLife > 0, config.randomDeath > 0].join();
+    if (key !== ruleKey) { ruleKey = key; measuredAt.hash = measuredAt.tile = measuredAt.gpu = -Infinity; }
+    const det = deterministic();
+    const cands = ['tile'];
+    if (det) cands.push('hash');
+    if (gpuEligible()) cands.push('gpu');
+    if (!cands.includes(engine)) return det ? 'hash' : 'tile';
+    if (engine === 'tile' && det && measuredAt.tile === -Infinity) return 'hash';
+    if (!behind || cands.length === 1) return engine;
+    for (const other of ['gpu', 'hash', 'tile']) {
+        if (other !== engine && cands.includes(other) && now - measuredAt[other] > (other === 'gpu' ? EXPLORE_GPU_MS : EXPLORE_MS)) return other;
+    }
+    if (measuredAt[engine] === -Infinity) return engine;
+    let best = engine;
+    for (const c of cands) if (measuredAt[c] > -Infinity && msPerGen[c] < msPerGen[best] * (c === engine ? 1 : 0.77)) best = c;
+    return best;
+}
+
+function gpuNeed() {
+    const v = viewport;
+    return { x0: Math.floor(v.x), y0: Math.floor(v.y), x1: Math.floor(v.x) + Math.ceil(v.cols), y1: Math.floor(v.y) + Math.ceil(v.rows) };
+}
+
+// Welt von der Grafikkarte zurueck in Kacheln (Bearbeiten, Wechsel zu HashLife, Platzmangel)
+async function leaveGpu() {
+    if (engine !== 'gpu') return;
+    const snap = await gpu.download();
+    gpu.unload();
+    cells = LC.CellStore.fromSnapshot(snap);
+    engine = 'tile';
 }
 
 // Rechenweg passend zur Regel; die Welt wandert beim Wechsel mit (HashLife behaelt seinen Speicher)
-function ensureEngine() {
+async function ensureEngine() {
     const want = wantEngine();
     if (want === engine) {
         if (engine === 'hash') hl.setRule(config);
+        return;
+    }
+    if (engine === 'gpu') await leaveGpu();
+    if (want === engine) return;
+    if (want === 'gpu') {
+        const snap = engine === 'hash' ? hl.allTiles() : cells.normalized();
+        if (!gpu.load(snap, gpuNeed())) {
+            gpuBlockedUntil = performance.now() + GPU_BLOCK_MS;
+            console.warn('game0f1ife: Welt passt nicht in den Grafikspeicher, bleibt auf der CPU');
+            return;
+        }
+        cells = null; hl = null;
+        engine = 'gpu';
         return;
     }
     if (want === 'hash') {
@@ -109,7 +172,14 @@ function ensureEngine() {
     engine = want;
 }
 
-function population() { return engine === 'hash' ? hl.population : cells.size; }
+// Eingriffe der Seite (Zellen setzen, leeren) laufen auf der CPU-Welt; danach kurz Ruhe, damit ein Strich
+// nicht bei jedem Zug die Welt hin- und herschiebt
+async function toCpu() {
+    gpuBlockedUntil = Math.max(gpuBlockedUntil, performance.now() + GPU_EDIT_PAUSE_MS);
+    await leaveGpu();
+}
+
+function population() { return engine === 'hash' ? hl.population : engine === 'gpu' ? gpu.population : cells.size; }
 
 function emptyWorld() {
     if (engine === 'hash') { hl = new HashLife(config); hl.maxNodes = MAX_NODES; }
@@ -231,11 +301,14 @@ async function tileGeneration() {
 // Sicherung der ganzen Welt fuer die Seite: stuerzt der Worker ab, faengt der neue hier an statt beim Bildausschnitt.
 // So oft, wie es wenig kostet: alle paar Sekunden, bei grossen Welten seltener (hoechstens 1/25 der Zeit).
 let lastBackupAt = -Infinity, backupMs = 0;
-function backup(transfer) {
+async function backup(transfer) {
     const now = performance.now();
     if (now - lastBackupAt < Math.max(2000, 25 * backupMs)) return null;
     let b;
-    if (engine === 'hash') {
+    if (engine === 'gpu') {
+        b = { kind: 'tiles', ...(await gpu.download()) };
+        transfer.push(b.keys.buffer, b.data.buffer);
+    } else if (engine === 'hash') {
         b = { kind: 'tree', ...hl.exportTree() };
         transfer.push(b.children.buffer);
     } else if (cells.overCount === 0 && isShared(cells.snapKeys) && isShared(cells.snapData)) {
@@ -251,13 +324,13 @@ function backup(transfer) {
 }
 
 // Nur was die Seite zeigt: Kacheln im Bild mit halbem Bild Rand je Seite, oder das fertige Dichtebild
-function postView(seq, epoch, steps, edge = false) {
+async function postView(seq, epoch, steps, edge = false) {
     const v = viewport;
     // shared/quietSkipped: nur zum Messen (Tests), die Seite zeigt sie nicht
     const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null, edge, shared: SHARED, quietSkipped };
     quietSkipped = 0;
     const transfer = [];
-    msg.backup = backup(transfer);
+    msg.backup = await backup(transfer);
     // Dichtebild unter 2 Geraetepixeln je Zelle (oder unter k, auf grossen Bildschirmen). Ein Pixel des Dichtebilds
     // ist nie kleiner als eine Zelle: sonst laege eine Zelle von 1,9 px als einzelner Punkt in vier Pixeln und
     // das Bild wuerde beim Umschalten auf ein Viertel dunkler. So bleibt eine Zelle ein voller Punkt. Kein Sprung.
@@ -268,14 +341,16 @@ function postView(seq, epoch, steps, edge = false) {
         const x0 = Math.floor(v.x) - mx, y0 = Math.floor(v.y) - my;
         const x1 = Math.floor(v.x) + v.cols + mx, y1 = Math.floor(v.y) + v.rows + my;
         let snap;
-        if (engine === 'hash') snap = hl.tilesInRect(x0, y0, x1, y1);
+        if (engine === 'gpu') snap = await gpu.readRect(x0, y0, x1, y1);
+        else if (engine === 'hash') snap = hl.tilesInRect(x0, y0, x1, y1);
         else { const s = cells.normalized(); snap = LC.tilesInRect(s.keys, s.data, x0, y0, x1, y1); }
         msg.keys = snap.keys; msg.data = snap.data; msg.count = snap.count;
         transfer.push(snap.keys.buffer, snap.data.buffer);
     } else {
         const W = Math.ceil(v.W / k), H = Math.ceil(v.H / k);
         const acc = LC.densityAcc(v.x, v.y, v.cellPx / k, W, H);
-        if (engine === 'hash') hl.density(acc);
+        if (engine === 'gpu') await gpu.density(acc);
+        else if (engine === 'hash') hl.density(acc);
         else { const s = cells.normalized(); LC.densitySnap(acc, s.keys, s.data); }
         const buf = new ArrayBuffer(W * H * 4);
         LC.densityColor(acc, v.rgb, DENSITY_FLOOR, new Uint32Array(buf));
@@ -300,6 +375,7 @@ async function handle(type, data) {
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
             const b = data.backup;
+            if (gpu) gpu.unload();
             if (b && b.kind === 'tree') {
                 // Sicherung aus HashLife: als Baum zurueck, ensureEngine packt sie bei Zufallsregeln in Kacheln um
                 engine = 'hash';
@@ -313,7 +389,7 @@ async function handle(type, data) {
                 cells = snap ? LC.CellStore.fromSnapshot(snap) : new LC.CellStore();
             }
             lastBackupAt = -Infinity;
-            ensureEngine();
+            await ensureEngine();
             break;
         }
 
@@ -327,11 +403,12 @@ async function handle(type, data) {
 
         case 'step': {
             // n Generationen, solange das Zeitbudget reicht (n = 0: nur das Bild)
-            ensureEngine();
+            await ensureEngine();
             if (data.speed > 0) speed = data.speed;
             if (data.budgetMs > 0) budgetMs = data.budgetMs;
             const t0 = performance.now();
             let done = 0, edge = false;
+            const ranOn = engine;
             const n = Math.max(0, Math.floor(data.n) || 0);
             if (engine === 'hash') {
                 // Sprungweite nach Tempo (je Bild ungefaehr ein Sprung), kleiner, wenn ein Sprung das Budget sprengt
@@ -354,6 +431,17 @@ async function handle(type, data) {
                     if (performance.now() - t0 > budgetMs) break;
                 }
                 capped = false;
+            } else if (engine === 'gpu') {
+                if (n > 0) {
+                    const r = await gpu.run(config, gpuSeed, gpuGen, n, viewport, { budgetMs });
+                    done = r.done;
+                    gpuGen += done;
+                    if (r.failed) {
+                        gpuBlockedUntil = performance.now() + GPU_BLOCK_MS;
+                        console.warn('game0f1ife: Feld waechst nicht weiter im Grafikspeicher (' + r.failed + '), weiter auf der CPU');
+                        await leaveGpu();
+                    } else capped = r.capped;
+                }
             } else {
                 for (let g = 0; g < Infinity && g < n; g++) {
                     await tileGeneration();
@@ -361,25 +449,28 @@ async function handle(type, data) {
                     if (performance.now() - t0 > budgetMs) break;
                 }
             }
-            if (n > 0 && deterministic()) {
+            if (n > 0) {
                 behind = done < n;
-                if (done > 0) { msPerGen[engine] = (performance.now() - t0) / done; measuredAt[engine] = performance.now(); }
+                if (done > 0) { msPerGen[ranOn] = (performance.now() - t0) / done; measuredAt[ranOn] = performance.now(); }
             }
-            postView(data.seq, data.epoch, done, edge);
+            await postView(data.seq, data.epoch, done, edge);
             break;
         }
 
         case 'setCell':
+            await toCpu();
             setCell(data.x, data.y, data.alive);
             break;
 
         case 'toggle':
+            await toCpu();
             setCell(data.x, data.y, !getCell(data.x, data.y));
             break;
 
         case 'setCells': {
             // data.xy: x0, y0, x1, y1, ... (Float64Array); grosse Gebilde kachelweise statt Zelle fuer Zelle
             const xy = data.xy || data.positions.flat();
+            await toCpu();
             if (engine === 'hash') {
                 const s = new LC.CellStore();
                 for (let i = 0; i < xy.length; i += 2) s.add(xy[i], xy[i + 1]);
@@ -392,15 +483,17 @@ async function handle(type, data) {
         }
 
         case 'clear':
+            await toCpu();
             stash = { engine, cells, hl };
             emptyWorld();
             break;
 
         case 'restore':
+            await toCpu();
             if (stash) ({ engine, cells, hl } = stash);
             else { engine = 'tile'; hl = null; cells = LC.CellStore.fromSnapshot(data.snapshot); }   // nach Neustart: das Bild der Seite
             stash = null;
-            ensureEngine();
+            await ensureEngine();
             break;
 
         default:
