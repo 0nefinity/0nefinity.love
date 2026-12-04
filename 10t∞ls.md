@@ -79,6 +79,9 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 ### Shader-Helfer und Kreisschar in vier Techniken
 `fun-with-circles/shader-kreise.html` (`createShader()`/`createProgram()` mit Fehlerlog, Fragment-Shader mit Schleife und `smoothstep`), `fun-with-circles/kreise-auf-einem-canvas.html`, `kreise-p5.html`, `cssKreise.html`; `fun-with-circles/radialfun.html` vergleicht Kreisverteilung `theta = i*360/n` in CSS, Canvas, SVG, Three.js (Farbe aus CSS-Variable mit Cache-Leerung). Roh bis brauchbar; `createShader/createProgram` als Standardhelfer, `syncInputs` (Range plus Zahlfeld synchron) als Eingabemuster. Ähnlich auch in: `fun-with-circles/Weiße Kreise.html` (Canvas-Variante, gleiches Prinzip).
 
+### Unendlich viele Glyphen auf Ringen per Fragment-Shader
+`fun-with-circles/kreisausdingen-weird-8.html` (`FRAG`, `renderInfiniteGL()`, `ensureGlyphTexture()`, `renderNow()`, `renderInfinite2D()`): statt Millionen `fillText` fragt jeder Bildpunkt nur die Ringe in Reichweite und je Ring die nächste Glyphe (±1), Glyphe als Mipmap-Textur, Deckung als Vereinigung 1−Π(1−a); winzige Glyphen per Mehrfachabtastung statt Brei, Ringbudget nach gemessenem Bildtakt statt Deckel, im Stillstand fein nachgezeichnet; Canvas2D-Rückfall mit Sprite, Culling und 8-ms-Häppchen. Brauchbar.
+
 ### Löcher per SVG-Maske
 `holes.html` (`class Hole`, `class HoleManager`, `.black-layer { mask: url(#holeMask) }`): schwarze Ebene über weißer, Löcher als SVG-Kreise in einer Maske mit Ein-/Ausblendanimation, Lebensdauer, Modi (Klick, Maus, Auto, Zufall). Roh bis brauchbar; Maskentechnik als Vorlage.
 
