@@ -12377,7 +12377,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `normales-mandelbrot.html` (`pass()`, `render()`, `preview()`, `keepSnap()`, `zoomAt()`) und `tools/workers/normales-mandelbrot-worker.js` (`self.onmessage`, Nachricht `{id,w,row0,row1,x0,y0,s,k,maxit}`). hardwareConcurrency-1 (max. 8) Worker rechnen z <- k z² + c in 16-Zeilen-Bändern, Mitte zuerst, grober Durchgang (step 4) dann voll; Generationszähler, Snapshot-Canvas als Vorschau, Distanzschätzung `|z| ln|z| / |dz/dc|`, Kardioiden-/Bulb-Test, adaptive maxit nach Zoomtiefe. Ausgefeilt; Worker direkt kopierbar, für andere Pixelfunktionen nur den Rechenkern tauschen.
 
 ### Game of Life unbegrenzt im Worker
-`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`.
+`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`.
 
 ### Fallsand-Zellularautomat und DOM-Hindernisse
 `10sand.html` (`stepSand()`, `updateCell()`; `getUiScreenRects()`, `isCellFullyCoveredByUi()`, `clearSandUnderRect()`, `clearSandAlongRectPath()`): Fallsand auf Typed Arrays (`grid`, `glyph`, `velocity`, `obstacle`), wechselnde Scanrichtung, Hash-Zufall für die Diagonale, optionale Schwerkraft in m/s²; DOM-Rechtecke blockieren Zellen, Sand unter UI wird weggeräumt, auch entlang des Bewegungspfads. Ausgefeilt bzw. brauchbar, herauslösen.
@@ -53058,12 +53058,15 @@ game0f1ife.html
 
         // === GAME STATE ===
         const state = {
-            cells: new LifeCore.CellStore(),     // Kachel-Bitgrid (nur lebende Zellen)
+            cells: new LifeCore.CellStore(),     // was im Bild liegt (mit Rand), Kachel-Bitgrid; die ganze Welt hat der Worker
+            population: 0,             // Lebende in der ganzen Welt
             generation: 0,
             viewport: { x: 0, y: 0 },  // Offset in Zellen (links oben)
             placementMode: null,       // { pattern, rotation }
             touchAnchor: null,         // Vorschau am Handy: Weltzelle, an der das Muster wartet
-            voidCapped: false,         // Birth 0 weit draussen: nur ein Ausschnitt um die Bildmitte wird gerechnet
+            capped: false,             // das Geraet rechnet nicht alles: Leere/spontanes Leben nur ausschnittweise
+            engine: null,              // 'hash' (HashLife) | 'tile' (Kacheln, Zufall, Birth 0)
+            density: null,             // weit draussen: Dichtebild vom Worker { W, H, k, x, y, cellPx }
         };
 
         // === CANVAS SETUP ===
@@ -53080,8 +53083,16 @@ game0f1ife.html
         let epoch = 0, seq = 0;
         let inFlight = null;                 // { seq, epoch } solange der Worker rechnet
         let editsSinceStep = [];             // [x, y, alive] nach dem letzten step-Auftrag
-        let debt = 0;                        // faellige Generationen
+        let debt = 0;                        // faellige Generationen (HashLife springt auch mal voraus: dann negativ)
+        let viewStale = true;                // Bild oder Welt geaendert, ohne dass der Worker es schon gezeigt hat
+        let frameMs = 16, drawMs = 0;        // gemessen: Bildabstand und Zeichendauer; daraus das Zeitbudget des Workers je Auftrag
+        let slowFrames = false;              // die Seite schafft ihre Bilder nicht: seltener neue Welt, dafuer mehr je Lieferung
         const crashes = [];
+
+        // Ein Auftrag rechnet so lange, wie ein Bild dauert; ist die Seite selbst am Anschlag, doppelt so lange
+        function workerBudget() {
+            return slowFrames ? Math.max(40, 2 * frameMs) : Math.max(frameMs, 4 * drawMs);
+        }
 
         function workerConfig() {
             return {
@@ -53099,22 +53110,32 @@ game0f1ife.html
                 y: state.viewport.y,
                 cols: Math.ceil(cssW / config.cellSize),
                 rows: Math.ceil(cssH / config.cellSize),
+                cellPx: config.cellSize * dpr,
+                W: canvas.width,
+                H: canvas.height,
+                rgb: lifeRgb(),
             };
         }
 
         function onWorkerMessage(e) {
             const msg = e.data;
+            if (msg.type === 'error') { onWorkerError(msg); return; }
             if (msg.type !== 'cells' || !inFlight || msg.seq !== inFlight.seq) return;
             inFlight = null;
             if (msg.epoch !== epoch) return;     // Antwort aus der Welt vor dem Reset
             state.cells = LifeCore.CellStore.fromSnapshot(msg);
+            state.population = msg.population;
             for (const [x, y, alive] of editsSinceStep) {
+                const before = state.cells.size;
                 if (alive) state.cells.add(x, y); else state.cells.delete(x, y);
+                state.population += state.cells.size - before;
             }
             editsSinceStep = [];
+            if (msg.density) showDensity(msg.density); else state.density = null;
             state.generation += msg.steps;
-            state.voidCapped = msg.voidCapped;
-            debt = Math.max(0, debt - msg.steps);
+            state.capped = msg.capped;
+            state.engine = msg.engine;
+            debt -= msg.steps;
             touch();
         }
 
@@ -53123,6 +53144,7 @@ game0f1ife.html
         function onWorkerError(e) {
             console.error('[game0f1ife] Worker abgestuerzt:', e.message || e);
             if (e.preventDefault) e.preventDefault();
+            if (!worker) return;
             const now = performance.now();
             crashes.push(now);
             while (crashes.length && now - crashes[0] > 10000) crashes.shift();
@@ -53146,6 +53168,8 @@ game0f1ife.html
             inFlight = null;
             editsSinceStep = [];
             epoch++;
+            viewStale = true;
+            // Neustart nach Absturz: was die Seite hat, ist das Bild; die Welt ausserhalb faengt neu an
             worker.postMessage({
                 type: 'init',
                 data: { snapshot: state.cells.snapshot(), config: workerConfig(), viewport: workerViewport() }
@@ -53162,14 +53186,17 @@ game0f1ife.html
 
         function syncViewportToWorker() {
             post({ type: 'viewport', data: workerViewport() });
+            viewStale = true;
             touch();
         }
 
+        // n = 0: keine Generation, nur das aktuelle Bild holen
         function requestGenerations(n) {
             if (!worker || inFlight) return;
             inFlight = { seq: ++seq, epoch };
             editsSinceStep = [];
-            worker.postMessage({ type: 'step', data: { n, seq: inFlight.seq, epoch } });
+            viewStale = false;
+            worker.postMessage({ type: 'step', data: { n, seq: inFlight.seq, epoch, speed: config.speed, budgetMs: workerBudget() } });
         }
 
         function resizeCanvas() {
@@ -53189,13 +53216,17 @@ game0f1ife.html
         }
 
         function setCell(x, y, alive) {
+            const before = state.cells.size;
             if (alive) state.cells.add(x, y); else state.cells.delete(x, y);
+            state.population += state.cells.size - before;
             if (inFlight) editsSinceStep.push([x, y, alive]);
             post({ type: 'setCell', data: { x, y, alive } });
             touch();
         }
 
         function toggleCell(x, y) {
+            // weit draussen kennt die Seite nur das Dichtebild, die Zelle selbst kennt der Worker
+            if (state.density) { post({ type: 'toggle', data: { x, y } }); viewStale = true; return; }
             setCell(x, y, !isAlive(x, y));
         }
 
@@ -53225,13 +53256,16 @@ game0f1ife.html
         function placePattern(centerX, centerY) {
             if (!state.placementMode) return;
             const positions = [];
+            const before = state.cells.size;
             for (const [dx, dy] of patternOffsets(state.placementMode)) {
                 const x = centerX + dx, y = centerY + dy;
                 positions.push([x, y]);
                 state.cells.add(x, y);
                 if (inFlight) editsSinceStep.push([x, y, true]);
             }
+            state.population += state.cells.size - before;
             post({ type: 'setCells', data: { positions } });
+            viewStale = true;
             touch();
         }
 
@@ -53308,21 +53342,11 @@ game0f1ife.html
         }
 
         // === AUS DER FERNE ===
-        // Unter DENSITY_PX Geraetepixeln je Zelle zaehlt jedes Pixel, wie viele Lebende auf ihm liegen, und leuchtet
-        // nach Belegung: was lebt, bleibt sichtbar (mindestens DENSITY_FLOOR), ein volles Pixel leuchtet ganz.
-        const DENSITY_PX = 2;
-        const DENSITY_FLOOR = 0.3;
-        const DENSITY_MAX_PIXELS = 1 << 20;
+        // Unter 2 Geraetepixeln je Zelle zaehlt der Worker je Pixel, wie viele Lebende auf ihm liegen, und schickt
+        // das fertige Bild (tools/life-core.js densityColor). Die Seite legt es an seine Stelle in der Welt:
+        // waehrend man schiebt oder zoomt, wandert das letzte Bild mit, bis das naechste da ist.
         const densCanvas = document.createElement('canvas');
         const densCtx = densCanvas.getContext('2d');
-        let densCount = null, densImg = null, dens32 = null, densW = 0, densH = 0;
-        let densLit = null, densN = 0;   // Pixel, die in diesem Bild etwas abbekommen haben
-
-        function bits(v) {
-            v = v - ((v >>> 1) & 0x55555555);
-            v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-            return Math.imul((v + (v >>> 4)) & 0x0F0F0F0F, 0x01010101) >>> 24;
-        }
 
         function lifeRgb() {
             const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(config.life.color);
@@ -53331,78 +53355,19 @@ game0f1ife.html
             return [parseInt(m[1], 16) * a, parseInt(m[2], 16) * a, parseInt(m[3], 16) * a];
         }
 
+        function showDensity(d) {
+            if (densCanvas.width !== d.W || densCanvas.height !== d.H) { densCanvas.width = d.W; densCanvas.height = d.H; }
+            densCtx.putImageData(new ImageData(new Uint8ClampedArray(d.buf), d.W, d.H), 0, 0);
+            state.density = { W: d.W, H: d.H, k: d.k, x: d.x, y: d.y, cellPx: d.cellPx };
+        }
+
         function renderDensity(vpX, vpY, devCellPx) {
-            // Hoechstens DENSITY_MAX_PIXELS Dichtepixel, bei grossen Bildschirmen je k x k Geraetepixel eines
-            const k = Math.max(1, Math.ceil(Math.sqrt(canvas.width * canvas.height / DENSITY_MAX_PIXELS)));
-            const W = Math.ceil(canvas.width / k), H = Math.ceil(canvas.height / k);
-            const cellPx = devCellPx / k;
-            if (W !== densW || H !== densH || !densImg) {
-                densW = W; densH = H;
-                densCanvas.width = W; densCanvas.height = H;
-                densCount = new Float32Array(W * H);
-                densLit = new Int32Array(W * H);
-                densImg = densCtx.createImageData(W, H);
-                dens32 = new Uint32Array(densImg.data.buffer);
-                dens32.fill(0xFF000000);
-                densN = 0;
-            }
-            // Reste des letzten Bildes wieder schwarz
-            for (let j = 0; j < densN; j++) { const i = densLit[j]; densCount[i] = 0; dens32[i] = 0xFF000000; }
-            densN = 0;
-
-            const lit = (px, py, n) => {
-                if (px < 0 || py < 0 || px >= W || py >= H) return;
-                const i = py * W + px;
-                if (densCount[i] === 0) densLit[densN++] = i;
-                densCount[i] += n;
-            };
-            const tilePx = 32 * cellPx;
-            // Blockkante s (Zweierpotenz): s x s Zellen teilen sich ungefaehr ein Pixel
-            const s = cellPx >= 1 ? 1 : Math.min(32, 2 ** Math.floor(Math.log2(1 / cellPx)));
-            const nb = 32 / s, mask = s === 32 ? 0xFFFFFFFF : (1 << s) - 1;
-            state.cells.forEachTile((tx, ty, t) => {
-                const sx = (tx * 32 - vpX) * cellPx, sy = (ty * 32 - vpY) * cellPx;
-                if (sx >= W || sy >= H || sx + tilePx < 0 || sy + tilePx < 0) return;
-                if (tilePx < 2) {
-                    // ganze Kachel faellt auf ein Pixel
-                    let n = 0;
-                    for (let r = 0; r < 32; r++) n += bits(t[r]);
-                    if (n) lit(Math.floor(sx + tilePx / 2), Math.floor(sy + tilePx / 2), n);
-                    return;
-                }
-                if (s > 1) {
-                    for (let br = 0; br < nb; br++) {
-                        const py = Math.floor(sy + (br * s + s / 2) * cellPx);
-                        for (let bc = 0; bc < nb; bc++) {
-                            let n = 0;
-                            for (let r = br * s; r < br * s + s; r++) n += bits((t[r] >>> (bc * s)) & mask);
-                            if (n) lit(Math.floor(sx + (bc * s + s / 2) * cellPx), py, n);
-                        }
-                    }
-                    return;
-                }
-                for (let r = 0; r < 32; r++) {
-                    let w = t[r];
-                    if (w === 0) continue;
-                    const py = Math.floor(sy + (r + 0.5) * cellPx);
-                    while (w !== 0) {
-                        const c = 31 - Math.clz32(w & -w);
-                        w &= w - 1;
-                        lit(Math.floor(sx + (c + 0.5) * cellPx), py, 1);
-                    }
-                }
-            });
-
-            const cellsPerPixel = 1 / (cellPx * cellPx);
-            const [R, G, B] = lifeRgb();
-            for (let j = 0; j < densN; j++) {
-                const i = densLit[j];
-                const v = DENSITY_FLOOR + (1 - DENSITY_FLOOR) * Math.min(1, Math.sqrt(densCount[i] / cellsPerPixel));
-                dens32[i] = 0xFF000000 | (Math.round(B * v) << 16) | (Math.round(G * v) << 8) | Math.round(R * v);
-            }
-            densCtx.putImageData(densImg, 0, 0);
+            const d = state.density;
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            const ratio = devCellPx / d.cellPx;
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(densCanvas, 0, 0, W * k, H * k);
+            ctx.drawImage(densCanvas, (d.x - vpX) * devCellPx, (d.y - vpY) * devCellPx, d.W * d.k * ratio, d.H * d.k * ratio);
             ctx.imageSmoothingEnabled = true;
         }
 
@@ -53415,7 +53380,8 @@ game0f1ife.html
             const x1 = Math.floor(vpX + cssW / config.cellSize), y1 = Math.floor(vpY + cssH / config.cellSize);
 
             ctx.globalAlpha = 1;
-            if (cellPx < DENSITY_PX) {
+            // was der Worker zuletzt geschickt hat: Dichtebild oder Kacheln (er waehlt nach Zellgroesse)
+            if (state.density) {
                 renderDensity(vpX, vpY, cellPx);
             } else {
                 ctx.fillStyle = '#000';
@@ -53425,7 +53391,7 @@ game0f1ife.html
             renderGhost(vpX, vpY, cellPx);
         }
 
-        // Zellen einzeln als Symbol (ab DENSITY_PX Geraetepixeln je Zelle)
+        // Zellen einzeln als Symbol (ab 2 Geraetepixeln je Zelle)
         function drawCells(x0, y0, x1, y1, vpX, vpY, cellPx) {
             if (config.cellSize >= 10) {
                 // Grosse Zellen: wenige im Bild, jede bekommt ihr Symbol (has() trifft den Kachel-Cache)
@@ -53681,20 +53647,30 @@ game0f1ife.html
         // Neue Welt: Zellen und Generation weg, Ansicht bleibt, wo sie ist. Rueckgaengig holt die alte Welt zurueck.
         panel.addResetButton({
             onClick: () => {
-                const before = { snap: state.cells.snapshot(), generation: state.generation };
+                // die alte Welt behaelt der Worker, bis Rueckgaengig sie zurueckholt oder der naechste Reset sie ersetzt
+                const before = { snap: state.cells.snapshot(), generation: state.generation, population: state.population, density: state.density };
                 state.cells.clear();
                 state.generation = 0;
+                state.population = 0;
+                state.density = null;
                 state.touchAnchor = null;
                 debt = 0;
                 epoch++;
                 editsSinceStep = [];
                 post({ type: 'clear' });
+                viewStale = true;
                 deselectPattern();
                 touch();
                 return () => {
                     state.cells = LifeCore.CellStore.fromSnapshot(before.snap);
                     state.generation = before.generation;
-                    startWorker();
+                    state.population = before.population;
+                    state.density = before.density;
+                    debt = 0;
+                    epoch++;
+                    editsSinceStep = [];
+                    post({ type: 'restore', data: { snapshot: before.snap } });
+                    viewStale = true;
                     touch();
                 };
             }
@@ -53732,6 +53708,7 @@ game0f1ife.html
                     config.life.opacity = v.opacity;
                     config.life.background = v.background;
                     writeUrl();
+                    syncViewportToWorker();   // das Dichtebild malt der Worker in dieser Farbe
                     touch();
                 }
             })
@@ -53801,7 +53778,7 @@ game0f1ife.html
                 getData: () => ({
                     items: [
                         { label: 'Generation', value: state.generation },
-                        { label: 'Lebende', value: state.cells.size },
+                        { label: 'Lebende', value: state.population },
                     ]
                 })
             });
@@ -53820,19 +53797,33 @@ game0f1ife.html
 
         // Speed = Generationen pro Sekunde, ohne Deckel: pro Bild so viele, wie faellig sind;
         // der Worker rechnet sie am Stueck, bis sein Zeitbudget voll ist.
-        let lastFrame = 0;
+        // Kommt das Geraet nicht hinterher (Schuld am Anschlag oder nur ein Ausschnitt gerechnet), dimmt der Speed-Regler.
+        let lastFrame = 0, behindSince = 0, dimmed = false, lastAsk = 0;
+        const speedRow = panel.el.querySelector('.ctrl-row[data-key="speed"]');
         function gameLoop(timestamp) {
             const dt = lastFrame ? Math.min(timestamp - lastFrame, 250) : 0;
             lastFrame = timestamp;
+            if (dt > 0) frameMs = Math.max(8, 0.9 * frameMs + 0.1 * dt);
+            if (frameMs > 22) slowFrames = true; else if (frameMs < 17.5) slowFrames = false;
+            let behind = false;
             if (!config.paused) {
-                debt = Math.min(debt + dt * config.speed / 1000, Math.max(1, config.speed / 4));
-                if (debt >= 1) requestGenerations(Math.floor(debt));
+                const cap = Math.max(1, config.speed / 4);
+                debt = Math.min(debt + dt * config.speed / 1000, cap);
+                behind = debt >= cap;
+                // ist die Seite selbst am Anschlag, holt sie die Welt hoechstens jedes zweite Bild (die Generationen laufen weiter)
+                const wait = slowFrames && timestamp - lastAsk < 2 * frameMs;
+                if (!wait && debt >= 1) { lastAsk = timestamp; requestGenerations(Math.floor(debt)); }
+                else if (!wait && viewStale) requestGenerations(0);
             } else {
                 debt = 0;
+                if (viewStale) requestGenerations(0);
             }
+            if (!behind) behindSince = 0; else if (!behindSince) behindSince = timestamp;
+            const dim = !config.paused && (state.capped || (behindSince > 0 && timestamp - behindSince > 1000));
+            if (dim !== dimmed && speedRow) { dimmed = dim; speedRow.style.opacity = dim ? '0.5' : ''; }
             if (dirty) {
                 dirty = false;
-                render();
+                const r0 = performance.now(); render(); drawMs = 0.9 * drawMs + 0.1 * (performance.now() - r0);
             }
             requestAnimationFrame(gameLoop);
         }
@@ -101406,18 +101397,44 @@ $bodyHtml = renderSsiInclude('/includes/something-in-the-body.html', (string)($_
 </body>
 </html>
 
+tools/workers/game0f1ife-helper.js
+/**
+ * Hilfs-Worker fuer game0f1ife: rechnet einen Streifen Kachelzeilen einer Generation (LifeCore.stepRows).
+ * Der Koordinator (game0f1ife-worker.js) teilt die Welt auf so viele Streifen, wie das Geraet Kerne hat.
+ * Fehler gehen als Nachricht zurueck, der Koordinator meldet sie laut weiter.
+ */
+importScripts('/tools/life-core.js');
+
+self.onmessage = function (e) {
+    const { id, keys, data, cfg, win, tyA, tyB } = e.data;
+    try {
+        const r = LifeCore.stepRows(keys, data, cfg, win, tyA, tyB);
+        self.postMessage({ id, keys: r.keys, data: r.data, count: r.count, work: r.work }, [r.keys.buffer, r.data.buffer]);
+    } catch (err) {
+        self.postMessage({ id, error: String((err && err.stack) || err) });
+    }
+};
+
 tools/workers/game0f1ife-worker.js
 /**
  * Game of Life Web Worker
  * Führt die Simulation in einem separaten Thread aus,
  * damit das UI flüssig bleibt.
+ *
+ * Wie viel gerechnet wird, entscheidet das Geraet: der Worker misst laufend, was eine Generation kostet,
+ * und nimmt sich so viel, wie in das Zeitbudget passt, das die Seite schickt (ein Bild lang).
+ * Zwei Rechenwege:
+ *  - HashLife (tools/hashlife.js) fuer deterministische Regeln: springt 2^k Generationen auf einmal.
+ *  - Kachel-Bitgrid (tools/life-core.js) fuer Zufall und Birth 0, bei grosser Last verteilt auf Hilfs-Worker,
+ *    einen je Kern (navigator.hardwareConcurrency).
+ * Zur Seite geht nur, was sie zeigt: die Kacheln im Bild (mit Rand) oder, weit draussen, das fertige Dichtebild.
  */
 
-importScripts('/tools/life-core.js');
-const { CellStore, step } = LifeCore;
+importScripts('/tools/life-core.js', '/tools/hashlife.js');
+const LC = LifeCore;
+const { HashLife } = HashLifeCore;
 
 // === SIMULATION STATE ===
-let cells = new CellStore();
 let config = {
     birthCount: 3,
     survivalMin: 2,
@@ -101425,35 +101442,221 @@ let config = {
     spontaneousLife: 0.01,
     randomDeath: 0.000,
 };
-let viewport = { x: 0, y: 0, cols: 100, rows: 100 };
-let wasCapped = false;
+// Sichtfeld in Zellen, dazu Geraetepixel je Zelle, Bildgroesse in Geraetepixeln und Farbe des Lebens
+let viewport = { x: 0, y: 0, cols: 100, rows: 100, cellPx: 16, W: 100, H: 100, rgb: [255, 255, 255] };
+let speed = 10;
+let budgetMs = 16;
 
-// Hoechstens so lange rechnet ein Auftrag am Stueck, dann geht der Stand zurueck (die Seite fragt nach).
-const BUDGET_MS = 40;
+let engine = 'tile';                 // 'tile' | 'hash'
+let cells = new LC.CellStore();      // Welt im Kachel-Weg
+let hl = null;                       // Welt im HashLife-Weg
+let stash = null;                    // Welt vor dem Zuruecksetzen (Rueckgaengig)
+let capped = false;                  // Leere oder spontanes Leben nur ausschnittweise gerechnet
 
-// Zellen als Kachel-Bitgrid (tools/life-core.js), Ergebnis geht als uebertragbarer Schnappschuss zurueck.
-// seq: Nummer des Auftrags (die Seite ordnet Antworten zu), epoch: Weltalter (nach Reset gilt nur das neue)
-function postCells(seq, epoch, steps) {
-    const snap = cells.snapshot();
-    self.postMessage({
-        type: 'cells',
-        keys: snap.keys,
-        data: snap.data,
-        count: snap.count,
-        voidCapped: cells.voidCapped === true,
-        seq, epoch, steps
-    }, [snap.keys.buffer, snap.data.buffer]);
+const DENSITY_PX = 2, DENSITY_FLOOR = 0.3, DENSITY_MAX_PIXELS = 1 << 20;
+const nav = self.navigator || {};
+const CORES = Math.max(1, nav.hardwareConcurrency || 2);
+// HashLife darf ein Sechzehntel des Geraetespeichers belegen (~40 Byte je Knoten), dann raeumt es auf
+const MAX_NODES = Math.floor((nav.deviceMemory || 4) * 2 ** 30 / 16 / 40);
+
+// Gemessene Kosten je Kachel und Generation (ms): allein und verteilt
+let msTile1 = 0.002, msTileP = 0;
+
+function deterministic() {
+    return !(config.spontaneousLife > 0) && !(config.randomDeath > 0) && LC.ruleOf(config).birthEq !== 0;
 }
 
-// === MESSAGE HANDLING ===
-self.onmessage = function(e) {
-    const { type, data } = e.data;
+// HashLife glaenzt bei Ordnung (Guns, Raumschiffe, Stillleben), Kacheln bei Chaos (Suppe).
+// Bei deterministischen Regeln misst der Worker beide: kommt er nicht hinterher, probiert er den anderen Weg
+// (hoechstens alle EXPLORE_MS) und bleibt beim schnelleren.
+const EXPLORE_MS = 8000;
+const msPerGen = { hash: 0, tile: 0 }, measuredAt = { hash: -Infinity, tile: -Infinity };
+let behind = false, ruleKey = '';
+let hashK = 0;                       // Sprungweite 2^hashK, nach gemessener Sprungdauer geregelt
 
+function wantEngine() {
+    if (!deterministic()) return 'tile';
+    const key = [config.birthCount, config.survivalMin, config.survivalMax].join();
+    if (key !== ruleKey) { ruleKey = key; measuredAt.hash = measuredAt.tile = -Infinity; }
+    if (engine === 'tile' && measuredAt.tile === -Infinity) return 'hash';
+    if (!behind) return engine;
+    const other = engine === 'hash' ? 'tile' : 'hash';
+    if (performance.now() - measuredAt[other] > EXPLORE_MS) return other;
+    return msPerGen.hash <= msPerGen.tile ? 'hash' : 'tile';
+}
+
+// Rechenweg passend zur Regel; die Welt wandert beim Wechsel mit (HashLife behaelt seinen Speicher)
+function ensureEngine() {
+    const want = wantEngine();
+    if (want === engine) {
+        if (engine === 'hash') hl.setRule(config);
+        return;
+    }
+    if (want === 'hash') {
+        const snap = cells.normalized();
+        if (!hl) { hl = new HashLife(config); hl.maxNodes = MAX_NODES; }
+        hl.setRule(config);
+        hl.loadTiles(snap.keys, snap.data);
+        cells = null;
+    } else {
+        cells = LC.CellStore.fromSnapshot(hl.allTiles());
+    }
+    engine = want;
+}
+
+function population() { return engine === 'hash' ? hl.population : cells.size; }
+
+function emptyWorld() {
+    if (engine === 'hash') { hl = new HashLife(config); hl.maxNodes = MAX_NODES; }
+    else cells = new LC.CellStore();
+}
+
+// === HILFS-WORKER ===
+let helpers = null, helperSeq = 0;
+const pending = new Map();
+
+function fatal(err) {
+    self.postMessage({ type: 'error', message: String((err && err.stack) || err) });
+}
+
+function getHelpers() {
+    if (helpers) return helpers;
+    helpers = [];
+    for (let i = 0; i < CORES - 2; i++) {
+        const w = new Worker('/tools/workers/game0f1ife-helper.js');
+        w.onmessage = (e) => {
+            const p = pending.get(e.data.id);
+            if (!p) return;
+            pending.delete(e.data.id);
+            if (e.data.error) p.reject(new Error('Hilfs-Worker: ' + e.data.error)); else p.resolve(e.data);
+        };
+        w.onerror = (e) => { e.preventDefault(); fatal('Hilfs-Worker abgestuerzt: ' + (e.message || e)); };
+        helpers.push(w);
+    }
+    return helpers;
+}
+
+function onHelper(w, msg, transfer) {
+    return new Promise((resolve, reject) => {
+        const id = ++helperSeq;
+        pending.set(id, { resolve, reject });
+        w.postMessage({ ...msg, id }, transfer);
+    });
+}
+
+// Eine Generation in Streifen: Zeilen nach Arbeit gewichtet, jeder Streifen bekommt seine Kacheln samt Randzeile
+async function parallelRows(snap, win, parts) {
+    const keys = snap.keys, data = snap.data, n = keys.length / 2;
+    const weight = new Map();
+    for (let i = 0; i < n; i++) weight.set(keys[i * 2], (weight.get(keys[i * 2]) || 0) + 1);
+    if (win) for (let y = win.y0; y <= win.y1; y++) weight.set(y, (weight.get(y) || 0) + (win.x1 - win.x0 + 1));
+    const rows = [...weight.keys()].sort((a, b) => a - b);
+    let total = 0;
+    for (const y of rows) total += weight.get(y);
+    parts = Math.min(parts, rows.length);
+    const bounds = [];   // erster Zeilenindex je Streifen
+    let acc = 0, next = 0;
+    for (let r = 0; r < rows.length && bounds.length < parts; r++) {
+        if (acc >= next) { bounds.push(r); next = total * bounds.length / parts; }
+        acc += weight.get(rows[r]);
+    }
+    const strips = bounds.map((b, c) => ({
+        tyA: c === 0 ? -Infinity : rows[b],
+        tyB: c === bounds.length - 1 ? Infinity : rows[bounds[c + 1]] - 1,
+    }));
+    const hs = getHelpers();
+    const jobs = strips.slice(1).map((s, c) => {
+        const i0 = s.tyA === -Infinity ? 0 : LC.lowerBound(keys, s.tyA - 1, -Infinity);
+        const i1 = s.tyB === Infinity ? n : LC.lowerBound(keys, s.tyB + 2, -Infinity);
+        const k = keys.slice(i0 * 2, i1 * 2), d = data.slice(i0 * 32, i1 * 32);
+        return onHelper(hs[c], { keys: k, data: d, cfg: config, win, tyA: s.tyA, tyB: s.tyB }, [k.buffer, d.buffer]);
+    });
+    const first = LC.stepRows(keys, data, config, win, strips[0].tyA, strips[0].tyB);
+    const results = [first, ...(await Promise.all(jobs))];
+    let nk = 0, count = 0, work = 0;
+    for (const r of results) { nk += r.keys.length; count += r.count; work += r.work; }
+    const outK = new Float64Array(nk), outD = new Uint32Array(nk * 16);
+    let o = 0;
+    for (const r of results) { outK.set(r.keys, o); outD.set(r.data, o * 16); o += r.keys.length; }
+    return { keys: outK, data: outD, count, work };
+}
+
+// So viel Leere (Birth 0) und spontanes Leben, wie eine Generation im Budget kostet
+function voidBudget() {
+    const genMs = Math.min(250, Math.max(budgetMs, 1000 / speed));
+    const per = msTileP > 0 ? Math.min(msTile1, msTileP) : msTile1;
+    return Math.max(256, Math.floor(genMs / per * 0.8));
+}
+
+async function tileGeneration() {
+    const snap = cells.normalized();
+    const maxTiles = voidBudget();
+    const win = LC.voidWindow(viewport, LC.ruleOf(config).birthEq, maxTiles);
+    const tiles = snap.keys.length / 2 + (win ? (win.x1 - win.x0 + 1) * (win.y1 - win.y0 + 1) : 0);
+    const parts = CORES - 1;
+    const t0 = performance.now();
+    let res;
+    if (parts < 2 || tiles * msTile1 < 4) {
+        res = LC.stepRows(snap.keys, snap.data, config, win, -Infinity, Infinity);
+        if (res.work > 64) msTile1 = 0.7 * msTile1 + 0.3 * (performance.now() - t0) / res.work;
+    } else {
+        res = await parallelRows(snap, win, parts);
+        if (res.work > 64) {
+            const m = (performance.now() - t0) / res.work;
+            msTileP = msTileP > 0 ? 0.7 * msTileP + 0.3 * m : m;
+        }
+    }
+    const sp = LC.sprinkle(res, viewport, config.spontaneousLife, maxTiles, Math.random);
+    cells = LC.CellStore.fromSnapshot(sp.snap);
+    capped = (win !== null && win.capped) || sp.capped;
+}
+
+// Nur was die Seite zeigt: Kacheln im Bild mit halbem Bild Rand je Seite, oder das fertige Dichtebild
+function postView(seq, epoch, steps) {
+    const v = viewport;
+    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null };
+    const transfer = [];
+    if (v.cellPx >= DENSITY_PX) {
+        const mx = Math.ceil(v.cols / 2), my = Math.ceil(v.rows / 2);
+        const x0 = Math.floor(v.x) - mx, y0 = Math.floor(v.y) - my;
+        const x1 = Math.floor(v.x) + v.cols + mx, y1 = Math.floor(v.y) + v.rows + my;
+        let snap;
+        if (engine === 'hash') snap = hl.tilesInRect(x0, y0, x1, y1);
+        else { const s = cells.normalized(); snap = LC.tilesInRect(s.keys, s.data, x0, y0, x1, y1); }
+        msg.keys = snap.keys; msg.data = snap.data; msg.count = snap.count;
+        transfer.push(snap.keys.buffer, snap.data.buffer);
+    } else {
+        const k = Math.max(1, Math.ceil(Math.sqrt(v.W * v.H / DENSITY_MAX_PIXELS)));
+        const W = Math.ceil(v.W / k), H = Math.ceil(v.H / k);
+        const acc = LC.densityAcc(v.x, v.y, v.cellPx / k, W, H);
+        if (engine === 'hash') hl.density(acc);
+        else { const s = cells.normalized(); LC.densitySnap(acc, s.keys, s.data); }
+        const buf = new ArrayBuffer(W * H * 4);
+        LC.densityColor(acc, v.rgb, DENSITY_FLOOR, new Uint32Array(buf));
+        msg.density = { buf, W, H, k, x: v.x, y: v.y, cellPx: v.cellPx };
+        msg.keys = new Float64Array(0); msg.data = new Uint32Array(0); msg.count = 0;
+        transfer.push(buf);
+    }
+    self.postMessage(msg, transfer);
+}
+
+function setCell(x, y, alive) {
+    if (engine === 'hash') hl.setCell(x, y, alive);
+    else if (alive) cells.add(x, y); else cells.delete(x, y);
+}
+function getCell(x, y) { return engine === 'hash' ? hl.getCell(x, y) : cells.has(x, y); }
+
+// === MESSAGE HANDLING ===
+// Nachrichten der Reihe nach, auch wenn eine Generation auf Hilfs-Worker wartet
+async function handle(type, data) {
     switch (type) {
         case 'init':
-            cells = data.snapshot ? CellStore.fromSnapshot(data.snapshot) : new CellStore();
+            engine = 'tile';
+            hl = null;
+            cells = data.snapshot ? LC.CellStore.fromSnapshot(data.snapshot) : new LC.CellStore();
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
+            ensureEngine();
             break;
 
         case 'config':
@@ -101465,44 +101668,92 @@ self.onmessage = function(e) {
             break;
 
         case 'step': {
-            // n Generationen, solange das Zeitbudget reicht (mindestens eine)
+            // n Generationen, solange das Zeitbudget reicht (n = 0: nur das Bild)
+            ensureEngine();
+            if (data.speed > 0) speed = data.speed;
+            if (data.budgetMs > 0) budgetMs = data.budgetMs;
             const t0 = performance.now();
             let done = 0;
-            const n = Math.max(1, data.n | 0);
-            for (let g = 0; g < Infinity && g < n; g++) {
-                cells = step(cells, config, viewport);
-                done++;
-                if (cells.voidCapped !== wasCapped) {
-                    wasCapped = cells.voidCapped;
-                    if (wasCapped) console.warn('[game0f1ife] Birth 0 so weit draussen: gerechnet wird nur ein Ausschnitt um die Bildmitte (VOID_TILE_LIMIT)');
+            const n = Math.max(0, Math.floor(data.n) || 0);
+            if (engine === 'hash') {
+                // Sprungweite nach Tempo (je Bild ungefaehr ein Sprung), kleiner, wenn ein Sprung das Budget sprengt
+                const kSpeed = Math.max(0, Math.floor(Math.log2(Math.max(1, speed / 60))));
+                if (hashK > kSpeed) hashK = kSpeed;
+                for (let g = 0; g < Infinity && g < n; g += 2 ** hashK) {
+                    const s0 = performance.now();
+                    hl.step(hashK);
+                    done += 2 ** hashK;
+                    const ms = performance.now() - s0;
+                    if (ms > budgetMs && hashK > 0) { hashK--; break; }
+                    if (ms < budgetMs / 8 && hashK < kSpeed) hashK++;
+                    if (performance.now() - t0 > budgetMs) break;
                 }
-                if (performance.now() - t0 > BUDGET_MS) break;
+                capped = false;
+            } else {
+                for (let g = 0; g < Infinity && g < n; g++) {
+                    await tileGeneration();
+                    done++;
+                    if (performance.now() - t0 > budgetMs) break;
+                }
             }
-            postCells(data.seq, data.epoch, done);
+            if (n > 0 && deterministic()) {
+                behind = done < n;
+                if (done > 0) { msPerGen[engine] = (performance.now() - t0) / done; measuredAt[engine] = performance.now(); }
+            }
+            postView(data.seq, data.epoch, done);
             break;
         }
 
         case 'setCell':
-            if (data.alive) {
-                cells.add(data.x, data.y);
-            } else {
-                cells.delete(data.x, data.y);
-            }
+            setCell(data.x, data.y, data.alive);
+            break;
+
+        case 'toggle':
+            setCell(data.x, data.y, !getCell(data.x, data.y));
             break;
 
         case 'setCells':
-            for (const [x, y] of data.positions) {
-                cells.add(x, y);
-            }
+            for (const [x, y] of data.positions) setCell(x, y, true);
             break;
 
         case 'clear':
-            cells.clear();
+            stash = { engine, cells, hl };
+            emptyWorld();
+            break;
+
+        case 'restore':
+            if (stash) ({ engine, cells, hl } = stash);
+            else { engine = 'tile'; hl = null; cells = LC.CellStore.fromSnapshot(data.snapshot); }   // nach Neustart: das Bild der Seite
+            stash = null;
+            ensureEngine();
             break;
 
         default:
             throw new Error('game0f1ife-worker: unbekannte Nachricht ' + type);
     }
+}
+
+const queue = [];
+let running = false;
+async function pump() {
+    if (running) return;
+    running = true;
+    try {
+        while (queue.length) {
+            const { type, data } = queue.shift();
+            await handle(type, data);
+        }
+    } catch (err) {
+        queue.length = 0;
+        fatal(err);
+    } finally {
+        running = false;
+    }
+}
+
+self.onmessage = function (e) {
+    queue.push(e.data);
+    pump();
 };
 
 tools/workers/gespiegeltes-mandelbrot-bahn.js

@@ -2,13 +2,21 @@
  * Game of Life Web Worker
  * Führt die Simulation in einem separaten Thread aus,
  * damit das UI flüssig bleibt.
+ *
+ * Wie viel gerechnet wird, entscheidet das Geraet: der Worker misst laufend, was eine Generation kostet,
+ * und nimmt sich so viel, wie in das Zeitbudget passt, das die Seite schickt (ein Bild lang).
+ * Zwei Rechenwege:
+ *  - HashLife (tools/hashlife.js) fuer deterministische Regeln: springt 2^k Generationen auf einmal.
+ *  - Kachel-Bitgrid (tools/life-core.js) fuer Zufall und Birth 0, bei grosser Last verteilt auf Hilfs-Worker,
+ *    einen je Kern (navigator.hardwareConcurrency).
+ * Zur Seite geht nur, was sie zeigt: die Kacheln im Bild (mit Rand) oder, weit draussen, das fertige Dichtebild.
  */
 
-importScripts('/tools/life-core.js');
-const { CellStore, step } = LifeCore;
+importScripts('/tools/life-core.js', '/tools/hashlife.js');
+const LC = LifeCore;
+const { HashLife } = HashLifeCore;
 
 // === SIMULATION STATE ===
-let cells = new CellStore();
 let config = {
     birthCount: 3,
     survivalMin: 2,
@@ -16,35 +24,221 @@ let config = {
     spontaneousLife: 0.01,
     randomDeath: 0.000,
 };
-let viewport = { x: 0, y: 0, cols: 100, rows: 100 };
-let wasCapped = false;
+// Sichtfeld in Zellen, dazu Geraetepixel je Zelle, Bildgroesse in Geraetepixeln und Farbe des Lebens
+let viewport = { x: 0, y: 0, cols: 100, rows: 100, cellPx: 16, W: 100, H: 100, rgb: [255, 255, 255] };
+let speed = 10;
+let budgetMs = 16;
 
-// Hoechstens so lange rechnet ein Auftrag am Stueck, dann geht der Stand zurueck (die Seite fragt nach).
-const BUDGET_MS = 40;
+let engine = 'tile';                 // 'tile' | 'hash'
+let cells = new LC.CellStore();      // Welt im Kachel-Weg
+let hl = null;                       // Welt im HashLife-Weg
+let stash = null;                    // Welt vor dem Zuruecksetzen (Rueckgaengig)
+let capped = false;                  // Leere oder spontanes Leben nur ausschnittweise gerechnet
 
-// Zellen als Kachel-Bitgrid (tools/life-core.js), Ergebnis geht als uebertragbarer Schnappschuss zurueck.
-// seq: Nummer des Auftrags (die Seite ordnet Antworten zu), epoch: Weltalter (nach Reset gilt nur das neue)
-function postCells(seq, epoch, steps) {
-    const snap = cells.snapshot();
-    self.postMessage({
-        type: 'cells',
-        keys: snap.keys,
-        data: snap.data,
-        count: snap.count,
-        voidCapped: cells.voidCapped === true,
-        seq, epoch, steps
-    }, [snap.keys.buffer, snap.data.buffer]);
+const DENSITY_PX = 2, DENSITY_FLOOR = 0.3, DENSITY_MAX_PIXELS = 1 << 20;
+const nav = self.navigator || {};
+const CORES = Math.max(1, nav.hardwareConcurrency || 2);
+// HashLife darf ein Sechzehntel des Geraetespeichers belegen (~40 Byte je Knoten), dann raeumt es auf
+const MAX_NODES = Math.floor((nav.deviceMemory || 4) * 2 ** 30 / 16 / 40);
+
+// Gemessene Kosten je Kachel und Generation (ms): allein und verteilt
+let msTile1 = 0.002, msTileP = 0;
+
+function deterministic() {
+    return !(config.spontaneousLife > 0) && !(config.randomDeath > 0) && LC.ruleOf(config).birthEq !== 0;
 }
 
-// === MESSAGE HANDLING ===
-self.onmessage = function(e) {
-    const { type, data } = e.data;
+// HashLife glaenzt bei Ordnung (Guns, Raumschiffe, Stillleben), Kacheln bei Chaos (Suppe).
+// Bei deterministischen Regeln misst der Worker beide: kommt er nicht hinterher, probiert er den anderen Weg
+// (hoechstens alle EXPLORE_MS) und bleibt beim schnelleren.
+const EXPLORE_MS = 8000;
+const msPerGen = { hash: 0, tile: 0 }, measuredAt = { hash: -Infinity, tile: -Infinity };
+let behind = false, ruleKey = '';
+let hashK = 0;                       // Sprungweite 2^hashK, nach gemessener Sprungdauer geregelt
 
+function wantEngine() {
+    if (!deterministic()) return 'tile';
+    const key = [config.birthCount, config.survivalMin, config.survivalMax].join();
+    if (key !== ruleKey) { ruleKey = key; measuredAt.hash = measuredAt.tile = -Infinity; }
+    if (engine === 'tile' && measuredAt.tile === -Infinity) return 'hash';
+    if (!behind) return engine;
+    const other = engine === 'hash' ? 'tile' : 'hash';
+    if (performance.now() - measuredAt[other] > EXPLORE_MS) return other;
+    return msPerGen.hash <= msPerGen.tile ? 'hash' : 'tile';
+}
+
+// Rechenweg passend zur Regel; die Welt wandert beim Wechsel mit (HashLife behaelt seinen Speicher)
+function ensureEngine() {
+    const want = wantEngine();
+    if (want === engine) {
+        if (engine === 'hash') hl.setRule(config);
+        return;
+    }
+    if (want === 'hash') {
+        const snap = cells.normalized();
+        if (!hl) { hl = new HashLife(config); hl.maxNodes = MAX_NODES; }
+        hl.setRule(config);
+        hl.loadTiles(snap.keys, snap.data);
+        cells = null;
+    } else {
+        cells = LC.CellStore.fromSnapshot(hl.allTiles());
+    }
+    engine = want;
+}
+
+function population() { return engine === 'hash' ? hl.population : cells.size; }
+
+function emptyWorld() {
+    if (engine === 'hash') { hl = new HashLife(config); hl.maxNodes = MAX_NODES; }
+    else cells = new LC.CellStore();
+}
+
+// === HILFS-WORKER ===
+let helpers = null, helperSeq = 0;
+const pending = new Map();
+
+function fatal(err) {
+    self.postMessage({ type: 'error', message: String((err && err.stack) || err) });
+}
+
+function getHelpers() {
+    if (helpers) return helpers;
+    helpers = [];
+    for (let i = 0; i < CORES - 2; i++) {
+        const w = new Worker('/tools/workers/game0f1ife-helper.js');
+        w.onmessage = (e) => {
+            const p = pending.get(e.data.id);
+            if (!p) return;
+            pending.delete(e.data.id);
+            if (e.data.error) p.reject(new Error('Hilfs-Worker: ' + e.data.error)); else p.resolve(e.data);
+        };
+        w.onerror = (e) => { e.preventDefault(); fatal('Hilfs-Worker abgestuerzt: ' + (e.message || e)); };
+        helpers.push(w);
+    }
+    return helpers;
+}
+
+function onHelper(w, msg, transfer) {
+    return new Promise((resolve, reject) => {
+        const id = ++helperSeq;
+        pending.set(id, { resolve, reject });
+        w.postMessage({ ...msg, id }, transfer);
+    });
+}
+
+// Eine Generation in Streifen: Zeilen nach Arbeit gewichtet, jeder Streifen bekommt seine Kacheln samt Randzeile
+async function parallelRows(snap, win, parts) {
+    const keys = snap.keys, data = snap.data, n = keys.length / 2;
+    const weight = new Map();
+    for (let i = 0; i < n; i++) weight.set(keys[i * 2], (weight.get(keys[i * 2]) || 0) + 1);
+    if (win) for (let y = win.y0; y <= win.y1; y++) weight.set(y, (weight.get(y) || 0) + (win.x1 - win.x0 + 1));
+    const rows = [...weight.keys()].sort((a, b) => a - b);
+    let total = 0;
+    for (const y of rows) total += weight.get(y);
+    parts = Math.min(parts, rows.length);
+    const bounds = [];   // erster Zeilenindex je Streifen
+    let acc = 0, next = 0;
+    for (let r = 0; r < rows.length && bounds.length < parts; r++) {
+        if (acc >= next) { bounds.push(r); next = total * bounds.length / parts; }
+        acc += weight.get(rows[r]);
+    }
+    const strips = bounds.map((b, c) => ({
+        tyA: c === 0 ? -Infinity : rows[b],
+        tyB: c === bounds.length - 1 ? Infinity : rows[bounds[c + 1]] - 1,
+    }));
+    const hs = getHelpers();
+    const jobs = strips.slice(1).map((s, c) => {
+        const i0 = s.tyA === -Infinity ? 0 : LC.lowerBound(keys, s.tyA - 1, -Infinity);
+        const i1 = s.tyB === Infinity ? n : LC.lowerBound(keys, s.tyB + 2, -Infinity);
+        const k = keys.slice(i0 * 2, i1 * 2), d = data.slice(i0 * 32, i1 * 32);
+        return onHelper(hs[c], { keys: k, data: d, cfg: config, win, tyA: s.tyA, tyB: s.tyB }, [k.buffer, d.buffer]);
+    });
+    const first = LC.stepRows(keys, data, config, win, strips[0].tyA, strips[0].tyB);
+    const results = [first, ...(await Promise.all(jobs))];
+    let nk = 0, count = 0, work = 0;
+    for (const r of results) { nk += r.keys.length; count += r.count; work += r.work; }
+    const outK = new Float64Array(nk), outD = new Uint32Array(nk * 16);
+    let o = 0;
+    for (const r of results) { outK.set(r.keys, o); outD.set(r.data, o * 16); o += r.keys.length; }
+    return { keys: outK, data: outD, count, work };
+}
+
+// So viel Leere (Birth 0) und spontanes Leben, wie eine Generation im Budget kostet
+function voidBudget() {
+    const genMs = Math.min(250, Math.max(budgetMs, 1000 / speed));
+    const per = msTileP > 0 ? Math.min(msTile1, msTileP) : msTile1;
+    return Math.max(256, Math.floor(genMs / per * 0.8));
+}
+
+async function tileGeneration() {
+    const snap = cells.normalized();
+    const maxTiles = voidBudget();
+    const win = LC.voidWindow(viewport, LC.ruleOf(config).birthEq, maxTiles);
+    const tiles = snap.keys.length / 2 + (win ? (win.x1 - win.x0 + 1) * (win.y1 - win.y0 + 1) : 0);
+    const parts = CORES - 1;
+    const t0 = performance.now();
+    let res;
+    if (parts < 2 || tiles * msTile1 < 4) {
+        res = LC.stepRows(snap.keys, snap.data, config, win, -Infinity, Infinity);
+        if (res.work > 64) msTile1 = 0.7 * msTile1 + 0.3 * (performance.now() - t0) / res.work;
+    } else {
+        res = await parallelRows(snap, win, parts);
+        if (res.work > 64) {
+            const m = (performance.now() - t0) / res.work;
+            msTileP = msTileP > 0 ? 0.7 * msTileP + 0.3 * m : m;
+        }
+    }
+    const sp = LC.sprinkle(res, viewport, config.spontaneousLife, maxTiles, Math.random);
+    cells = LC.CellStore.fromSnapshot(sp.snap);
+    capped = (win !== null && win.capped) || sp.capped;
+}
+
+// Nur was die Seite zeigt: Kacheln im Bild mit halbem Bild Rand je Seite, oder das fertige Dichtebild
+function postView(seq, epoch, steps) {
+    const v = viewport;
+    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null };
+    const transfer = [];
+    if (v.cellPx >= DENSITY_PX) {
+        const mx = Math.ceil(v.cols / 2), my = Math.ceil(v.rows / 2);
+        const x0 = Math.floor(v.x) - mx, y0 = Math.floor(v.y) - my;
+        const x1 = Math.floor(v.x) + v.cols + mx, y1 = Math.floor(v.y) + v.rows + my;
+        let snap;
+        if (engine === 'hash') snap = hl.tilesInRect(x0, y0, x1, y1);
+        else { const s = cells.normalized(); snap = LC.tilesInRect(s.keys, s.data, x0, y0, x1, y1); }
+        msg.keys = snap.keys; msg.data = snap.data; msg.count = snap.count;
+        transfer.push(snap.keys.buffer, snap.data.buffer);
+    } else {
+        const k = Math.max(1, Math.ceil(Math.sqrt(v.W * v.H / DENSITY_MAX_PIXELS)));
+        const W = Math.ceil(v.W / k), H = Math.ceil(v.H / k);
+        const acc = LC.densityAcc(v.x, v.y, v.cellPx / k, W, H);
+        if (engine === 'hash') hl.density(acc);
+        else { const s = cells.normalized(); LC.densitySnap(acc, s.keys, s.data); }
+        const buf = new ArrayBuffer(W * H * 4);
+        LC.densityColor(acc, v.rgb, DENSITY_FLOOR, new Uint32Array(buf));
+        msg.density = { buf, W, H, k, x: v.x, y: v.y, cellPx: v.cellPx };
+        msg.keys = new Float64Array(0); msg.data = new Uint32Array(0); msg.count = 0;
+        transfer.push(buf);
+    }
+    self.postMessage(msg, transfer);
+}
+
+function setCell(x, y, alive) {
+    if (engine === 'hash') hl.setCell(x, y, alive);
+    else if (alive) cells.add(x, y); else cells.delete(x, y);
+}
+function getCell(x, y) { return engine === 'hash' ? hl.getCell(x, y) : cells.has(x, y); }
+
+// === MESSAGE HANDLING ===
+// Nachrichten der Reihe nach, auch wenn eine Generation auf Hilfs-Worker wartet
+async function handle(type, data) {
     switch (type) {
         case 'init':
-            cells = data.snapshot ? CellStore.fromSnapshot(data.snapshot) : new CellStore();
+            engine = 'tile';
+            hl = null;
+            cells = data.snapshot ? LC.CellStore.fromSnapshot(data.snapshot) : new LC.CellStore();
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
+            ensureEngine();
             break;
 
         case 'config':
@@ -56,42 +250,90 @@ self.onmessage = function(e) {
             break;
 
         case 'step': {
-            // n Generationen, solange das Zeitbudget reicht (mindestens eine)
+            // n Generationen, solange das Zeitbudget reicht (n = 0: nur das Bild)
+            ensureEngine();
+            if (data.speed > 0) speed = data.speed;
+            if (data.budgetMs > 0) budgetMs = data.budgetMs;
             const t0 = performance.now();
             let done = 0;
-            const n = Math.max(1, data.n | 0);
-            for (let g = 0; g < Infinity && g < n; g++) {
-                cells = step(cells, config, viewport);
-                done++;
-                if (cells.voidCapped !== wasCapped) {
-                    wasCapped = cells.voidCapped;
-                    if (wasCapped) console.warn('[game0f1ife] Birth 0 so weit draussen: gerechnet wird nur ein Ausschnitt um die Bildmitte (VOID_TILE_LIMIT)');
+            const n = Math.max(0, Math.floor(data.n) || 0);
+            if (engine === 'hash') {
+                // Sprungweite nach Tempo (je Bild ungefaehr ein Sprung), kleiner, wenn ein Sprung das Budget sprengt
+                const kSpeed = Math.max(0, Math.floor(Math.log2(Math.max(1, speed / 60))));
+                if (hashK > kSpeed) hashK = kSpeed;
+                for (let g = 0; g < Infinity && g < n; g += 2 ** hashK) {
+                    const s0 = performance.now();
+                    hl.step(hashK);
+                    done += 2 ** hashK;
+                    const ms = performance.now() - s0;
+                    if (ms > budgetMs && hashK > 0) { hashK--; break; }
+                    if (ms < budgetMs / 8 && hashK < kSpeed) hashK++;
+                    if (performance.now() - t0 > budgetMs) break;
                 }
-                if (performance.now() - t0 > BUDGET_MS) break;
+                capped = false;
+            } else {
+                for (let g = 0; g < Infinity && g < n; g++) {
+                    await tileGeneration();
+                    done++;
+                    if (performance.now() - t0 > budgetMs) break;
+                }
             }
-            postCells(data.seq, data.epoch, done);
+            if (n > 0 && deterministic()) {
+                behind = done < n;
+                if (done > 0) { msPerGen[engine] = (performance.now() - t0) / done; measuredAt[engine] = performance.now(); }
+            }
+            postView(data.seq, data.epoch, done);
             break;
         }
 
         case 'setCell':
-            if (data.alive) {
-                cells.add(data.x, data.y);
-            } else {
-                cells.delete(data.x, data.y);
-            }
+            setCell(data.x, data.y, data.alive);
+            break;
+
+        case 'toggle':
+            setCell(data.x, data.y, !getCell(data.x, data.y));
             break;
 
         case 'setCells':
-            for (const [x, y] of data.positions) {
-                cells.add(x, y);
-            }
+            for (const [x, y] of data.positions) setCell(x, y, true);
             break;
 
         case 'clear':
-            cells.clear();
+            stash = { engine, cells, hl };
+            emptyWorld();
+            break;
+
+        case 'restore':
+            if (stash) ({ engine, cells, hl } = stash);
+            else { engine = 'tile'; hl = null; cells = LC.CellStore.fromSnapshot(data.snapshot); }   // nach Neustart: das Bild der Seite
+            stash = null;
+            ensureEngine();
             break;
 
         default:
             throw new Error('game0f1ife-worker: unbekannte Nachricht ' + type);
     }
+}
+
+const queue = [];
+let running = false;
+async function pump() {
+    if (running) return;
+    running = true;
+    try {
+        while (queue.length) {
+            const { type, data } = queue.shift();
+            await handle(type, data);
+        }
+    } catch (err) {
+        queue.length = 0;
+        fatal(err);
+    } finally {
+        running = false;
+    }
+}
+
+self.onmessage = function (e) {
+    queue.push(e.data);
+    pump();
 };

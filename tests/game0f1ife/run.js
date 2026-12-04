@@ -18,7 +18,7 @@ async function open(ctx, query = '') {
     p.on('pageerror', e => failures.push('pageerror: ' + e.message));
     // 404 des Mini-Servers (kein PHP, keine dev-Extras) zaehlen nur fuer die Dateien dieser Seite
     p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) failures.push('console.error: ' + m.text()); });
-    p.on('response', r => { if (r.status() >= 400 && /game0f1ife|life-core|controls\.js|zoom\.js/.test(new URL(r.url()).pathname)) failures.push(`${r.status()} ${r.url()}`); });
+    p.on('response', r => { if (r.status() >= 400 && /game0f1ife|life-core|hashlife|controls\.js|zoom\.js/.test(new URL(r.url()).pathname)) failures.push(`${r.status()} ${r.url()}`); });
     await p.goto(base + '/game0f1ife.html' + query, { waitUntil: 'load' });
     try {
         await p.waitForFunction(() => window.game0f1ife && window.game0f1ife.state.generation > 0, null, { timeout: 10000 });
@@ -97,8 +97,8 @@ async function farOut(ctx, label, minFps) {
     p = await open(ctx, '?birthCount=0&survivalMin=0&survivalMax=8&spontaneousLife=0');
     await viewAt(p, 1e-12);
     await p.waitForTimeout(2000);
-    const b0 = await g(p, () => ({ capped: window.game0f1ife.state.voidCapped, tiles: window.game0f1ife.state.cells.tileCount }));
-    check(`${label}: Birth 0 weit draussen gedeckelt`, b0.capped === true && b0.tiles <= 20000, JSON.stringify(b0));
+    const b0 = await g(p, () => ({ capped: window.game0f1ife.state.capped, population: window.game0f1ife.state.population }));
+    check(`${label}: Birth 0 weit draussen: Ausschnitt nach Rechenkraft`, b0.capped === true && b0.population > 0, JSON.stringify(b0));
     res.b0Fps = await fps(p);
     check(`${label}: Birth 0 weit draussen fluessig`, res.b0Fps >= minFps, res.b0Fps.toFixed(1) + ' fps');
     const bpx = await pixels(p);
@@ -112,7 +112,7 @@ async function farOut(ctx, label, minFps) {
     // Birth 0 mit Surv 2-3 blinkt: alles lebt, alles stirbt; also das Maximum ueber einige Proben
     const big = await g(p, () => new Promise(res => {
         let m = 0, k = 0;
-        const t = setInterval(() => { m = Math.max(m, window.game0f1ife.state.cells.size); if (++k >= 15) { clearInterval(t); res(m); } }, 100);
+        const t = setInterval(() => { m = Math.max(m, window.game0f1ife.state.population); if (++k >= 15) { clearInterval(t); res(m); } }, 100);
     }));
     res.bigFps = await fps(p);
     check(`${label}: ${big} Lebende bei halbem Pixel je Zelle fluessig`, big > 1e6 && res.bigFps >= minFps, res.bigFps.toFixed(1) + ' fps');
