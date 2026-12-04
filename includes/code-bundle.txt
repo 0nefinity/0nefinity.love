@@ -53273,17 +53273,23 @@ game0f1ife.html
             return null;
         }
 
-        canvas.addEventListener('mousemove', (e) => {
+        // Nur eine echte Maus fuehrt die Vorschau und klickt. Am Handy kommen mousemove/mouseup auch ohne Maus
+        // (Stift-Hover, Kompat-Ereignisse nach dem Tippen): die Vorschau blieb dann dort stehen, wo gesetzt wurde,
+        // und mouseup schaltete eine eben weggetippte Zelle wieder an. Pointer-Ereignisse sagen, wer es war.
+        const isMouse = (e) => e.pointerType === 'mouse';
+        canvas.addEventListener('pointermove', (e) => {
+            if (!isMouse(e)) return;
             mouseScreenPos = { x: e.clientX, y: e.clientY };
             touch();
         });
-        canvas.addEventListener('mouseleave', () => {
+        canvas.addEventListener('pointerleave', (e) => {
+            if (!isMouse(e)) return;
             if (!isDraggingPan) mouseScreenPos = null;
             touch();
         });
 
-        canvas.addEventListener('mousedown', (e) => {
-            if (e.button === 0) {
+        canvas.addEventListener('pointerdown', (e) => {
+            if (isMouse(e) && e.button === 0) {
                 isDraggingPan = true;
                 clickScreenPos = { x: e.clientX, y: e.clientY };
                 dragWorldPos = {
@@ -53293,8 +53299,8 @@ game0f1ife.html
             }
         });
         // Klick-Erkennung (für Zellen-Toggle oder Pattern-Platzierung); nur bei kurzem Klick (kein Pan)
-        canvas.addEventListener('mouseup', (e) => {
-            if (clickScreenPos && dragWorldPos) {
+        canvas.addEventListener('pointerup', (e) => {
+            if (isMouse(e) && clickScreenPos && dragWorldPos) {
                 const dx = Math.abs(e.clientX - clickScreenPos.x);
                 const dy = Math.abs(e.clientY - clickScreenPos.y);
                 if (dx < 5 && dy < 5) {
@@ -53310,7 +53316,8 @@ game0f1ife.html
             }
         });
         // window nach canvas: Drag endet auch ausserhalb der Flaeche sauber
-        window.addEventListener('mouseup', (e) => {
+        window.addEventListener('pointerup', (e) => {
+            if (!isMouse(e)) return;
             isDraggingPan = false;
             clickScreenPos = null;
             dragWorldPos = null;
@@ -53531,7 +53538,7 @@ game0f1ife.html
                 state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
             } else {
                 state.placementMode = pattern ? { pattern, rotation: 0 } : null;
-                if (!pattern) state.touchAnchor = null;
+                state.touchAnchor = null;
             }
             touch();
         }
@@ -53674,7 +53681,7 @@ game0f1ife.html
         requestAnimationFrame(gameLoop);
 
         // fuer Tests (tests/game0f1ife/run.js)
-        window.game0f1ife = { state, config, zoom, post, get dirty() { return dirty; }, get backup() { return backup; } };
+        window.game0f1ife = { state, config, zoom, post, get dirty() { return dirty; }, get backup() { return backup; }, get ghost() { return ghostAnchor(); } };
 
     })();
     </script>
