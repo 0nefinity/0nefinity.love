@@ -17,6 +17,7 @@ let config = {
     randomDeath: 0.000,
 };
 let viewport = { x: 0, y: 0, cols: 100, rows: 100 };
+let wasCapped = false;
 
 // Hoechstens so lange rechnet ein Auftrag am Stueck, dann geht der Stand zurueck (die Seite fragt nach).
 const BUDGET_MS = 40;
@@ -30,6 +31,7 @@ function postCells(seq, epoch, steps) {
         keys: snap.keys,
         data: snap.data,
         count: snap.count,
+        voidCapped: cells.voidCapped === true,
         seq, epoch, steps
     }, [snap.keys.buffer, snap.data.buffer]);
 }
@@ -61,6 +63,10 @@ self.onmessage = function(e) {
             for (let g = 0; g < Infinity && g < n; g++) {
                 cells = step(cells, config, viewport);
                 done++;
+                if (cells.voidCapped !== wasCapped) {
+                    wasCapped = cells.voidCapped;
+                    if (wasCapped) console.warn('[game0f1ife] Birth 0 so weit draussen: gerechnet wird nur ein Ausschnitt um die Bildmitte (VOID_TILE_LIMIT)');
+                }
                 if (performance.now() - t0 > BUDGET_MS) break;
             }
             postCells(data.seq, data.epoch, done);

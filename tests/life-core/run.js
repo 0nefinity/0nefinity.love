@@ -167,6 +167,41 @@ for (const cfg of [
     console.log('ok birth 0');
 }
 
+// Geburt bei 0 Nachbarn, extrem weit rausgezoomt: gerechnet wird ein gedeckelter Ausschnitt um die Bildmitte,
+// nicht 10^20 Kacheln. Die Grenze haengt an der Rechenlast (VOID_TILE_LIMIT), nicht am Zoom.
+{
+    const { VOID_TILE_LIMIT } = require('../../tools/life-core.js');
+    assert(Number.isInteger(VOID_TILE_LIMIT) && VOID_TILE_LIMIT > 0, 'VOID_TILE_LIMIT exportiert');
+    const s = new CellStore();
+    const view = { x: -5e11, y: -3e11, cols: 1e12, rows: 6e11 };
+    const t0 = Date.now();
+    const n = step(s, { ...base, birthCount: 0 }, view, () => 0.5);
+    const ms = Date.now() - t0;
+    assert(ms < 3000, `B0 weit draussen dauert ${ms} ms`);
+    assert(n.tileCount > 0 && n.tileCount <= VOID_TILE_LIMIT, `B0 weit draussen: ${n.tileCount} Kacheln`);
+    // der Ausschnitt liegt um die Bildmitte
+    const cx = view.x + view.cols / 2, cy = view.y + view.rows / 2;
+    assert(n.has(cx, cy), 'B0: Bildmitte lebt');
+    assert(!n.has(view.x, view.y), 'B0: Bildecke bleibt ungerechnet');
+    assert.strictEqual(n.voidCapped, true, 'B0: gedeckelt wird gemeldet');
+    // kleines Sichtfeld: nicht gedeckelt
+    const m = step(s, { ...base, birthCount: 0 }, { x: 0, y: 0, cols: 64, rows: 64 }, () => 0.5);
+    assert.strictEqual(m.voidCapped, false, 'B0 klein: nicht gedeckelt');
+    console.log('ok birth 0 weit draussen', ms, 'ms', n.tileCount, 'Kacheln');
+
+    // Was lebt, bleibt (Surv 0-8): die Leere waechst trotzdem nicht ueber den gerechneten Ausschnitt hinaus
+    let w = new CellStore();
+    const small = { x: 0, y: 0, cols: 64, rows: 64 };
+    const cfg = { ...base, birthCount: 0, survivalMin: 0, survivalMax: 8 };
+    for (let g = 0; g < 30; g++) w = step(w, cfg, small, () => 0.5);
+    assert(w.tileCount <= 9, `B0 Surv 0-8 nach 30 Generationen: ${w.tileCount} Kacheln`);
+    assert(!w.has(-40, -40) && !w.has(200, 200), 'B0: keine Geburt aus dem Nichts ausserhalb des Ausschnitts');
+    let v = new CellStore();
+    for (let g = 0; g < 5; g++) v = step(v, cfg, view, () => 0.5);
+    assert(v.tileCount <= VOID_TILE_LIMIT + 4 * Math.sqrt(VOID_TILE_LIMIT) + 4, `B0 weit draussen nach 5 Generationen: ${v.tileCount} Kacheln`);
+    console.log('ok birth 0 waechst nicht', w.tileCount, v.tileCount);
+}
+
 // Kein Weltrand: ein Glider weit draussen laeuft einfach weiter, nichts wickelt um, nichts verschwindet
 {
     const far = 2 ** 40;
