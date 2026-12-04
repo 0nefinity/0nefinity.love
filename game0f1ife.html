@@ -344,16 +344,20 @@
             worker.postMessage({ type: 'step', data: { n, seq: inFlight.seq, epoch, speed: config.speed, budgetMs: workerBudget() } });
         }
 
+        // Wer canvas.width setzt, loescht das Bild, auch bei gleicher Groesse. Das Panel meldet beim Ziehen am
+        // Handy laufend ein resize ohne neue Fenstergroesse: dann bleibt alles stehen. Aendert sich die Groesse
+        // wirklich, kommt das neue Bild sofort und nicht erst im naechsten Frame (sonst blitzt es schwarz).
         function resizeCanvas() {
-            dpr = window.devicePixelRatio || 1;
-            cssW = window.innerWidth;
-            cssH = window.innerHeight;
+            const d = window.devicePixelRatio || 1, w = window.innerWidth, h = window.innerHeight;
+            if (d === dpr && w === cssW && h === cssH && canvas.width === Math.round(w * d)) return false;
+            dpr = d; cssW = w; cssH = h;
             canvas.width = Math.round(cssW * dpr);
             canvas.height = Math.round(cssH * dpr);
             syncViewportToWorker();
+            return true;
         }
         resizeCanvas();
-        window.addEventListener('resize', resizeCanvas);
+        window.addEventListener('resize', () => { if (resizeCanvas()) { dirty = false; render(); } });
 
         // === GRID HELPERS ===
         function isAlive(x, y) {
@@ -488,7 +492,12 @@
                     const c = 31 - Math.clz32(w & -w);
                     w &= w - 1;
                     const x = wx + c;
-                    if (x >= x0 && x <= x1) drawGlyph(GLYPH.life, x, y, vpX, vpY, cellPx);
+                    if (x >= x0 && x <= x1) {
+                        // die 0 darunter weg, dann die 1 (wie bei grossen Zellen: jede Zelle traegt genau ein Symbol)
+                        const ex0 = Math.round((x - vpX) * cellPx), ey0 = Math.round((y - vpY) * cellPx);
+                        ctx.fillRect(ex0, ey0, Math.max(1, Math.round((x + 1 - vpX) * cellPx) - ex0), Math.max(1, Math.round((y + 1 - vpY) * cellPx) - ey0));
+                        drawGlyph(GLYPH.life, x, y, vpX, vpY, cellPx);
+                    }
                 }
             }
         }
@@ -513,9 +522,66 @@
             state.density = { W: d.W, H: d.H, k: d.k, x: d.x, y: d.y, cellPx: d.cellPx };
         }
 
+        // === DIE NULLEN, WENN SIE KLEIN WERDEN ===
+        // Unter 10 px je Zelle waeren es zu viele einzelne Symbole: die Nullen kommen als Muster aus dem Atlas,
+        // in einem Zug ueber das ganze Bild. Unter 4 Geraetepixeln ist eine 0 nicht mehr lesbar, da bleibt ihr
+        // Durchschnitt: die Farbe, die eine Flaeche aus Nullen von weitem hat. So wird das Feld nie schwarz,
+        // die Nullen verschwimmen nur, bis sie im Dichtebild aufgehen.
+        const ZERO_SHARP = 4;
+        let zeroPattern = null, zeroPatternKey = '', zeroAvg = '#000', zeroAvgKey = '';
+
+        function zeroAverage() {
+            const key = [config.death.symbol, config.death.color, config.death.opacity, config.death.background].join('|');
+            if (key === zeroAvgKey) return zeroAvg;
+            zeroAvgKey = key;
+            const R = 32, c = document.createElement('canvas');
+            c.width = c.height = R;
+            const g = c.getContext('2d', { willReadFrequently: true });
+            g.fillStyle = '#000';
+            g.fillRect(0, 0, R, R);
+            if (config.death.background && config.death.background !== 'transparent') { g.fillStyle = config.death.background; g.fillRect(0, 0, R, R); }
+            g.font = `${R * 0.9}px monospace`;
+            g.textAlign = 'center';
+            g.textBaseline = 'middle';
+            g.globalAlpha = config.death.opacity;
+            g.fillStyle = config.death.color;
+            g.fillText(config.death.symbol, R / 2, R / 2);
+            const px = g.getImageData(0, 0, R, R).data;
+            let r = 0, gg = 0, b = 0;
+            for (let i = 0; i < px.length; i += 4) { r += px[i]; gg += px[i + 1]; b += px[i + 2]; }
+            const n = R * R;
+            return (zeroAvg = `rgb(${Math.round(r / n)},${Math.round(gg / n)},${Math.round(b / n)})`);
+        }
+
+        function fillZeros(vpX, vpY, cellPx) {
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            if (cellPx < ZERO_SHARP) {
+                ctx.fillStyle = zeroAverage();
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                return;
+            }
+            if (zeroPatternKey !== glyphCacheKey) {
+                const tile = document.createElement('canvas');
+                tile.width = tile.height = atlasCellSize;
+                tile.getContext('2d').drawImage(glyphAtlasCanvas, GLYPH.death * atlasCellSize, 0, atlasCellSize, atlasCellSize, 0, 0, atlasCellSize, atlasCellSize);
+                zeroPattern = ctx.createPattern(tile, 'repeat');
+                zeroPatternKey = glyphCacheKey;
+            }
+            // eine Kachel des Musters = eine Zelle, ausgerichtet an der Welt
+            const s = cellPx / atlasCellSize;
+            const ox = -(vpX - Math.floor(vpX)) * cellPx;
+            const oy = -(vpY - Math.floor(vpY)) * cellPx;
+            zeroPattern.setTransform(new DOMMatrix([s, 0, 0, s, ox, oy]));
+            ctx.fillStyle = zeroPattern;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+
         function renderDensity(vpX, vpY, devCellPx) {
             const d = state.density;
             ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = zeroAverage();
             ctx.fillRect(0, 0, canvas.width, canvas.height);
             const ratio = devCellPx / d.cellPx;
             ctx.imageSmoothingEnabled = false;
@@ -536,8 +602,8 @@
             if (state.density) {
                 renderDensity(vpX, vpY, cellPx);
             } else {
-                ctx.fillStyle = '#000';
-                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                if (config.cellSize < 10) fillZeros(vpX, vpY, cellPx);
+                else { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
                 drawCells(x0, y0, x1, y1, vpX, vpY, cellPx);
             }
             renderGhost(vpX, vpY, cellPx);
@@ -555,6 +621,7 @@
             } else {
                 // Kleine Zellen: nur die Lebenden, Kachel fuer Kachel. Je nachdem, was weniger ist:
                 // die Kacheln im Bild abfragen oder die lebenden Kacheln durchgehen.
+                ctx.fillStyle = '#000';     // drawTile stanzt damit die 0 unter jeder 1 aus
                 const tilesInView = (Math.floor(x1 / 32) - Math.floor(x0 / 32) + 1) * (Math.floor(y1 / 32) - Math.floor(y0 / 32) + 1);
                 const store = state.cells;
                 if (tilesInView <= store.tileCount) {
@@ -691,7 +758,8 @@
         document.addEventListener('keydown', (e) => {
             const t = e.target;
             const typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName));
-            if (typing) return;
+            // offenes Modal: Esc schliesst nur das Modal, die Auswahl bleibt
+            if (typing || document.querySelector('dialog[open]')) return;
             if (e.key === 'r' || e.key === 'R') {
                 if (state.placementMode) {
                     state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
@@ -851,20 +919,31 @@
                 patterns: patterns,
                 value: null,
                 buttonSize: 36,
-                columns: 4,
+                columns: 'fill',
                 onChange: (patternId, pattern) => {
                     if (library) library.clearActive();
                     choosePattern(pattern);
                 }
             });
 
-        // Alle bekannten Muster (LifeWiki), unter dem Picker; Auswahl wirkt wie ein Picker-Muster
+        // Im Raster nach den eigenen Mustern eine Auswahl aus der LifeWiki, vom kleinsten zum groessten Gebilde
+        // (Reihenfolge wie in curated.json). Darunter "more patterns": alle bekannten Muster im Modal.
+        const CURATED = [
+            'Eater 1', 'Herschel', 'Pi-heptomino', 'Switch engine', 'Rabbits', 'Figure eight', 'Lidka', 'Tumbler',
+            'Unix', "Noah's ark", 'loafer', 'Sidecar', 'Edge-repair spaceship 1', "Kok's galaxy", 'Copperhead',
+            'Coe ship', 'Dart', 'Pinwheel', 'Simkin glider gun', 'Weekender', 'Blinker puffer 1', 'Orion',
+            "Achim's p144", 'Swan', 'Snark', 'Spider', 'Space rake', 'Backrake 1', 'Max', 'Spacefiller 1', 'Breeder 1',
+            'p5760 unit Life cell', '6-engine Cordership gun', 'Turing machine', 'OTCA metapixel', 'p1megacell',
+            'Universal turing machine', 'caterloopillar31c240'
+        ];
+        const pickerEl = panel.el && panel.el.querySelector('.ctrl-pattern-picker[data-key="pattern"]');
+        if (!pickerEl) throw new Error('game0f1ife: Pattern-Picker nicht gefunden');
         const library = LifeLibrary.attach({
-            panel,
+            grid: pickerEl.querySelector('.ctrl-pattern-grid'),
+            pickerEl,
+            curated: CURATED,
             onSelect: (pattern) => {
-                const grid = panel.el && panel.el.querySelector('.ctrl-pattern-picker[data-key="pattern"]');
-                if (!grid) throw new Error('game0f1ife: Pattern-Picker nicht gefunden');
-                for (const b of grid.querySelectorAll('.ctrl-pattern-btn')) b.classList.remove('active');
+                for (const b of pickerEl.querySelectorAll('.ctrl-pattern-btn')) b.classList.remove('active');
                 choosePattern(pattern);
             }
         });

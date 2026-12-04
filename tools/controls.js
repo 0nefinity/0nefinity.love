@@ -4271,7 +4271,10 @@
 
             const grid = document.createElement('div');
             grid.className = 'ctrl-pattern-grid';
-            grid.style.gridTemplateColumns = `repeat(${columns}, ${buttonSize}px)`;
+            // columns: 'fill' = so viele Spalten, wie in die Breite passen, die Knoepfe teilen sich den Rest
+            grid.style.gridTemplateColumns = columns === 'fill'
+                ? `repeat(auto-fill, minmax(${buttonSize}px, 1fr))`
+                : `repeat(${columns}, ${buttonSize}px)`;
             container.appendChild(grid);
 
             // Store button references for updating active state
@@ -4799,21 +4802,32 @@
         addPauseButton(config) {
             const {
                 paused = false,
-                iconPlay = '\u25B6',
-                iconPause = '\u23F8',
+                iconPlay = null,
+                iconPause = null,
                 title = 'Play/Pause',
                 onChange
             } = config;
 
             let isPaused = paused;
 
+            // Ohne eigene Zeichen: Dreieck und zwei Balken als SVG in der Textfarbe. Die Zeichen U+25B6/U+23F8
+            // malen Android und iOS als farbiges Emoji.
+            const svg = (inner) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="currentColor" aria-hidden="true">${inner}</svg>`;
+            const PLAY = svg('<path d="M2.5 1.2 L10.6 6 L2.5 10.8 Z"/>');
+            const PAUSE = svg('<rect x="2.2" y="1.4" width="2.6" height="9.2" rx=".4"/><rect x="7.2" y="1.4" width="2.6" height="9.2" rx=".4"/>');
+            const show = () => {
+                const icon = isPaused ? iconPlay : iconPause;
+                if (icon !== null) btn.textContent = icon;
+                else btn.innerHTML = isPaused ? PLAY : PAUSE;
+            };
+
             const btn = document.createElement('button');
             btn.className = 'ctrl-header-btn';
             btn.title = title;
-            btn.textContent = isPaused ? iconPlay : iconPause;
+            show();
             bindResponsiveButtonActivation(btn, () => {
                 isPaused = !isPaused;
-                btn.textContent = isPaused ? iconPlay : iconPause;
+                show();
                 if (onChange) onChange(isPaused);
             });
 
