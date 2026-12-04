@@ -66,12 +66,35 @@ RewriteRule ^foldingpi/?$ https://%{HTTP_HOST}/unfoldingPi [R=302,L,NC]
 RewriteRule "^gespiegeltes-mandelbrot([.]html)?/?$" "https://%{HTTP_HOST}/beidseitig-belegtes-mandelbrot" [R=301,L]
 RewriteRule "^double-sided-almondsandwich/?$" "https://%{HTTP_HOST}/beidseitig-belegtes-mandelbrot" [R=302,L,NC]
 
+# fun-with-circles: all circle pages live in the folder now; old URLs 301 (with and without .html)
+RewriteRule "^Kuriositäten/punkt-mir-kreisen([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/punkt-mir-kreisen" [R=301,L]
+RewriteRule "^adding-circles([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/adding-circles" [R=301,L]
+RewriteRule "^millionen_Kreise_aufnehmen([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/millionen_Kreise_aufnehmen" [R=301,L]
+RewriteRule "^0nefinity-geometry([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/0nefinity-geometry" [R=301,L]
+RewriteRule "^einst-rannte-ein-punkt-im-kreis([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/einst-rannte-ein-punkt-im-kreis" [R=301,L]
+RewriteRule "^Kuriositäten/einst-rannte-ein-punkt-im-kreis-niceglitch([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/einst-rannte-ein-punkt-im-kreis-niceglitch" [R=301,L]
+RewriteRule "^radialfun([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/radialfun" [R=301,L]
+RewriteRule "^circlesAndTriangles([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/circlesAndTriangles" [R=301,L]
+RewriteRule "^Kuriositäten/trianglesAndCirclesParty([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/trianglesAndCirclesParty" [R=301,L]
+RewriteRule "^kreisausdingen([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/kreisausdingen" [R=301,L]
+RewriteRule "^Kuriositäten/kreisausdingen-weird-8([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/kreisausdingen-weird-8" [R=301,L]
+RewriteRule "^Kuriositäten/kreisausdingen-goes-spiral([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/kreisausdingen-goes-spiral" [R=301,L]
+RewriteRule "^Kuriositäten/kreisausdingen-goes-spiral-anotherone([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/kreisausdingen-goes-spiral-anotherone" [R=301,L]
+RewriteRule "^circleheart([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/circleheart" [R=301,L]
+RewriteRule "^how-many-corners-a-circle-has([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/how-many-corners-a-circle-has" [R=301,L]
+RewriteRule "^point≡circle≡sphere([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/point≡circle≡sphere" [R=301,L]
+RewriteRule "^ein Kreis ist Rund([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/ein Kreis ist Rund" [R=301,L]
+RewriteRule "^von-Linien-und-Punkten([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/von-Linien-und-Punkten" [R=301,L]
+RewriteRule "^co0rdinates([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/co0rdinates" [R=301,L]
+RewriteRule "^riemann-leuchtet([.]html)?/?$" "https://%{HTTP_HOST}/fun-with-circles/riemann-leuchtet" [R=301,L]
+
+
 # editor-renames: 301 for renamed pages (written by the editor)
 RewriteRule "^8B([.]md)?/?$" "https://%{HTTP_HOST}/8Butterfly" [R=301,L]
 # end editor-renames
 
 # Pi-Quadrat Weiterleitung
-RewriteRule ^piquadrat/?$ https://%{HTTP_HOST}/kreisausdingen?anzahl=4&radius=53&zoom=1.00&panX=0.00&panY=0.00&zeichen=pi(30) [R=302,L]
+RewriteRule ^piquadrat/?$ https://%{HTTP_HOST}/fun-with-circles/kreisausdingen?anzahl=4&radius=53&zoom=1.00&panX=0.00&panY=0.00&zeichen=pi(30) [R=302,L]
 
 # Textartige Dateien durch PHP-Viewer anzeigen
 # Auch Dateien ohne Endung oder mit weirden Text-Endungen; Web-/Script-/Binärdateien bleiben direkt auslieferbar.

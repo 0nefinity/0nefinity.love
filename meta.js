@@ -332,7 +332,8 @@ function initMenuSearch(menu, fileList) {
         ['inf', 'infinity', 'infinite', 'unendlich', 'unendlichkeit'],
         ['0', 'null', 'zero'],
         ['1', 'eins', 'one'],
-        ['≡', 'equiv', 'identisch']
+        ['≡', 'equiv', 'identisch'],
+        ['circle', 'circles', 'kreis', 'kreise']
     ];
 
     // Für Tippfehler-Suche: k/c, s/z und 0/o gelten als gleich (koordinaten ~ co0rdinates)
@@ -377,6 +378,33 @@ function initMenuSearch(menu, fileList) {
             });
             entries.push({ href, label, dir, fields, len: fields[0] ? fields[0].c.length : 0 });
         });
+        // Ordner sind eigene Treffer (kein Ordner hat eine eigene Seite): Klick/Enter oeffnet ihn im Menue.
+        fileList.querySelectorAll('details').forEach(details => {
+            const label = (details.querySelector(':scope > summary') || {}).textContent;
+            if (!label) return;
+            const anc = [];
+            for (let d = details.parentElement && details.parentElement.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) {
+                anc.unshift((d.querySelector(':scope > summary') || {}).textContent || '');
+            }
+            const dir = anc.join('/');
+            const fields = [];
+            [[label, 0], [dir, 6]].forEach(([raw, pen]) => {
+                if (!raw) return;
+                const vs = [compact(raw, true)];
+                const flat = compact(raw, false);
+                if (flat.c !== vs[0].c) vs.push(flat);
+                vs.forEach(v => { v.pen = pen; v.fuz = phon(v.c); fields.push(v); });
+            });
+            entries.push({ folder: true, details, href: null, label, dir, fields, len: fields[0] ? fields[0].c.length : 0 });
+        });
+    }
+
+    // Ordner aus der Trefferliste im Menue oeffnen und hinscrollen (Suche wird geleert).
+    function openFolder(entry) {
+        clearSearch();
+        for (let d = entry.details; d; d = d.parentElement && d.parentElement.closest('details')) d.open = true;
+        const sum = entry.details.querySelector(':scope > summary');
+        if (sum) sum.scrollIntoView({ block: 'center' });
     }
 
     function termAlts(raw) {
@@ -432,9 +460,13 @@ function initMenuSearch(menu, fileList) {
                     score += r[0];
                     if (!r[1]) pathOnly = false;
                 }
-                if (ok) hits.push({ e, pathOnly, score: score + (pathOnly ? 100 : 0) + e.len / 1000 });
+                // Ordner zaehlen nur ueber den eigenen Namen (nicht jeder Unterordner eines Treffer-Ordners)
+                if (ok && !(e.folder && pathOnly)) hits.push({ e, pathOnly, score: score + (pathOnly ? 100 : 0) + e.len / 1000 });
             }
             hits.sort((x, y) => x.score - y.score);
+            // Der beste Ordner-Treffer steht hoechstens auf Rang 3 (sonst verdraengen viele Dateinamen den Ordner)
+            const fi = hits.findIndex(h => h.e.folder);
+            if (fi > 2) hits.splice(2, 0, hits.splice(fi, 1)[0]);
             let n = 0;
             return hits.filter(h => !h.pathOnly || ++n <= PATH_ONLY_CAP);
         }
@@ -636,7 +668,12 @@ function initMenuSearch(menu, fileList) {
             const li = document.createElement('li');
             li.className = 'search-hit';
             const a = document.createElement('a');
-            a.href = entry.href;
+            if (entry.folder) {
+                li.classList.add('search-folder');
+                a.setAttribute('href', '#' + [entry.dir, entry.label].filter(Boolean).join('/'));
+                // stopPropagation: der Link verschwindet beim Leeren der Suche, sonst hielte closeMenuIfOutside ihn fuer einen Klick ausserhalb
+                a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); openFolder(entry); });
+            } else a.href = entry.href;
             renderLabel(a, entry, altsList);
             li.append(a);
             if (entry.dir) {
@@ -712,7 +749,9 @@ function initMenuSearch(menu, fileList) {
         if (searchInput.value.trim() === '') { location.href = '/enternity?again=1'; return; }
         if (searchTimeoutId) { clearTimeout(searchTimeoutId); searchTimeoutId = null; filter(searchInput.value); }
         const link = fileList.querySelector(':scope > li.search-hit.selected a');
-        if (link) location.href = link.href;
+        if (!link) return;
+        if (link.parentElement.classList.contains('search-folder')) link.click();
+        else location.href = link.href;
     }
 
     searchInput.addEventListener('keydown', (e) => {
@@ -744,7 +783,8 @@ function initMenuSearch(menu, fileList) {
         const query = queryRaw.trim();
         if (!query) return { treffer: [], mehr: 0, fehler: false, fertig: true };
         if (contentState.state === 'idle') await loadContent();
-        const { hits, altsList } = search(query);
+        const found = search(query), altsList = found.altsList;
+        const hits = found.hits.filter(e => !e.folder);
         const treffer = hits.map(entry => ({
             href: entry.href, label: entry.label, dir: entry.dir,
             fuellen: el => renderLabel(el, entry, altsList), ausschnitt: null

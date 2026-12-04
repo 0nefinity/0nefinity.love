@@ -16,7 +16,7 @@ const base = args.find(a => a.startsWith('http')) || 'https://dev.0nefinity.love
 const li = args.indexOf('--local');
 const localDir = li >= 0 ? args[li + 1] : null;
 const pi = args.indexOf('--pages');
-const PAGES = pi >= 0 ? args[pi + 1].split(',') : ['/', '/018', '/shadows', '/co0rdinates', '/1c0de', '/unfoldingPi'];
+const PAGES = pi >= 0 ? args[pi + 1].split(',') : ['/', '/018', '/shadows', '/fun-with-circles/co0rdinates', '/1c0de', '/unfoldingPi'];
 const SOFT = args.includes('--soft');
 const KB = 300, TOL = 1, WIN = 1000;
 

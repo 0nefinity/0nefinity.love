@@ -1,5 +1,5 @@
 // Tastatur + gezogene Seite (Playwright, Pixel-7-Profil, simulierte Tastatur). Aufruf:
-//   node run.js [baseUrl] [--local /pfad/zum/repo] [--pages /co0rdinates,/shadows]
+//   node run.js [baseUrl] [--local /pfad/zum/repo] [--pages /fun-with-circles/co0rdinates,/shadows]
 // Regel: Ist ein Textfeld im Panel fokussiert und verschiebt sich das sichtbare Viewport (offsetTop, Seite gezogen),
 // bleibt die Unterkante des Panel-Koerpers auf der Unterkante des sichtbaren Viewports (Toleranz 1 px) und ruckelt nicht.
 // Android Chrome verkleinert nur window.visualViewport; headless kann das nur ueber einen Ersatz (wie tests/panel-jump).
@@ -14,7 +14,7 @@ const base = args.find(a => a.startsWith('http')) || 'https://dev.0nefinity.love
 const li = args.indexOf('--local');
 const localDir = li >= 0 ? args[li + 1] : null;
 const pi = args.indexOf('--pages');
-const PAGES = pi >= 0 ? args[pi + 1].split(',') : ['/co0rdinates'];
+const PAGES = pi >= 0 ? args[pi + 1].split(',') : ['/fun-with-circles/co0rdinates'];
 const TOL = 1;
 const failures = [];
 

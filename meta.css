@@ -3584,6 +3584,11 @@ html.oe-editing .ctrl-panel .ctrl-button {
     border-bottom-color: var(--text-color);
 }
 
+#file-list > li.search-folder > a::after {
+    content: "/";
+    opacity: 0.55;
+}
+
 #file-list > li.search-hit mark {
     background: none;
     color: inherit;

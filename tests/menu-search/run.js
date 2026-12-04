@@ -26,12 +26,12 @@ const CASES = [
     ['unfoldnigpi', '/unfoldingPi.html', 3],
     ['unfoldingpi.html', '/unfoldingPi.html', 1],
     ['unfoldingpi', '/unfoldingPi.html', 1],
-    ['koordinaten', '/co0rdinates.html', 8],
-    ['co0rdinates', '/co0rdinates.html', 2],
-    ['coordinates', '/co0rdinates.html', 8],
-    ['kreis aus dingen', '/kreisausdingen.html', 1],
-    ['dingen kreis aus', '/kreisausdingen.html', 1],
-    ['kreisausdingen', '/kreisausdingen.html', 1],
+    ['koordinaten', '/fun-with-circles/co0rdinates.html', 8],
+    ['co0rdinates', '/fun-with-circles/co0rdinates.html', 2],
+    ['coordinates', '/fun-with-circles/co0rdinates.html', 8],
+    ['kreis aus dingen', '/fun-with-circles/kreisausdingen.html', 1],
+    ['dingen kreis aus', '/fun-with-circles/kreisausdingen.html', 1],
+    ['kreisausdingen', '/fun-with-circles/kreisausdingen.html', 1],
     ['impressum', '/impressum-und-datenschutz.html', 1],
     ['datenschutz impressum', '/impressum-und-datenschutz.html', 1],
     ['ueberordner', '/0.1 new_version/ich machs jetzt wohl doch im Überordner.html', 1],
@@ -99,7 +99,39 @@ async function visibleResults(page) {
 
     // Pfad-Treffer fluten nicht: nur ueber den Ordnernamen gefunden -> hoechstens 5 Treffer
     const flood = await search('kuriositaeten');
-    report(flood.length >= 1 && flood.length <= 5, 'Ordnername allein: hoechstens 5 Treffer', `${flood.length} Treffer`);
+    const floodFiles = flood.filter(r => !r.href.startsWith('#'));
+    report(floodFiles.length >= 1 && floodFiles.length <= 5, 'Ordnername allein: hoechstens 5 Dateitreffer', `${floodFiles.length} Treffer`);
+    report(flood.some(r => r.href === '#Kuriositäten'), 'Ordnername: Ordner Kuriositäten ist selbst ein Treffer', JSON.stringify(flood.slice(0, 3)));
+
+    // Ordner sind eigene Treffer: "fun with circles", "circles", "kreise" zeigen den Ordner fun-with-circles
+    for (const q of ['fun with circles', 'circles', 'kreise', 'Kreise', 'funwithcircles']) {
+        const res = await search(q);
+        const rank = res.findIndex(r => r.href === '#fun-with-circles') + 1;
+        report(rank >= 1 && rank <= 5, `Ordner: "${q}" zeigt Ordner fun-with-circles (Rang <= 5)`, `Rang ${rank || 'nicht gefunden'} von ${res.length}; Top3: ${res.slice(0, 3).map(r => r.text).join(' | ')}`);
+    }
+    // Ordner mit Unterordner-Pfad werden gefunden, Klick oeffnet die Kette im Menue
+    {
+        const res = await search('fun with circles');
+        const folderLink = page.locator('#file-list > li.search-folder a', { hasText: 'fun-with-circles' }).first();
+        report(await folderLink.count() === 1, 'Ordnerzeile hat die Klasse search-folder', '');
+        await folderLink.click();
+        await page.waitForTimeout(250);
+        const st = await page.evaluate(() => {
+            const d = [...document.querySelectorAll('#file-list details')].find(x => x.querySelector(':scope > summary').textContent === 'fun-with-circles');
+            const r = d.querySelector(':scope > summary').getBoundingClientRect();
+            return { open: d.open, q: document.querySelector('.menu-search input').value, searching: document.getElementById('file-list').classList.contains('searching'),
+                visible: r.height > 0 && r.top >= 0 && r.bottom <= innerHeight, url: location.pathname };
+        });
+        report(st.open && st.q === '' && !st.searching && st.visible && st.url === '/README', 'Ordner-Klick: Suche leer, Ordner offen und sichtbar, keine Navigation', JSON.stringify(st));
+        if (!mobile) {
+            await search('fun with circles');
+            await input.press('Enter');
+            await page.waitForTimeout(250);
+            const st2 = await page.evaluate(() => ({ q: document.querySelector('.menu-search input').value, url: location.pathname,
+                open: [...document.querySelectorAll('#file-list details')].some(x => x.open && x.querySelector(':scope > summary').textContent === 'fun-with-circles') }));
+            report(st2.open && st2.q === '' && st2.url === '/README', 'Ordner + Enter: oeffnet Ordner im Menue', JSON.stringify(st2));
+        }
+    }
 
     // Leerzustand
     await search(EMPTY_QUERY);

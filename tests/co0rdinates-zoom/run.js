@@ -28,7 +28,7 @@ async function run(name, opts, warp) {
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    await page.goto(base + '/co0rdinates', { waitUntil: 'load' });
+    await page.goto(base + '/fun-with-circles/co0rdinates', { waitUntil: 'load' });
     await page.waitForTimeout(1200);
     await page.evaluate(HELPERS);
     if (warp) await page.evaluate(() => {

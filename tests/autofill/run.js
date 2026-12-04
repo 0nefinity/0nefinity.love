@@ -16,7 +16,7 @@ const li = args.indexOf('--local');
 const localDir = li >= 0 ? args[li + 1] : null;
 const noGuard = args.includes('--no-guard');
 
-const PAGES = args.includes('--all') ? require('../lib/pages.js').panelPages(path.resolve(__dirname, '../..')) : ['/', '/018', '/shadows', '/co0rdinates', '/fourieous', '/unfoldingPi', '/enternity'];
+const PAGES = args.includes('--all') ? require('../lib/pages.js').panelPages(path.resolve(__dirname, '../..')) : ['/', '/018', '/shadows', '/fun-with-circles/co0rdinates', '/fourieous', '/unfoldingPi', '/enternity'];
 // Bekannter Fehler der Seite selbst (createCircle ruft sich endlos auf), unabhaengig vom Panel
 const KNOWN_PAGEERRORS = { '/fun-with-circles/cssKreise': /Maximum call stack/ };
 const NON_TEXT = new Set(['checkbox', 'radio', 'range', 'color', 'button', 'submit', 'reset', 'hidden', 'file', 'image']);
