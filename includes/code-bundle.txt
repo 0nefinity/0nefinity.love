@@ -94519,12 +94519,14 @@ html.oe-editing #interactionLayer{pointer-events:none!important}
     wrap.prepend(sec);
   }
 
-  // Ein Veroeffentlichen, das im Hintergrund scheiterte, nachdem die Seite weg war, steht beim naechsten Laden da.
+  // Ein Veroeffentlichen dieser Seite, das im Hintergrund scheiterte, nachdem sie weg war, wird beim naechsten
+  // Laden wiederholt. Der Fehler einer anderen Seite startet hier nichts: publishFailed wiederholt immer die
+  // aktuelle Seite, das hiesse ungewollt veroeffentlichen (der Server meldet seinen Fehler selbst).
   async function checkPublishError() {
     try {
       const r = await request('GET', 'status');
       const j = r.publish || {};
-      if (j.state === 'error' && Date.now() / 1000 - (j.at || 0) < 600) publishFailed(j.error || 'unbekannter Fehler', j.deps);
+      if (j.state === 'error' && j.file === source?.file && Date.now() / 1000 - (j.at || 0) < 600) publishFailed(j.error || 'unbekannter Fehler', j.deps);
     } catch (e) { /* kein Fehlerbild: der Status ist nur eine Zusatzabfrage */ }
   }
 
