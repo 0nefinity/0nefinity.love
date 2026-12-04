@@ -52545,6 +52545,24 @@ game0f1ife.html
             cursor: none;
             touch-action: none;
         }
+        .life-rotate-btn {
+            position: fixed;
+            left: 0;
+            top: 0;
+            width: 40px;
+            height: 40px;
+            padding: 0;
+            display: grid;
+            place-items: center;
+            color: #fff;
+            background: rgba(0, 0, 0, 0.7);
+            border: 1px solid rgba(255, 255, 255, 0.5);
+            border-radius: 50%;
+            cursor: pointer;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .life-rotate-btn[hidden] { display: none; }
     </style>
 </head>
 <body>
@@ -52934,6 +52952,26 @@ game0f1ife.html
             return (byRotation[mode.rotation] = cells.map(([dx, dy]) => [dx - offsetX, dy - offsetY]));
         }
 
+        // Umriss der Vorschau relativ zum Anker (fuer Greifen am Handy und den Drehknopf)
+        const boundsCache = new WeakMap();
+        function patternBounds(mode) {
+            let byRotation = boundsCache.get(mode.pattern);
+            if (!byRotation) boundsCache.set(mode.pattern, byRotation = []);
+            if (byRotation[mode.rotation]) return byRotation[mode.rotation];
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (const [x, y] of patternOffsets(mode)) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+            }
+            return (byRotation[mode.rotation] = { minX, maxX, minY, maxY });
+        }
+
+        function rotateSelection() {
+            if (!state.placementMode) return;
+            state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
+            touch();
+        }
+
         // Vorschau-Pfad: Zellen relativ zum Anker, waagrechte Laeufe zu einem Rechteck zusammengefasst
         const ghostCache = new WeakMap();
         function ghostPath(mode) {
@@ -53172,6 +53210,40 @@ game0f1ife.html
                 drawCells(x0, y0, x1, y1, vpX, vpY, cellPx);
             }
             renderGhost(vpX, vpY, cellPx);
+            placeRotateButton();
+        }
+
+        // Drehknopf am Handy: sitzt oben rechts an der Vorschau, solange sie per Finger steht
+        const rotateBtn = document.createElement('button');
+        rotateBtn.type = 'button';
+        rotateBtn.className = 'life-rotate-btn';
+        rotateBtn.title = 'rotate';
+        rotateBtn.setAttribute('aria-label', 'rotate');
+        rotateBtn.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" ' +
+            'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>';
+        rotateBtn.hidden = true;
+        rotateBtn.addEventListener('click', (e) => { e.stopPropagation(); rotateSelection(); });
+        document.body.appendChild(rotateBtn);
+        let rotateBtnPos = '';
+        function placeRotateButton() {
+            const a = state.touchAnchor;
+            if (!state.placementMode || !a || mouseScreenPos) {
+                if (!rotateBtn.hidden) { rotateBtn.hidden = true; rotateBtnPos = ''; }
+                return;
+            }
+            const b = patternBounds(state.placementMode);
+            const size = 40, gap = 8;
+            const right = (a.x + b.maxX + 1 - state.viewport.x) * config.cellSize;
+            const top = (a.y + b.minY - state.viewport.y) * config.cellSize;
+            const x = Math.round(Math.min(Math.max(right + gap, gap), cssW - size - gap));
+            const y = Math.round(Math.min(Math.max(top - size - gap, gap), cssH - size - gap));
+            const pos = x + ',' + y;
+            if (pos !== rotateBtnPos) {
+                rotateBtn.style.transform = `translate(${x}px, ${y}px)`;
+                rotateBtnPos = pos;
+            }
+            if (rotateBtn.hidden) rotateBtn.hidden = false;
         }
 
         // Zellen einzeln als Symbol (ab 2 Geraetepixeln je Zelle)
@@ -53338,10 +53410,7 @@ game0f1ife.html
             // offenes Modal: Esc schliesst nur das Modal, die Auswahl bleibt
             if (typing || document.querySelector('dialog[open]')) return;
             if (e.key === 'r' || e.key === 'R') {
-                if (state.placementMode) {
-                    state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
-                    touch();
-                }
+                rotateSelection();
             } else if (e.key === 'Escape') {
                 deselectPattern();
             } else if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -53360,12 +53429,47 @@ game0f1ife.html
 
         // Touch: Tippen schaltet eine Zelle. Mit Muster: erstes Tippen zeigt die Vorschau,
         // Tippen auf die Vorschau setzt das Muster, Tippen daneben verschiebt sie.
+        // Ziehen, das auf der Vorschau beginnt, schiebt die Vorschau statt der Welt.
         let touchClickStart = null;
+        let ghostDrag = null;       // { startX, startY, anchorX, anchorY, moved }
+        function touchOnGhost(sx, sy) {
+            const a = state.touchAnchor;
+            if (!state.placementMode || !a) return false;
+            const b = patternBounds(state.placementMode);
+            // mindestens ein Fingerbreit Rand, damit auch kleine Muster greifbar sind
+            const pad = Math.max(1, 24 / config.cellSize);
+            const cx = state.viewport.x + sx / config.cellSize, cy = state.viewport.y + sy / config.cellSize;
+            return cx >= a.x + b.minX - pad && cx <= a.x + b.maxX + 1 + pad &&
+                   cy >= a.y + b.minY - pad && cy <= a.y + b.maxY + 1 + pad;
+        }
         canvas.addEventListener('touchstart', (e) => {
             mouseScreenPos = null;
             touchClickStart = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
-        }, { passive: true });
+            ghostDrag = null;
+            if (touchClickStart && touchOnGhost(touchClickStart.x, touchClickStart.y)) {
+                if (e.cancelable) e.preventDefault();
+                ghostDrag = { startX: touchClickStart.x, startY: touchClickStart.y,
+                              anchorX: state.touchAnchor.x, anchorY: state.touchAnchor.y, moved: false };
+            }
+        }, { passive: false });
+        canvas.addEventListener('touchmove', (e) => {
+            if (!ghostDrag) return;
+            if (e.touches.length !== 1) { ghostDrag = null; return; }
+            if (e.cancelable) e.preventDefault();
+            const t = e.touches[0];
+            const dx = t.clientX - ghostDrag.startX, dy = t.clientY - ghostDrag.startY;
+            if (Math.abs(dx) >= 10 || Math.abs(dy) >= 10) ghostDrag.moved = true;
+            const nx = ghostDrag.anchorX + Math.round(dx / config.cellSize);
+            const ny = ghostDrag.anchorY + Math.round(dy / config.cellSize);
+            if (nx !== state.touchAnchor.x || ny !== state.touchAnchor.y) {
+                state.touchAnchor = { x: nx, y: ny };
+                touch();
+            }
+        }, { passive: false });
         canvas.addEventListener('touchend', (e) => {
+            const dragged = ghostDrag && ghostDrag.moved;
+            if (e.touches.length === 0) ghostDrag = null;
+            if (dragged) { touchClickStart = null; return; }
             if (touchClickStart && e.changedTouches.length === 1 && e.touches.length === 0) {
                 const t = e.changedTouches[0];
                 if (Math.abs(t.clientX - touchClickStart.x) < 10 && Math.abs(t.clientY - touchClickStart.y) < 10) {
@@ -53396,6 +53500,8 @@ game0f1ife.html
             // keine ganzen Zellen mehr genau), rein bis scale 10 (cellSize 160)
             minScale: 1e-12,
             maxScale: 10,
+            // Finger auf der Vorschau: die Vorschau wandert, die Welt bleibt stehen
+            shouldIgnoreTouchDrag: () => ghostDrag !== null,
             wheelSpeed: 0.12,
             wheelThrottleMs: 50,
             wheelDeltaThreshold: 5,
@@ -53674,7 +53780,7 @@ game0f1ife.html
         requestAnimationFrame(gameLoop);
 
         // fuer Tests (tests/game0f1ife/run.js)
-        window.game0f1ife = { state, config, zoom, post, get dirty() { return dirty; }, get backup() { return backup; } };
+        window.game0f1ife = { state, config, zoom, post, ghostAnchor, get dirty() { return dirty; }, get backup() { return backup; } };
 
     })();
     </script>
