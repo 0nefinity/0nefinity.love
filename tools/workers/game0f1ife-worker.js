@@ -95,6 +95,7 @@ function deterministic() {
 const EXPLORE_MS = 8000, EXPLORE_GPU_MS = 20000;
 const msPerGen = { hash: 0, tile: 0, gpu: 0 }, measuredAt = { hash: -Infinity, tile: -Infinity, gpu: -Infinity };
 let behind = false, ruleKey = '';
+const HASH_PROBE_MAX_CELLS = 150000; // groesser: keine neue Sonde in HashLife (siehe wantEngine)
 let hashK = 0;                       // Sprungweite 2^hashK, nach gemessener Sprungdauer geregelt
 
 // === WEBGPU ===
@@ -125,7 +126,10 @@ function wantEngine() {
     const now = performance.now();
     const key = [config.birthCount, config.survivalMin, config.survivalMax, config.spontaneousLife > 0, config.randomDeath > 0].join();
     if (key !== ruleKey) { ruleKey = key; measuredAt.hash = measuredAt.tile = measuredAt.gpu = -Infinity; }
-    const det = deterministic();
+    // HashLife laedt die Welt zuerst in seinen Baum; das ist nicht unterbrechbar und kostet bei einer dichten Suppe
+    // (Handy, 4x gedrosselt: ca. 700k Zellen, 2 s Stille, am Anfang 0 Gen/s). Ab HASH_PROBE_MAX_CELLS betritt eine
+    // CPU-Welt HashLife nicht neu; wer schon dort ist, bleibt.
+    const det = deterministic() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS);
     const cands = ['tile'];
     if (det) cands.push('hash');
     if (gpuEligible()) cands.push('gpu');

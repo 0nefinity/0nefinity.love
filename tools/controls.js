@@ -2230,7 +2230,17 @@
         }
 
         // Update body max-height based on panel position (desktop)
+	        // Die Hoehe wird kurz zurueckgesetzt (max-height faellt auf die CSS-Grenze) und dann neu gesetzt; dabei klemmt der
+	        // Browser scrollTop auf die groessere Hoehe und gibt es nicht zurueck. Bei jeder Metrik-Aktualisierung sprang das
+	        // Panel so um bis zu 85 px hoch, die letzte Zeile war nie erreichbar.
 	        _updateBodyHeight(explicitTop = null) {
+	            if (!this.bodyEl) return;
+	            const st = this.bodyEl.scrollTop;
+	            this._updateBodyHeightRaw(explicitTop);
+	            if (this.bodyEl.scrollTop !== st) this.bodyEl.scrollTop = st;
+	        }
+
+	        _updateBodyHeightRaw(explicitTop = null) {
             if (!this.bodyEl) return;
             if (isMobile()) {
                 this._updateMobileBodyHeight();
