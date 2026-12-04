@@ -97129,6 +97129,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   atomicOr(&dst[u32(fy) * p.wd + u32(fx >> 5u)], 1u << u32(fx & 31));
 }
 `;
+    // Bearbeiten: Eintraege (Wortindex, setzen, loeschen), je Wortindex hoechstens einer; p.actual = Anzahl
+    const WGSL_EDIT = WGSL_COMMON + `
+@group(0) @binding(1) var<storage, read> ed: array<u32>;
+@group(0) @binding(2) var<storage, read_write> dst: array<u32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  let i = id.x + id.y * 4194240u;
+  if (i >= p.actual) { return; }
+  let idx = ed[3u * i];
+  dst[idx] = (dst[idx] & ~ed[3u * i + 2u]) | ed[3u * i + 1u];
+}
+`;
     const WGSL_STATS = WGSL_COMMON + `
 @group(0) @binding(1) var<storage, read> src: array<u32>;
 @group(0) @binding(2) var<storage, read_write> st: S;
@@ -97254,6 +97266,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             this.pSprinkle = mk(WGSL_SPRINKLE);
             this.pStats = mk(WGSL_STATS);
             this.pExtract = mk(WGSL_EXTRACT);
+            this.pEdit = mk(WGSL_EDIT);
             this.pDensity = mk(WGSL_DENSITY);
             this.uni = device.createBuffer({ size: SLOT * SLOTS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
             this.uniData = new ArrayBuffer(SLOT * SLOTS);
@@ -97579,6 +97592,74 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 acc.lit[acc.n++] = j;
             }
             rd.unmap(); out.destroy(); rd.destroy();
+        }
+
+
+        /**
+         * Zellen direkt im GPU-Puffer setzen oder loeschen (xy: x0, y0, x1, y1, ...; Weltkoordinaten), ohne die Welt
+         * herunterzuladen. Das Feld waechst bei Bedarf (samt Randband). Gibt false zurueck, wenn es nicht passt
+         * (nichts geaendert). Population kommt aus einem Zaehldurchgang danach.
+         */
+        async edit(xy, alive) {
+            const n = xy.length >> 1;
+            if (n === 0) return true;
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            for (let i = 0; i < n; i++) {
+                const x = xy[2 * i], y = xy[2 * i + 1];
+                if (x < x0) x0 = x; if (x > x1) x1 = x;
+                if (y < y0) y0 = y; if (y > y1) y1 = y;
+            }
+            if (!Number.isFinite(x0) || !this.ensureCovers({ x0, y0, x1, y1 })) return false;
+            const words = new Map();
+            for (let i = 0; i < n; i++) {
+                const x = xy[2 * i], y = xy[2 * i + 1];
+                const tx = Math.floor(x / 32);
+                const idx = (y - this.oy) * this.wd + (tx - this.ox);
+                const bit = (1 << (x - tx * 32)) >>> 0;
+                words.set(idx, ((words.get(idx) || 0) | bit) >>> 0);
+            }
+            const m = words.size;
+            const list = new Uint32Array(m * 3);
+            let k = 0;
+            for (const [idx, mask] of words) { list[k++] = idx; list[k++] = alive ? mask : 0; list[k++] = alive ? 0 : mask; }
+            const d = this.device;
+            const eb = d.createBuffer({ size: Math.max(12, list.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+            d.queue.writeBuffer(eb, 0, list.buffer, 0, list.byteLength);
+            const slot = SLOTS - 3;
+            this._slot(slot, { actual: m });
+            d.queue.writeBuffer(this.uni, slot * SLOT, this.uniData, slot * SLOT, SLOT);
+            this._slot(BATCH_MAX, {});
+            d.queue.writeBuffer(this.uni, BATCH_MAX * SLOT, this.uniData, BATCH_MAX * SLOT, SLOT);
+            d.queue.writeBuffer(this.statBuf, 0, new Uint32Array(2));
+            const bg = d.createBindGroup({ layout: this.bgl, entries: [
+                { binding: 0, resource: { buffer: this.uni, size: SLOT } },
+                { binding: 1, resource: { buffer: eb } },
+                { binding: 2, resource: { buffer: this.bufs[this.cur] } },
+            ] });
+            const cmd = d.createCommandEncoder();
+            const pass = cmd.beginComputePass();
+            pass.setPipeline(this.pEdit);
+            pass.setBindGroup(0, bg, [slot * SLOT]);
+            const wgs = Math.ceil(m / 64);
+            pass.dispatchWorkgroups(Math.min(wgs, 65535), Math.ceil(wgs / 65535));
+            pass.setPipeline(this.pStats);
+            pass.setBindGroup(0, this.cur === 0 ? this.bgAstat : this.bgBstat, [BATCH_MAX * SLOT]);
+            pass.dispatchWorkgroups(Math.ceil(this.wd / 8), Math.ceil(this.hd / 8));
+            pass.end();
+            cmd.copyBufferToBuffer(this.statBuf, 0, this.statRead, 0, 8);
+            d.queue.submit([cmd.finish()]);
+            const st = await this._readStats();
+            eb.destroy();
+            this.population = st.count;
+            return true;
+        }
+
+        async getCell(x, y) {
+            const tx = Math.floor(x / 32), ty = Math.floor(y / 32);
+            if (tx < this.ox || tx >= this.ox + this.wd || ty * 32 < this.oy || ty * 32 >= this.oy + this.hd) return false;
+            const s = await this.readRect(tx * 32, ty * 32, tx * 32 + 31, ty * 32 + 31);
+            if (s.count === 0) return false;
+            return ((s.data[y - ty * 32] >>> (x - tx * 32)) & 1) === 1;
         }
 
         async download() { return this.readRect(); }
@@ -103560,8 +103641,9 @@ async function ensureEngine() {
     engine = want;
 }
 
-// Eingriffe der Seite (Zellen setzen, leeren) laufen auf der CPU-Welt; danach kurz Ruhe, damit ein Strich
-// nicht bei jedem Zug die Welt hin- und herschiebt
+// Zellen setzen schreibt auf der GPU direkt in den Puffer (gpu.edit); nur wenn das Feld nicht reicht, sowie Leeren und
+// Wiederherstellen laufen auf der CPU-Welt, danach kurz Ruhe, damit ein Strich nicht bei jedem Zug die Welt hin- und
+// herschiebt
 async function toCpu() {
     gpuBlockedUntil = Math.max(gpuBlockedUntil, performance.now() + GPU_EDIT_PAUSE_MS);
     await leaveGpu();
@@ -103846,11 +103928,13 @@ async function handle(type, data) {
         }
 
         case 'setCell':
+            if (engine === 'gpu' && await gpu.edit([data.x, data.y], data.alive)) break;
             await toCpu();
             setCell(data.x, data.y, data.alive);
             break;
 
         case 'toggle':
+            if (engine === 'gpu' && await gpu.edit([data.x, data.y], !(await gpu.getCell(data.x, data.y)))) break;
             await toCpu();
             setCell(data.x, data.y, !getCell(data.x, data.y));
             break;
@@ -103858,6 +103942,7 @@ async function handle(type, data) {
         case 'setCells': {
             // data.xy: x0, y0, x1, y1, ... (Float64Array); grosse Gebilde kachelweise statt Zelle fuer Zelle
             const xy = data.xy || data.positions.flat();
+            if (engine === 'gpu' && await gpu.edit(xy, true)) break;
             await toCpu();
             if (engine === 'hash') {
                 const s = new LC.CellStore();

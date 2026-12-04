@@ -86,6 +86,68 @@ window.runAll = async function (only) {
     return out;
 };
 
+// Bearbeiten direkt im GPU-Puffer (gpu.edit): zwischen den Generationen Zellen setzen und loeschen (Wortgrenzen,
+// negative Koordinaten, weit weg = Feld waechst), dann bitgleich gegen life-core, das dieselben Eingriffe auf der CPU macht
+window.runEdit = async function () {
+    const out = { results: [] };
+    const gpu = await G.LifeGpu.create((m) => out.results.push({ name: 'FEHLER', ok: false, why: m }));
+    const cfg = { ...BASE, spontaneousLife: 0.0005 };
+    const vp = { x: 0, y: 0, cols: 64, rows: 64 };
+    const seed = 777;
+    let cpu = soup(200, 200, -100, -100, 0.3, 7);
+    if (!gpu.load(cpu.snapshot(), null)) return { results: [{ name: 'load', ok: false }], ok: false };
+    const stepBoth = async (g0, n) => {
+        for (let g = 0; g < n; g++) cpu = LC.step(cpu, cfg, vp, LC.hashRng(seed, g0 + g));
+        let done = 0;
+        while (done < n) { const r = await gpu.run(cfg, seed, g0 + done, n - done, vp); if (r.failed) throw new Error(r.failed); done += r.done; }
+    };
+    const edits = [
+        ['setze Wortgrenze 31/32', [[31, 5], [32, 5], [30, 5], [33, 6], [0, 0], [-1, 0], [-32, -7], [-33, -7]], true],
+        ['loesche Bereich', Array.from({ length: 60 }, (_, i) => [-20 + (i % 10), -20 + Math.floor(i / 10)]), false],
+        ['Gleiter weit weg (Feld waechst)', [[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]].map(([a, b]) => [a + 5000, b - 4000]), true],
+        ['dichter Block 70x40', Array.from({ length: 2800 }, (_, i) => [200 + (i % 70), 100 + Math.floor(i / 70)]), true],
+        ['einzelne Zelle zweimal', [[7, 7], [7, 7], [9, 9]], true],
+    ];
+    let gen = 0;
+    const sample = async (name) => {
+        const a = sig(cpu.snapshot()), b = sig(await gpu.download());
+        const ok = a.h === b.h && a.count === b.count && a.tiles === b.tiles && gpu.population === a.count;
+        out.results.push({ name, ok, cpu: a, gpu: b, pop: gpu.population });
+    };
+    await stepBoth(gen, 12); gen += 12;
+    for (const [name, cellsXY, alive] of edits) {
+        for (const [x, y] of cellsXY) { if (alive) cpu.add(x, y); else cpu.delete(x, y); }
+        const ok = await gpu.edit(cellsXY.flat(), alive);
+        if (!ok) { out.results.push({ name, ok: false, why: 'edit abgelehnt' }); continue; }
+        await sample('direkt nach: ' + name);
+        await stepBoth(gen, 9); gen += 9;
+        await sample('nach 9 Generationen: ' + name);
+    }
+    // getCell
+    const probe = [[31, 5], [200, 100], [6000, 6000], [-1, 0]];
+    for (const [x, y] of probe) {
+        const g = await gpu.getCell(x, y), c = cpu.has(x, y);
+        out.results.push({ name: 'getCell ' + x + ',' + y, ok: g === c, g, c });
+    }
+    out.ok = out.results.length > 0 && out.results.every(r => r.ok);
+    return out;
+};
+
+// Durchsatz auf einer Suppe size x size (Generationen/s auf der GPU, gemessen mit Rueckkopplung); Software-Adapter erkennt man am Wert
+window.runSpeed = async function (size, gens) {
+    const gpu = await G.LifeGpu.create((m) => { throw new Error(m); });
+    const st = soup(size, size, 0, 0, 0.35, 42);
+    gpu.load(st.snapshot(), null);
+    const cfg = { ...BASE };
+    const vp = { x: 0, y: 0, cols: 64, rows: 64 };
+    await gpu.run(cfg, 1, 0, 8, vp);
+    const t0 = performance.now();
+    let done = 0;
+    while (done < gens) { const r = await gpu.run(cfg, 1, 8 + done, gens - done, vp); done += r.done; }
+    const ms = performance.now() - t0;
+    return { size, gens: done, ms: Math.round(ms), genPerSec: Math.round(done * 1000 / ms), adapter: gpu.adapterInfo && gpu.adapterInfo.vendor };
+};
+
 // Dichtebild von der GPU gegen life-core (densitySnap): gleiche Summe; die CPU zaehlt in Zweierbloecken, die GPU im genauen Kasten, einzelne Pixel weichen daher ab
 window.runDensity = async function () {
     const res = [];

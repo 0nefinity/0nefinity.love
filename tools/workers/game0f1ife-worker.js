@@ -190,8 +190,9 @@ async function ensureEngine() {
     engine = want;
 }
 
-// Eingriffe der Seite (Zellen setzen, leeren) laufen auf der CPU-Welt; danach kurz Ruhe, damit ein Strich
-// nicht bei jedem Zug die Welt hin- und herschiebt
+// Zellen setzen schreibt auf der GPU direkt in den Puffer (gpu.edit); nur wenn das Feld nicht reicht, sowie Leeren und
+// Wiederherstellen laufen auf der CPU-Welt, danach kurz Ruhe, damit ein Strich nicht bei jedem Zug die Welt hin- und
+// herschiebt
 async function toCpu() {
     gpuBlockedUntil = Math.max(gpuBlockedUntil, performance.now() + GPU_EDIT_PAUSE_MS);
     await leaveGpu();
@@ -476,11 +477,13 @@ async function handle(type, data) {
         }
 
         case 'setCell':
+            if (engine === 'gpu' && await gpu.edit([data.x, data.y], data.alive)) break;
             await toCpu();
             setCell(data.x, data.y, data.alive);
             break;
 
         case 'toggle':
+            if (engine === 'gpu' && await gpu.edit([data.x, data.y], !(await gpu.getCell(data.x, data.y)))) break;
             await toCpu();
             setCell(data.x, data.y, !getCell(data.x, data.y));
             break;
@@ -488,6 +491,7 @@ async function handle(type, data) {
         case 'setCells': {
             // data.xy: x0, y0, x1, y1, ... (Float64Array); grosse Gebilde kachelweise statt Zelle fuer Zelle
             const xy = data.xy || data.positions.flat();
+            if (engine === 'gpu' && await gpu.edit(xy, true)) break;
             await toCpu();
             if (engine === 'hash') {
                 const s = new LC.CellStore();
