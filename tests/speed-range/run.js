@@ -1,7 +1,7 @@
 // Tempo-Skala-Test (Playwright, Pixel-7-Profil). Aufruf:
 //   node run.js [baseUrl] [--local /pfad/zum/repo] [--no-grow] [--page /018]
-// Regel: Der Speed-Regler waechst mit dem hoechsten erreichten Wert (Spitze x 2), sinkt in der Sitzung nie,
-// man kann ueber das alte Ende hinaus per Ziehen und per Tippen weiter erhoehen. Neue Sitzung: wieder die Config-Obergrenze.
+// Regel: Der Speed-Regler waechst mit dem hoechsten erreichten Wert (Spitze x 2), sinkt bis zum Neuladen nie,
+// man kann ueber das alte Ende hinaus per Ziehen und per Tippen weiter erhoehen. Neuladen und neue Sitzung: wieder die Config-Obergrenze.
 // --local liefert meta.js, meta.css, 0nefinity.js und tools/controls.js aus dem Checkout.
 // --no-grow entfernt "grow: true" aus 0nefinity.js (Gegenprobe: der Test muss rot werden).
 // Playwright/Chromium per Umgebung: PLAYWRIGHT_PATH, CHROME_PATH.
@@ -34,7 +34,7 @@ async function newCtx(browser) {
 }
 
 async function openPage(ctx, tab) {
-    // tab: vorhandener Tab (Neuladen behaelt sessionStorage, ein neuer Tab nicht)
+    // tab: vorhandener Tab (Neuladen im selben Tab)
     const p = tab || await ctx.newPage();
     if (!tab) p.on('pageerror', e => console.log('  pageerror: ' + e.message));
     const cdp = await ctx.newCDPSession(p);
@@ -127,7 +127,7 @@ async function openPage(ctx, tab) {
     // Neu laden in derselben Sitzung
     ({ p, gesture, speed, type, auto } = await openPage(ctx, p));
     s = await speed();
-    check('Neu laden (gleiche Sitzung): Obergrenze bleibt', s.max >= grown, `max ${s.max}, erwartet >= ${grown}`);
+    check('Neu laden (gleiche Sitzung): wieder Config-Obergrenze', s.max === 1440 && s.max < grown, `max ${s.max}, erwartet 1440`);
     await ctx.close();
 
     // Neue Sitzung

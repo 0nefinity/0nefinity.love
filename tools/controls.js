@@ -205,25 +205,10 @@
         return sign * preciseNormalize(scaled, nextDecimals);
     }
 
-    // Hoechster erreichter Wert eines wachsenden Reglers, je Seite und Regler fuer die Browser-Sitzung.
-    // Ohne nutzbaren sessionStorage bleibt er im Speicher der Seite.
+    // Hoechster erreichter Wert eines wachsenden Reglers, nur im Speicher der Seite: Neuladen setzt die Skala zurueck.
     const sliderPeaks = {};
-    function sliderPeakKey(key) { return '018.sliderpeak:' + location.pathname + ':' + key; }
-    function loadSliderPeak(key) {
-        let v = sliderPeaks[key];
-        try {
-            const raw = sessionStorage.getItem(sliderPeakKey(key));
-            if (raw !== null) {
-                const n = Number(raw);
-                if (Number.isFinite(n) && !(n <= (v ?? -Infinity))) v = n;
-            }
-        } catch (_) { /* Speicher gesperrt: Wert bleibt im Speicher */ }
-        return v ?? -Infinity;
-    }
-    function saveSliderPeak(key, value) {
-        sliderPeaks[key] = value;
-        try { sessionStorage.setItem(sliderPeakKey(key), String(value)); } catch (_) { /* Speicher gesperrt */ }
-    }
+    function loadSliderPeak(key) { return sliderPeaks[key] ?? -Infinity; }
+    function saveSliderPeak(key, value) { sliderPeaks[key] = value; }
 
     function getProjectedSliderBounds(config, fallbackValue = 0) {
         const safeFallback = Number.isFinite(fallbackValue) ? fallbackValue : 0;
@@ -3276,8 +3261,8 @@
         // === ROW CREATION METHODS ===
 
         /**
-         * Wachsende Skala (config.grow): hoechster erreichter Wert je Seite und Regler bleibt in sessionStorage,
-         * die Obergrenze liegt bei Spitze x Puffer und sinkt in der Sitzung nie. Beim Ziehen wird die Skala nur
+         * Wachsende Skala (config.grow): hoechster erreichter Wert je Regler bleibt bis zum Neuladen,
+         * die Obergrenze liegt bei Spitze x Puffer und sinkt bis dahin nie. Beim Ziehen wird die Skala nur
          * erweitert, wenn der Daumen am Ende ankommt; den Rest erledigt das Loslassen. Liefert true, wenn max stieg.
          */
         _growSlider(key, value) {

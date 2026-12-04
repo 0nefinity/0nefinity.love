@@ -1,7 +1,7 @@
 // Reset-/Neuladen-Test fuer die Speed-Choreografie (Playwright, Pixel-7-Profil). Aufruf:
 //   node run.js [baseUrl] [--local /pfad/zum/repo] [--page /018]
 // Regel: Reset (und Rueckgaengig) fasst die Choreografie mit an; Neuladen startet ohne liegengebliebene Choreografie;
-// die freigeschaltete Speed-Skala (sessionStorage) bleibt nach Reset und Neuladen.
+// die freigeschaltete Speed-Skala bleibt nach Reset, Neuladen setzt sie auf die Config-Obergrenze zurueck.
 // --local liefert meta.js, meta.css, 0nefinity.js und tools/controls.js aus dem Checkout.
 // Playwright/Chromium per Umgebung: PLAYWRIGHT_PATH, CHROME_PATH.
 const fs = require('fs');
@@ -101,7 +101,7 @@ const clickUndo = async p => { await p.evaluate(() => [...document.querySelector
     await p.waitForTimeout(800);
     await openPanel(ctx, p);
     check('Neuladen: Choreografie weg', (await step0(p))[0] === defStep0[0] && (await stepCount(p)) === defCount, JSON.stringify(await step0(p)) + ' n=' + await stepCount(p));
-    check('Neuladen: Skala bleibt', (await peak(p)) >= grown, String(await peak(p)));
+    check('Neuladen: freigeschaltete Skala weg', (await peak(p)) < 5000, `max ${await peak(p)}, vorher ${grown}`);
     await setStep0(p, 555);
     // erneut oeffnen (Navigation, kein Reload): auch hier keine liegengebliebene Choreografie
     await p.goto(base + PAGE, { waitUntil: 'load' });
