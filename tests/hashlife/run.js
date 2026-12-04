@@ -162,4 +162,36 @@ for (const k of [1, 3, 5, 8]) {
     assert(a.gcCount > 0, 'gc lief nicht');
     console.log('ok gc', a.gcCount);
 }
+
+// 8. Sicherung: exportTree/fromTree gibt die ganze Welt zurueck (auch weit draussen), sie laeuft danach gleich weiter
+{
+    const pts = soup(9, 2000, 120);
+    const a = hlOf(pts, conway, 0, 0);
+    for (const [x, y] of P.glider) a.setCell(x + 2 ** 45, y - 2 ** 45, true);
+    for (let i = 0; i < 5; i++) a.step(4);
+    const tree = a.exportTree();
+    assert(tree.children instanceof Int32Array, 'children als Int32Array (uebertragbar)');
+    const b = HashLife.fromTree(tree, conway);
+    assert.strictEqual(b.population, a.population, 'Bevoelkerung nach Sicherung');
+    assert.strictEqual(b.rootL, a.rootL);
+    assert.deepStrictEqual(cellsOfSnap(b.allTiles()), cellsOfSnap(a.allTiles()), 'Welt nach Sicherung');
+    for (let i = 0; i < 6; i++) { a.step(5); b.step(5); }
+    assert.deepStrictEqual(cellsOfSnap(b.allTiles()), cellsOfSnap(a.allTiles()), 'weiter gerechnet nach Sicherung');
+    // die Sicherung ist kompakt: Knoten statt Kacheln
+    assert(tree.children.length / 4 < a.n, 'nur erreichbare Knoten');
+    // leere Welt
+    const e = HashLife.fromTree(new HashLife(conway).exportTree(), conway);
+    assert.strictEqual(e.population, 0);
+    console.log('ok exportTree/fromTree', tree.children.length / 4, 'Knoten');
+}
+
+// 9. Sprungweite am Rand des Zaehlbaren: HashLife.MAX_K ist der groesste Sprung, den step() ohne RangeError kann
+{
+    const { MAX_K } = require('../../tools/hashlife.js');
+    assert(Number.isInteger(MAX_K) && MAX_K > 40, 'MAX_K ' + MAX_K);
+    const h = hlOf(P.glider, conway, 0, 0);
+    h.step(MAX_K);
+    assert.strictEqual(h.population, 5, 'Glider nach 2^MAX_K');
+    console.log('ok MAX_K', MAX_K);
+}
 console.log('ALLE GRUEN');

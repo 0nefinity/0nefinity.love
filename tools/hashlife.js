@@ -351,6 +351,37 @@
             return this._snap(Math.floor(x0 / 32) * 32, Math.floor(y0 / 32) * 32, x1, y1);
         }
 
+        /**
+         * Ganze Welt als Knotenbaum, zum Sichern ausserhalb des Workers: children[4 * (i - 2) ..] sind NW, NE, SW, SE
+         * von Knoten i; 0 und 1 bleiben nichts und eins. Kinder stehen immer vor ihren Eltern, die Wurzel zuletzt.
+         * Kostet nur die erreichbaren Knoten, nicht die Kacheln: ein Gun nach 2^40 Generationen bleibt klein.
+         */
+        exportTree() {
+            const map = new Map([[0, 0], [1, 1]]);
+            const out = [];
+            const visit = (id) => {
+                if (map.has(id)) return map.get(id);
+                const nw = visit(this.NW[id]), ne = visit(this.NE[id]), sw = visit(this.SW[id]), se = visit(this.SE[id]);
+                const v = out.length / 4 + 2;
+                out.push(nw, ne, sw, se);
+                map.set(id, v);
+                return v;
+            };
+            const root = visit(this.root);
+            return { children: Int32Array.from(out), root, rootL: this.rootL };
+        }
+
+        /** Gegenstueck zu exportTree */
+        static fromTree(tree, cfg) {
+            const h = new HashLife(cfg);
+            const c = tree.children, n = c.length / 4;
+            const ids = new Int32Array(n + 2);
+            ids[0] = 0; ids[1] = 1;
+            for (let i = 0; i < n; i++) ids[i + 2] = h.join(ids[c[i * 4]], ids[c[i * 4 + 1]], ids[c[i * 4 + 2]], ids[c[i * 4 + 3]]);
+            if (n > 0) { h.root = ids[tree.root]; h.rootL = tree.rootL; }
+            return h;
+        }
+
         /** Dichtebild (life-core densityAcc): Knoten, die auf ein Pixel fallen, zaehlen als Ganzes */
         density(acc) {
             const cp = acc.cellPx, W = acc.W, H = acc.H;
@@ -369,7 +400,9 @@
         }
     }
 
-    const api = { HashLife, MAX_LEVEL };
+    // groesster Sprung 2^k: step() braucht die Wurzel auf Ebene k + 2 und eine Ebene Luft
+    const MAX_K = MAX_LEVEL - 3;
+    const api = { HashLife, MAX_LEVEL, MAX_K };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.HashLifeCore = api;
 })(typeof self !== 'undefined' ? self : this);

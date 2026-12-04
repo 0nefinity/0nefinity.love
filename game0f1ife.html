@@ -206,6 +206,10 @@
         let frameMs = 16, drawMs = 0;        // gemessen: Bildabstand und Zeichendauer; daraus das Zeitbudget des Workers je Auftrag
         let slowFrames = false;              // die Seite schafft ihre Bilder nicht: seltener neue Welt, dafuer mehr je Lieferung
         const crashes = [];
+        // Sicherung der ganzen Welt (vom Worker, alle paar Sekunden) und alles, was die Welt seither veraendert hat.
+        // Jede Aenderung traegt die seq des letzten Auftrags: eine Sicherung aus Auftrag S enthaelt alles mit Marke < S.
+        let backup = null;                   // { world, seq, generation }
+        let worldLog = [];                   // [{ tag, msg, generation }]
 
         // Ein Auftrag rechnet so lange, wie ein Bild dauert; ist die Seite selbst am Anschlag, doppelt so lange
         function workerBudget() {
@@ -240,6 +244,11 @@
             if (msg.type === 'error') { onWorkerError(msg); return; }
             if (msg.type !== 'cells' || !inFlight || msg.seq !== inFlight.seq) return;
             inFlight = null;
+            // Die Sicherung gilt auch fuer eine verfallene Antwort: sie zeigt den Worker, wie er gerade ist
+            if (msg.backup) {
+                backup = { world: msg.backup, seq: msg.seq, generation: msg.epoch === epoch ? state.generation + msg.steps : null };
+                worldLog = worldLog.filter(e => e.tag >= msg.seq);
+            }
             if (msg.epoch !== epoch) return;     // Antwort aus der Welt vor dem Reset
             state.cells = LifeCore.CellStore.fromSnapshot(msg);
             state.population = msg.population;
@@ -254,6 +263,11 @@
             state.capped = msg.capped;
             state.engine = msg.engine;
             debt -= msg.steps;
+            if (msg.edge && !config.paused) {
+                // Die Welt ist bis ans Ende des Zaehlbaren gewachsen: anhalten, die Welt bleibt, wie sie ist
+                console.error('[game0f1ife] Rand des Zaehlbaren erreicht, Simulation angehalten');
+                togglePause();
+            }
             touch();
         }
 
@@ -287,15 +301,28 @@
             editsSinceStep = [];
             epoch++;
             viewStale = true;
-            // Neustart nach Absturz: was die Seite hat, ist das Bild; die Welt ausserhalb faengt neu an
+            // Neustart nach Absturz: die ganze Welt aus der letzten Sicherung, dann alles seither noch einmal.
+            // Die Welt springt dabei hoechstens um die paar Sekunden seit der Sicherung zurueck.
             worker.postMessage({
                 type: 'init',
-                data: { snapshot: state.cells.snapshot(), config: workerConfig(), viewport: workerViewport() }
+                data: { backup: backup && backup.world, snapshot: backup ? null : state.cells.snapshot(), config: workerConfig(), viewport: workerViewport() }
             });
+            if (!backup) { worldLog = []; return; }
+            let gen = backup.generation;
+            for (const e of worldLog) {
+                worker.postMessage(e.msg);
+                if (e.msg.type === 'clear') gen = 0;
+                else if (e.msg.type === 'restore') gen = e.generation;
+            }
+            state.generation = gen === null ? state.generation : gen;
+            debt = 0;
         }
 
+        const WORLD_MSGS = new Set(['setCell', 'toggle', 'setCells', 'clear', 'restore']);
         function post(msg) {
-            if (worker) worker.postMessage(msg);
+            if (!worker) return;
+            worker.postMessage(msg);
+            if (WORLD_MSGS.has(msg.type)) worldLog.push({ tag: seq, msg, generation: state.generation });
         }
 
         function syncConfigToWorker() {
@@ -761,6 +788,23 @@
             }, 200);
         }
 
+        // Speed-Skala: der Regler zaehlt Verdopplungen (Daumen bei s heisst 2^s - 1 Generationen pro Sekunde, 0 ist Stillstand).
+        // Er waechst mit (grow), jede Strecke am Ende verdoppelt das Tempo vielfach: so reicht ein Daumen bis dorthin,
+        // wo HashLife Billiarden Generationen je Sekunde springt. + und - verdoppeln und halbieren.
+        const SPEED_PLAIN = 100000;          // darunter als Zahl, darueber als Zweierpotenz
+        const speedScale = {
+            toSliderValue: (v) => Math.log2(Math.max(0, v) + 1),
+            fromSliderValue: (s) => { const v = 2 ** Math.max(0, s) - 1; return v < SPEED_PLAIN ? Math.round(v) : v; },
+            formatDisplayValue: (v) => v < SPEED_PLAIN ? String(Math.round(v)) : '2^' + +Math.log2(v + 1).toFixed(1),
+            parseDisplayValue: (text) => {
+                const t = String(text).trim().replace(',', '.');
+                const m = /^2\s*\^\s*(-?[\d.]+)$/.exec(t);
+                const v = m ? 2 ** Number(m[1]) - 1 : Number(t);
+                return Number.isFinite(v) && v >= 0 ? v : NaN;
+            },
+            nudge: (v, dir) => dir > 0 ? (v < 1 ? 1 : v * 2) : (v <= 1 ? 0 : v / 2),
+        };
+
         // === CONTROLS PANEL ===
         const panel = Controls.createPanel({ position: 'left' });
 
@@ -908,7 +952,8 @@
             .addDivider()
             .addSlider('speed', {
                 label: 'Speed',
-                min: 1, max: 9999, step: 1, grow: true,
+                min: 0, max: 14, step: 0.01, grow: true,
+                transform: speedScale,
                 value: config.speed,
                 decimals: 0,
                 onChange: (v) => { config.speed = v; writeUrl(); }
@@ -973,7 +1018,7 @@
         requestAnimationFrame(gameLoop);
 
         // fuer Tests (tests/game0f1ife/run.js)
-        window.game0f1ife = { state, config, zoom, get dirty() { return dirty; } };
+        window.game0f1ife = { state, config, zoom, post, get dirty() { return dirty; }, get backup() { return backup; } };
 
     })();
     </script>

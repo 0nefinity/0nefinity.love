@@ -14,7 +14,7 @@
 
 importScripts('/tools/life-core.js', '/tools/hashlife.js');
 const LC = LifeCore;
-const { HashLife } = HashLifeCore;
+const { HashLife, MAX_K } = HashLifeCore;
 
 // === SIMULATION STATE ===
 let config = {
@@ -193,11 +193,31 @@ async function tileGeneration() {
     capped = (win !== null && win.capped) || sp.capped;
 }
 
+// Sicherung der ganzen Welt fuer die Seite: stuerzt der Worker ab, faengt der neue hier an statt beim Bildausschnitt.
+// So oft, wie es wenig kostet: alle paar Sekunden, bei grossen Welten seltener (hoechstens 1/25 der Zeit).
+let lastBackupAt = -Infinity, backupMs = 0;
+function backup(transfer) {
+    const now = performance.now();
+    if (now - lastBackupAt < Math.max(2000, 25 * backupMs)) return null;
+    let b;
+    if (engine === 'hash') {
+        b = { kind: 'tree', ...hl.exportTree() };
+        transfer.push(b.children.buffer);
+    } else {
+        b = { kind: 'tiles', ...cells.snapshot() };
+        transfer.push(b.keys.buffer, b.data.buffer);
+    }
+    lastBackupAt = performance.now();
+    backupMs = lastBackupAt - now;
+    return b;
+}
+
 // Nur was die Seite zeigt: Kacheln im Bild mit halbem Bild Rand je Seite, oder das fertige Dichtebild
-function postView(seq, epoch, steps) {
+function postView(seq, epoch, steps, edge = false) {
     const v = viewport;
-    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null };
+    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null, edge };
     const transfer = [];
+    msg.backup = backup(transfer);
     if (v.cellPx >= DENSITY_PX) {
         const mx = Math.ceil(v.cols / 2), my = Math.ceil(v.rows / 2);
         const x0 = Math.floor(v.x) - mx, y0 = Math.floor(v.y) - my;
@@ -232,14 +252,26 @@ function getCell(x, y) { return engine === 'hash' ? hl.getCell(x, y) : cells.has
 // Nachrichten der Reihe nach, auch wenn eine Generation auf Hilfs-Worker wartet
 async function handle(type, data) {
     switch (type) {
-        case 'init':
-            engine = 'tile';
-            hl = null;
-            cells = data.snapshot ? LC.CellStore.fromSnapshot(data.snapshot) : new LC.CellStore();
+        case 'init': {
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
+            const b = data.backup;
+            if (b && b.kind === 'tree') {
+                // Sicherung aus HashLife: als Baum zurueck, ensureEngine packt sie bei Zufallsregeln in Kacheln um
+                engine = 'hash';
+                cells = null;
+                hl = HashLife.fromTree(b, deterministic() ? config : { ...config, spontaneousLife: 0, randomDeath: 0, birthCount: 3 });
+                hl.maxNodes = MAX_NODES;
+            } else {
+                engine = 'tile';
+                hl = null;
+                const snap = b || data.snapshot;
+                cells = snap ? LC.CellStore.fromSnapshot(snap) : new LC.CellStore();
+            }
+            lastBackupAt = -Infinity;
             ensureEngine();
             break;
+        }
 
         case 'config':
             config = { ...config, ...data };
@@ -255,15 +287,22 @@ async function handle(type, data) {
             if (data.speed > 0) speed = data.speed;
             if (data.budgetMs > 0) budgetMs = data.budgetMs;
             const t0 = performance.now();
-            let done = 0;
+            let done = 0, edge = false;
             const n = Math.max(0, Math.floor(data.n) || 0);
             if (engine === 'hash') {
                 // Sprungweite nach Tempo (je Bild ungefaehr ein Sprung), kleiner, wenn ein Sprung das Budget sprengt
-                const kSpeed = Math.max(0, Math.floor(Math.log2(Math.max(1, speed / 60))));
+                // Speed darf unendlich sein; der weiteste Sprung ist, was die Zahlen noch fassen
+                const kSpeed = Math.min(MAX_K, Math.max(0, Math.floor(Math.log2(Math.max(1, speed / 60)))));
                 if (hashK > kSpeed) hashK = kSpeed;
                 for (let g = 0; g < Infinity && g < n; g += 2 ** hashK) {
                     const s0 = performance.now();
-                    hl.step(hashK);
+                    // Am Rand des Zaehlbaren bleibt die Welt, wie sie ist (expand haengt nur leeren Raum an),
+                    // die Seite haelt an. Ein Neustart wuerde nur wieder an dieselbe Kante laufen.
+                    try { hl.step(hashK); } catch (err) {
+                        if (!(err instanceof RangeError && /Zaehlbare/.test(err.message))) throw err;
+                        edge = true;
+                        break;
+                    }
                     done += 2 ** hashK;
                     const ms = performance.now() - s0;
                     if (ms > budgetMs && hashK > 0) { hashK--; break; }
@@ -282,7 +321,7 @@ async function handle(type, data) {
                 behind = done < n;
                 if (done > 0) { msPerGen[engine] = (performance.now() - t0) / done; measuredAt[engine] = performance.now(); }
             }
-            postView(data.seq, data.epoch, done);
+            postView(data.seq, data.epoch, done, edge);
             break;
         }
 

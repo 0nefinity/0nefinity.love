@@ -52731,6 +52731,10 @@ game0f1ife.html
         let frameMs = 16, drawMs = 0;        // gemessen: Bildabstand und Zeichendauer; daraus das Zeitbudget des Workers je Auftrag
         let slowFrames = false;              // die Seite schafft ihre Bilder nicht: seltener neue Welt, dafuer mehr je Lieferung
         const crashes = [];
+        // Sicherung der ganzen Welt (vom Worker, alle paar Sekunden) und alles, was die Welt seither veraendert hat.
+        // Jede Aenderung traegt die seq des letzten Auftrags: eine Sicherung aus Auftrag S enthaelt alles mit Marke < S.
+        let backup = null;                   // { world, seq, generation }
+        let worldLog = [];                   // [{ tag, msg, generation }]
 
         // Ein Auftrag rechnet so lange, wie ein Bild dauert; ist die Seite selbst am Anschlag, doppelt so lange
         function workerBudget() {
@@ -52765,6 +52769,11 @@ game0f1ife.html
             if (msg.type === 'error') { onWorkerError(msg); return; }
             if (msg.type !== 'cells' || !inFlight || msg.seq !== inFlight.seq) return;
             inFlight = null;
+            // Die Sicherung gilt auch fuer eine verfallene Antwort: sie zeigt den Worker, wie er gerade ist
+            if (msg.backup) {
+                backup = { world: msg.backup, seq: msg.seq, generation: msg.epoch === epoch ? state.generation + msg.steps : null };
+                worldLog = worldLog.filter(e => e.tag >= msg.seq);
+            }
             if (msg.epoch !== epoch) return;     // Antwort aus der Welt vor dem Reset
             state.cells = LifeCore.CellStore.fromSnapshot(msg);
             state.population = msg.population;
@@ -52779,6 +52788,11 @@ game0f1ife.html
             state.capped = msg.capped;
             state.engine = msg.engine;
             debt -= msg.steps;
+            if (msg.edge && !config.paused) {
+                // Die Welt ist bis ans Ende des Zaehlbaren gewachsen: anhalten, die Welt bleibt, wie sie ist
+                console.error('[game0f1ife] Rand des Zaehlbaren erreicht, Simulation angehalten');
+                togglePause();
+            }
             touch();
         }
 
@@ -52812,15 +52826,28 @@ game0f1ife.html
             editsSinceStep = [];
             epoch++;
             viewStale = true;
-            // Neustart nach Absturz: was die Seite hat, ist das Bild; die Welt ausserhalb faengt neu an
+            // Neustart nach Absturz: die ganze Welt aus der letzten Sicherung, dann alles seither noch einmal.
+            // Die Welt springt dabei hoechstens um die paar Sekunden seit der Sicherung zurueck.
             worker.postMessage({
                 type: 'init',
-                data: { snapshot: state.cells.snapshot(), config: workerConfig(), viewport: workerViewport() }
+                data: { backup: backup && backup.world, snapshot: backup ? null : state.cells.snapshot(), config: workerConfig(), viewport: workerViewport() }
             });
+            if (!backup) { worldLog = []; return; }
+            let gen = backup.generation;
+            for (const e of worldLog) {
+                worker.postMessage(e.msg);
+                if (e.msg.type === 'clear') gen = 0;
+                else if (e.msg.type === 'restore') gen = e.generation;
+            }
+            state.generation = gen === null ? state.generation : gen;
+            debt = 0;
         }
 
+        const WORLD_MSGS = new Set(['setCell', 'toggle', 'setCells', 'clear', 'restore']);
         function post(msg) {
-            if (worker) worker.postMessage(msg);
+            if (!worker) return;
+            worker.postMessage(msg);
+            if (WORLD_MSGS.has(msg.type)) worldLog.push({ tag: seq, msg, generation: state.generation });
         }
 
         function syncConfigToWorker() {
@@ -53286,6 +53313,23 @@ game0f1ife.html
             }, 200);
         }
 
+        // Speed-Skala: der Regler zaehlt Verdopplungen (Daumen bei s heisst 2^s - 1 Generationen pro Sekunde, 0 ist Stillstand).
+        // Er waechst mit (grow), jede Strecke am Ende verdoppelt das Tempo vielfach: so reicht ein Daumen bis dorthin,
+        // wo HashLife Billiarden Generationen je Sekunde springt. + und - verdoppeln und halbieren.
+        const SPEED_PLAIN = 100000;          // darunter als Zahl, darueber als Zweierpotenz
+        const speedScale = {
+            toSliderValue: (v) => Math.log2(Math.max(0, v) + 1),
+            fromSliderValue: (s) => { const v = 2 ** Math.max(0, s) - 1; return v < SPEED_PLAIN ? Math.round(v) : v; },
+            formatDisplayValue: (v) => v < SPEED_PLAIN ? String(Math.round(v)) : '2^' + +Math.log2(v + 1).toFixed(1),
+            parseDisplayValue: (text) => {
+                const t = String(text).trim().replace(',', '.');
+                const m = /^2\s*\^\s*(-?[\d.]+)$/.exec(t);
+                const v = m ? 2 ** Number(m[1]) - 1 : Number(t);
+                return Number.isFinite(v) && v >= 0 ? v : NaN;
+            },
+            nudge: (v, dir) => dir > 0 ? (v < 1 ? 1 : v * 2) : (v <= 1 ? 0 : v / 2),
+        };
+
         // === CONTROLS PANEL ===
         const panel = Controls.createPanel({ position: 'left' });
 
@@ -53433,7 +53477,8 @@ game0f1ife.html
             .addDivider()
             .addSlider('speed', {
                 label: 'Speed',
-                min: 1, max: 9999, step: 1, grow: true,
+                min: 0, max: 14, step: 0.01, grow: true,
+                transform: speedScale,
                 value: config.speed,
                 decimals: 0,
                 onChange: (v) => { config.speed = v; writeUrl(); }
@@ -53498,7 +53543,7 @@ game0f1ife.html
         requestAnimationFrame(gameLoop);
 
         // fuer Tests (tests/game0f1ife/run.js)
-        window.game0f1ife = { state, config, zoom, get dirty() { return dirty; } };
+        window.game0f1ife = { state, config, zoom, post, get dirty() { return dirty; }, get backup() { return backup; } };
 
     })();
     </script>
@@ -78859,7 +78904,18 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      ro = new ResizeObserver(resize);
+      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
+      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
+      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
+      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
+      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
+      ro = new ResizeObserver(function () {
+        var pw = canvasEl.width, ph = canvasEl.height;
+        resize();
+        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
+          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
+        }
+      });
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -82911,7 +82967,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '', letzterStand = '', diagBis = {};
+  let letzterDiag = '';
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -82939,25 +82995,8 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
-    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
-    if (typeof d === 'object' && typeof d.text === 'string') {
-      const neu = (liste, feld) => {
-        if (!Array.isArray(liste)) return;
-        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
-        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
-      };
-      neu(d.rahmen, 'rahmen');
-      neu(d.ereignisse, 'ereignisse');
-      const stand = {};
-      if (d.fahrt) stand.fahrt = d.fahrt;
-      if (d.turm) stand.turm = d.turm;
-      if (Object.keys(stand).length) {
-        const st = JSON.stringify(stand);
-        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
-      }
-      d = { text: d.text };
-    }
+    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
+    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -82982,7 +83021,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);
@@ -94453,6 +94492,37 @@ tools/hashlife.js
             return this._snap(Math.floor(x0 / 32) * 32, Math.floor(y0 / 32) * 32, x1, y1);
         }
 
+        /**
+         * Ganze Welt als Knotenbaum, zum Sichern ausserhalb des Workers: children[4 * (i - 2) ..] sind NW, NE, SW, SE
+         * von Knoten i; 0 und 1 bleiben nichts und eins. Kinder stehen immer vor ihren Eltern, die Wurzel zuletzt.
+         * Kostet nur die erreichbaren Knoten, nicht die Kacheln: ein Gun nach 2^40 Generationen bleibt klein.
+         */
+        exportTree() {
+            const map = new Map([[0, 0], [1, 1]]);
+            const out = [];
+            const visit = (id) => {
+                if (map.has(id)) return map.get(id);
+                const nw = visit(this.NW[id]), ne = visit(this.NE[id]), sw = visit(this.SW[id]), se = visit(this.SE[id]);
+                const v = out.length / 4 + 2;
+                out.push(nw, ne, sw, se);
+                map.set(id, v);
+                return v;
+            };
+            const root = visit(this.root);
+            return { children: Int32Array.from(out), root, rootL: this.rootL };
+        }
+
+        /** Gegenstueck zu exportTree */
+        static fromTree(tree, cfg) {
+            const h = new HashLife(cfg);
+            const c = tree.children, n = c.length / 4;
+            const ids = new Int32Array(n + 2);
+            ids[0] = 0; ids[1] = 1;
+            for (let i = 0; i < n; i++) ids[i + 2] = h.join(ids[c[i * 4]], ids[c[i * 4 + 1]], ids[c[i * 4 + 2]], ids[c[i * 4 + 3]]);
+            if (n > 0) { h.root = ids[tree.root]; h.rootL = tree.rootL; }
+            return h;
+        }
+
         /** Dichtebild (life-core densityAcc): Knoten, die auf ein Pixel fallen, zaehlen als Ganzes */
         density(acc) {
             const cp = acc.cellPx, W = acc.W, H = acc.H;
@@ -94471,7 +94541,9 @@ tools/hashlife.js
         }
     }
 
-    const api = { HashLife, MAX_LEVEL };
+    // groesster Sprung 2^k: step() braucht die Wurzel auf Ebene k + 2 und eine Ebene Luft
+    const MAX_K = MAX_LEVEL - 3;
+    const api = { HashLife, MAX_LEVEL, MAX_K };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.HashLifeCore = api;
 })(typeof self !== 'undefined' ? self : this);
@@ -101528,7 +101600,7 @@ tools/workers/game0f1ife-worker.js
 
 importScripts('/tools/life-core.js', '/tools/hashlife.js');
 const LC = LifeCore;
-const { HashLife } = HashLifeCore;
+const { HashLife, MAX_K } = HashLifeCore;
 
 // === SIMULATION STATE ===
 let config = {
@@ -101707,11 +101779,31 @@ async function tileGeneration() {
     capped = (win !== null && win.capped) || sp.capped;
 }
 
+// Sicherung der ganzen Welt fuer die Seite: stuerzt der Worker ab, faengt der neue hier an statt beim Bildausschnitt.
+// So oft, wie es wenig kostet: alle paar Sekunden, bei grossen Welten seltener (hoechstens 1/25 der Zeit).
+let lastBackupAt = -Infinity, backupMs = 0;
+function backup(transfer) {
+    const now = performance.now();
+    if (now - lastBackupAt < Math.max(2000, 25 * backupMs)) return null;
+    let b;
+    if (engine === 'hash') {
+        b = { kind: 'tree', ...hl.exportTree() };
+        transfer.push(b.children.buffer);
+    } else {
+        b = { kind: 'tiles', ...cells.snapshot() };
+        transfer.push(b.keys.buffer, b.data.buffer);
+    }
+    lastBackupAt = performance.now();
+    backupMs = lastBackupAt - now;
+    return b;
+}
+
 // Nur was die Seite zeigt: Kacheln im Bild mit halbem Bild Rand je Seite, oder das fertige Dichtebild
-function postView(seq, epoch, steps) {
+function postView(seq, epoch, steps, edge = false) {
     const v = viewport;
-    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null };
+    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null, edge };
     const transfer = [];
+    msg.backup = backup(transfer);
     if (v.cellPx >= DENSITY_PX) {
         const mx = Math.ceil(v.cols / 2), my = Math.ceil(v.rows / 2);
         const x0 = Math.floor(v.x) - mx, y0 = Math.floor(v.y) - my;
@@ -101746,14 +101838,26 @@ function getCell(x, y) { return engine === 'hash' ? hl.getCell(x, y) : cells.has
 // Nachrichten der Reihe nach, auch wenn eine Generation auf Hilfs-Worker wartet
 async function handle(type, data) {
     switch (type) {
-        case 'init':
-            engine = 'tile';
-            hl = null;
-            cells = data.snapshot ? LC.CellStore.fromSnapshot(data.snapshot) : new LC.CellStore();
+        case 'init': {
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
+            const b = data.backup;
+            if (b && b.kind === 'tree') {
+                // Sicherung aus HashLife: als Baum zurueck, ensureEngine packt sie bei Zufallsregeln in Kacheln um
+                engine = 'hash';
+                cells = null;
+                hl = HashLife.fromTree(b, deterministic() ? config : { ...config, spontaneousLife: 0, randomDeath: 0, birthCount: 3 });
+                hl.maxNodes = MAX_NODES;
+            } else {
+                engine = 'tile';
+                hl = null;
+                const snap = b || data.snapshot;
+                cells = snap ? LC.CellStore.fromSnapshot(snap) : new LC.CellStore();
+            }
+            lastBackupAt = -Infinity;
             ensureEngine();
             break;
+        }
 
         case 'config':
             config = { ...config, ...data };
@@ -101769,15 +101873,22 @@ async function handle(type, data) {
             if (data.speed > 0) speed = data.speed;
             if (data.budgetMs > 0) budgetMs = data.budgetMs;
             const t0 = performance.now();
-            let done = 0;
+            let done = 0, edge = false;
             const n = Math.max(0, Math.floor(data.n) || 0);
             if (engine === 'hash') {
                 // Sprungweite nach Tempo (je Bild ungefaehr ein Sprung), kleiner, wenn ein Sprung das Budget sprengt
-                const kSpeed = Math.max(0, Math.floor(Math.log2(Math.max(1, speed / 60))));
+                // Speed darf unendlich sein; der weiteste Sprung ist, was die Zahlen noch fassen
+                const kSpeed = Math.min(MAX_K, Math.max(0, Math.floor(Math.log2(Math.max(1, speed / 60)))));
                 if (hashK > kSpeed) hashK = kSpeed;
                 for (let g = 0; g < Infinity && g < n; g += 2 ** hashK) {
                     const s0 = performance.now();
-                    hl.step(hashK);
+                    // Am Rand des Zaehlbaren bleibt die Welt, wie sie ist (expand haengt nur leeren Raum an),
+                    // die Seite haelt an. Ein Neustart wuerde nur wieder an dieselbe Kante laufen.
+                    try { hl.step(hashK); } catch (err) {
+                        if (!(err instanceof RangeError && /Zaehlbare/.test(err.message))) throw err;
+                        edge = true;
+                        break;
+                    }
                     done += 2 ** hashK;
                     const ms = performance.now() - s0;
                     if (ms > budgetMs && hashK > 0) { hashK--; break; }
@@ -101796,7 +101907,7 @@ async function handle(type, data) {
                 behind = done < n;
                 if (done > 0) { msPerGen[engine] = (performance.now() - t0) / done; measuredAt[engine] = performance.now(); }
             }
-            postView(data.seq, data.epoch, done);
+            postView(data.seq, data.epoch, done, edge);
             break;
         }
 

@@ -10,6 +10,8 @@ const { chromium, devices } = require(process.env.PLAYWRIGHT_PATH || 'playwright
 const base = process.argv.find(a => a.startsWith('http')) || 'http://127.0.0.1:9137';
 const OUT = process.env.OUT_DIR || null;
 const failures = [];
+let crashAllowed = false;   // waehrend der Absturzprobe sind die lauten Worker-Meldungen gewollt
+let edgeAllowed = false;    // ebenso die Meldung am Rand des Zaehlbaren
 const check = (name, ok, info) => { console.log(`  ${ok ? 'ok' : 'x '} ${name}${info ? ': ' + info : ''}`); if (!ok) failures.push(name + (info ? ': ' + info : '')); };
 const shot = async (p, name) => { if (OUT) await p.screenshot({ path: path.join(OUT, name + '.png') }); };
 
@@ -17,7 +19,11 @@ async function open(ctx, query = '') {
     const p = await ctx.newPage();
     p.on('pageerror', e => failures.push('pageerror: ' + e.message));
     // 404 des Mini-Servers (kein PHP, keine dev-Extras) zaehlen nur fuer die Dateien dieser Seite
-    p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) failures.push('console.error: ' + m.text()); });
+    p.on('console', m => {
+        if (m.type() !== 'error' || /Failed to load resource/.test(m.text())) return;
+        if (crashAllowed && /Worker abgestuerzt|unbekannte Nachricht/.test(m.text())) return;
+        if (edgeAllowed && /Rand des Zaehlbaren/.test(m.text())) return;        failures.push('console.error: ' + m.text());
+    });
     p.on('response', r => { if (r.status() >= 400 && /game0f1ife|life-core|hashlife|controls\.js|zoom\.js/.test(new URL(r.url()).pathname)) failures.push(`${r.status()} ${r.url()}`); });
     await p.goto(base + '/game0f1ife.html' + query, { waitUntil: 'load' });
     try {
@@ -178,6 +184,47 @@ async function farOut(ctx, label, minFps) {
     const sliderSpeed = await g(p, () => document.querySelector('[data-key="speed"] .ctrl-value-input').value);
     check('URL-Wert steht im Regler', sliderSpeed.replace(/\D/g, '') === '600', sliderSpeed);
 
+    // Speed ohne Obergrenze: 2^40 Generationen pro Sekunde, HashLife springt, der Regler zeigt die Zweierpotenz
+    await p.goto(base + '/game0f1ife.html?spontaneousLife=0&speed=' + (2 ** 40 - 1), { waitUntil: 'load' });
+    await p.waitForFunction(() => window.game0f1ife && window.game0f1ife.state.generation > 0);
+    await g(p, () => window.game0f1ife.post({ type: 'setCells', data: { positions: [[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]] } }));
+    await p.waitForTimeout(2500);
+    const fast = await g(p, () => ({ gen: window.game0f1ife.state.generation, pop: window.game0f1ife.state.population, engine: window.game0f1ife.state.engine, shown: document.querySelector('[data-key="speed"] .ctrl-value-input').value }));
+    check('Speed 2^40: Milliarden Generationen, Glider lebt (HashLife)', fast.gen > 1e9 && fast.pop === 5 && fast.engine === 'hash', JSON.stringify(fast));
+    check('Speed 2^40 im Regler als Zweierpotenz', fast.shown === '2^40', fast.shown);
+    // Eintippen ueber die alte Grenze 9999 hinaus
+    edgeAllowed = true;
+    await g(p, () => {
+        const inp = document.querySelector('[data-key="speed"] .ctrl-value-input');
+        inp.value = '2^60'; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await p.waitForTimeout(300);
+    const typed = await g(p, () => window.game0f1ife.config.speed);
+    check('Speed 2^60 eintippbar', Math.abs(Math.log2(typed + 1) - 60) < 1e-6, String(typed));
+    // 2^60 traegt den Glider bis an den Rand des Zaehlbaren: anhalten statt abstuerzen, der Glider bleibt
+    await p.waitForFunction(() => window.game0f1ife.config.paused, null, { timeout: 8000 }).catch(() => {});
+    const edge = await g(p, () => ({ paused: window.game0f1ife.config.paused, pop: window.game0f1ife.state.population, opacity: document.getElementById('game-canvas').style.opacity }));
+    check('Rand des Zaehlbaren: haelt an, Glider bleibt, kein Absturz', edge.paused && edge.pop === 5 && edge.opacity !== '0.3', JSON.stringify(edge));
+    await p.waitForTimeout(500);   // die Konsole kommt bei Playwright verspaetet an
+    edgeAllowed = false;
+
+    // Absturz: der neue Worker faengt mit der ganzen Welt an, nicht nur mit dem Bildausschnitt
+    await p.goto(base + '/game0f1ife.html?spontaneousLife=0', { waitUntil: 'load' });
+    await p.waitForFunction(() => window.game0f1ife && window.game0f1ife.state.generation > 0);
+    // zwei Bloecke: einer im Bild, einer weit ausserhalb (Stillleben, die Bevoelkerung bleibt 8)
+    await g(p, () => window.game0f1ife.post({ type: 'setCells', data: { positions: [[5, 5], [6, 5], [5, 6], [6, 6], [100000, 5], [100001, 5], [100000, 6], [100001, 6]] } }));
+    await p.waitForFunction(() => window.game0f1ife.backup && window.game0f1ife.state.population === 8, null, { timeout: 8000 }).catch(() => {});
+    const pre = await g(p, () => ({ pop: window.game0f1ife.state.population, gen: window.game0f1ife.state.generation, b: !!window.game0f1ife.backup }));
+    // nach der Sicherung noch eine Zelle setzen: sie muss den Absturz ueberleben (Nachtrag aus dem Protokoll)
+    await g(p, () => window.game0f1ife.post({ type: 'setCells', data: { positions: [[-50000, 0], [-49999, 0], [-50000, 1], [-49999, 1]] } }));
+    crashAllowed = true;
+    await g(p, () => window.game0f1ife.post({ type: 'kaputt' }));
+    await p.waitForTimeout(1500);
+    crashAllowed = false;
+    const post = await g(p, () => ({ pop: window.game0f1ife.state.population, gen: window.game0f1ife.state.generation, opacity: document.getElementById('game-canvas').style.opacity }));
+    check('Absturz: ganze Welt kommt zurueck (auch ausserhalb des Bildes)', pre.b && pre.pop === 8 && post.pop === 12, JSON.stringify({ pre, post }));
+    check('Absturz: Spiel laeuft weiter', post.gen >= pre.gen && post.opacity !== '0.3', JSON.stringify(post));
+
     // Leertaste = Pause
     await p.mouse.click(640, 400);   // Fokus auf die Seite (setzt nebenbei eine Zelle, egal)
     await p.keyboard.press('Space');
@@ -249,6 +296,18 @@ async function farOut(ctx, label, minFps) {
     const placed = await g(p, () => window.game0f1ife.state.cells.size);
     check('zweites Tippen auf die Vorschau setzt das Muster', placed === n0 + 5, `${n0} -> ${placed}`);
     await shot(p, 'handy-gesetzt');
+    // Speed am Handy: + verdoppelt, - halbiert, bis 0 hinunter
+    // die Knoepfe hoeren auf pointerdown/pointerup, also echt antippen
+    const plus = () => p.locator('[data-key="speed"] .ctrl-stepper-btn[data-action="inc"]').tap();
+    const minus = () => p.locator('[data-key="speed"] .ctrl-stepper-btn[data-action="dec"]').tap();
+    const sp0 = await g(p, () => window.game0f1ife.config.speed);
+    await plus(); await plus();
+    const sp1 = await g(p, () => window.game0f1ife.config.speed);
+    check('Handy: + verdoppelt Speed', sp1 === sp0 * 4, `${sp0} -> ${sp1}`);
+    for (let i = 0; i < 12; i++) await minus();
+    const sp2 = await g(p, () => window.game0f1ife.config.speed);
+    check('Handy: - fuehrt bis 0', sp2 === 0, String(sp2));
+    await shot(p, 'handy-speed');
     await p.close();
     const mFar = await farOut(mctx, 'handy', 30);
     console.log('  fps handy', JSON.stringify(mFar));
