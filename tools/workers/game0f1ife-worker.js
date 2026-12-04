@@ -218,7 +218,12 @@ function postView(seq, epoch, steps, edge = false) {
     const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null, edge };
     const transfer = [];
     msg.backup = backup(transfer);
-    if (v.cellPx >= DENSITY_PX) {
+    // Dichtebild unter 2 Geraetepixeln je Zelle (oder unter k, auf grossen Bildschirmen). Ein Pixel des Dichtebilds
+    // ist nie kleiner als eine Zelle: sonst laege eine Zelle von 1,9 px als einzelner Punkt in vier Pixeln und
+    // das Bild wuerde beim Umschalten auf ein Viertel dunkler. So bleibt eine Zelle ein voller Punkt. Kein Sprung.
+    const kScreen = Math.max(1, Math.ceil(Math.sqrt(v.W * v.H / DENSITY_MAX_PIXELS)));
+    const k = Math.max(kScreen, v.cellPx);
+    if (v.cellPx >= Math.max(DENSITY_PX, kScreen)) {
         const mx = Math.ceil(v.cols / 2), my = Math.ceil(v.rows / 2);
         const x0 = Math.floor(v.x) - mx, y0 = Math.floor(v.y) - my;
         const x1 = Math.floor(v.x) + v.cols + mx, y1 = Math.floor(v.y) + v.rows + my;
@@ -228,7 +233,6 @@ function postView(seq, epoch, steps, edge = false) {
         msg.keys = snap.keys; msg.data = snap.data; msg.count = snap.count;
         transfer.push(snap.keys.buffer, snap.data.buffer);
     } else {
-        const k = Math.max(1, Math.ceil(Math.sqrt(v.W * v.H / DENSITY_MAX_PIXELS)));
         const W = Math.ceil(v.W / k), H = Math.ceil(v.H / k);
         const acc = LC.densityAcc(v.x, v.y, v.cellPx / k, W, H);
         if (engine === 'hash') hl.density(acc);

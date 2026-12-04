@@ -53054,15 +53054,19 @@ game0f1ife.html
             }
         }
 
-        // Die 1 als Fuellmuster, eine Kachel des Musters = eine Zelle (wie die Nullen)
+        // Die 1 als Fuellmuster, eine Kachel des Musters = eine Zelle (wie die Nullen). w: Anteil der vollen Farbe,
+        // schon in der Kachel gemischt, damit das Bild nur einmal gefuellt wird (64 Stufen, fuer das Auge stufenlos)
         let lifePattern = null, lifePatternKey = '';
-        function lifeFill() {
-            if (lifePatternKey !== glyphCacheKey) {
+        function lifeFill(w = 0) {
+            const q = Math.round(w * 64), key = glyphCacheKey + '|' + q + '|' + config.life.color + '|' + config.life.opacity;
+            if (lifePatternKey !== key) {
                 const tile = document.createElement('canvas');
                 tile.width = tile.height = atlasCellSize;
-                tile.getContext('2d').drawImage(glyphAtlasCanvas, GLYPH.life * atlasCellSize, 0, atlasCellSize, atlasCellSize, 0, 0, atlasCellSize, atlasCellSize);
+                const t = tile.getContext('2d');
+                t.drawImage(glyphAtlasCanvas, GLYPH.life * atlasCellSize, 0, atlasCellSize, atlasCellSize, 0, 0, atlasCellSize, atlasCellSize);
+                if (q > 0) { t.globalAlpha = q / 64; t.fillStyle = lifeSolid(); t.fillRect(0, 0, atlasCellSize, atlasCellSize); }
                 lifePattern = ctx.createPattern(tile, 'repeat');
-                lifePatternKey = glyphCacheKey;
+                lifePatternKey = key;
             }
             return lifePattern;
         }
@@ -53094,6 +53098,26 @@ game0f1ife.html
         // die Nullen verschwimmen nur, bis sie im Dichtebild aufgehen.
         const ZERO_SHARP = 4;
         let zeroPattern = null, zeroPatternKey = '', zeroAvg = '#000', zeroAvgKey = '';
+
+        // === VOM SYMBOL ZUM PUNKT, OHNE SPRUNG ===
+        // Eine kleine 1 ist nur ein duenner Strich: von weitem waere sie fast schwarz, im Dichtebild dagegen ist
+        // eine Zelle ein voller Punkt. Damit die Helligkeit beim Zoomen nicht springt, blendet die Zelle
+        // zwischen SOLID_HI und SOLID_LO Geraetepixeln (logarithmisch, weich) vom Symbol in ihre volle Farbe
+        // ueber. Die Nullen machen dasselbe zwischen ZERO_HI und ZERO_SHARP: Symbol -> Durchschnitt.
+        // Das Auge misst Helligkeit in Verhaeltnissen, nicht in Differenzen: die volle Farbe ist etwa sechsmal so
+        // hell wie die 1, also waechst ihr Anteil geometrisch (aus 1 wird 6), damit jeder Zoomschritt gleich viel heller wirkt.
+        const SOLID_LO = 2.5, SOLID_HI = 16, ZERO_HI = 8, SOLID_GAIN = 6;
+        function fade(cellPx, lo, hi) {
+            if (cellPx <= lo) return 1;
+            if (cellPx >= hi) return 0;
+            const t = (Math.log(hi) - Math.log(cellPx)) / (Math.log(hi) - Math.log(lo));
+            return t * t * (3 - 2 * t);
+        }
+        const solidWeight = cellPx => (Math.pow(SOLID_GAIN, fade(cellPx, SOLID_LO, SOLID_HI)) - 1) / (SOLID_GAIN - 1);
+        function lifeSolid() {
+            const [r, g, b] = lifeRgb();
+            return `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
+        }
 
         function zeroAverage() {
             const key = [config.death.symbol, config.death.color, config.death.opacity, config.death.background].join('|');
@@ -53140,6 +53164,13 @@ game0f1ife.html
             zeroPattern.setTransform(new DOMMatrix([s, 0, 0, s, ox, oy]));
             ctx.fillStyle = zeroPattern;
             ctx.fillRect(0, 0, canvas.width, canvas.height);
+            const w = fade(cellPx, ZERO_SHARP, ZERO_HI);
+            if (w > 0) {
+                ctx.globalAlpha = w;
+                ctx.fillStyle = zeroAverage();
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.globalAlpha = 1;
+            }
         }
 
         function renderDensity(vpX, vpY, devCellPx) {
@@ -53167,16 +53198,17 @@ game0f1ife.html
             if (state.density) {
                 renderDensity(vpX, vpY, cellPx);
             } else {
-                if (config.cellSize < 10) fillZeros(vpX, vpY, cellPx);
+                const runs = config.cellSize < 10 || cellPx < SOLID_HI;
+                if (runs) fillZeros(vpX, vpY, cellPx);
                 else { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
-                drawCells(x0, y0, x1, y1, vpX, vpY, cellPx);
+                drawCells(x0, y0, x1, y1, vpX, vpY, cellPx, runs);
             }
             renderGhost(vpX, vpY, cellPx);
         }
 
-        // Zellen einzeln als Symbol (ab 2 Geraetepixeln je Zelle)
-        function drawCells(x0, y0, x1, y1, vpX, vpY, cellPx) {
-            if (config.cellSize >= 10) {
+        // Zellen einzeln als Symbol, klein als Laeufe (bis das Dichtebild uebernimmt)
+        function drawCells(x0, y0, x1, y1, vpX, vpY, cellPx, runs) {
+            if (!runs) {
                 // Grosse Zellen: wenige im Bild, jede bekommt ihr Symbol (has() trifft den Kachel-Cache)
                 for (let y = y0; y <= y1; y++) {
                     for (let x = x0; x <= x1; x++) {
@@ -53206,10 +53238,13 @@ game0f1ife.html
                 // die 0 darunter weg, dann die 1 (wie bei grossen Zellen: jede Zelle traegt genau ein Symbol)
                 ctx.fillStyle = '#000';
                 ctx.fill(path);
-                const pat = lifeFill();
-                pat.setTransform(new DOMMatrix([cellPx / atlasCellSize, 0, 0, cellPx / atlasCellSize,
-                    Math.round(-(vpX - Math.floor(vpX)) * cellPx), Math.round(-(vpY - Math.floor(vpY)) * cellPx)]));
-                ctx.fillStyle = pat;
+                const w = solidWeight(cellPx);
+                if (w < 1) {
+                    const pat = lifeFill(w);
+                    pat.setTransform(new DOMMatrix([cellPx / atlasCellSize, 0, 0, cellPx / atlasCellSize,
+                        Math.round(-(vpX - Math.floor(vpX)) * cellPx), Math.round(-(vpY - Math.floor(vpY)) * cellPx)]));
+                    ctx.fillStyle = pat;
+                } else ctx.fillStyle = lifeSolid();
                 ctx.fill(path);
             }
         }
@@ -53221,7 +53256,7 @@ game0f1ife.html
             if (!anchor) return;
             if (state.placementMode) {
                 // ein fertiger Pfad je Muster und Drehung, in Zellen gemessen: jedes Bild nur noch eine Fuellung
-                const pat = lifeFill();
+                const pat = lifeFill(solidWeight(cellPx));
                 pat.setTransform(new DOMMatrix([1 / atlasCellSize, 0, 0, 1 / atlasCellSize, 0, 0]));
                 ctx.save();
                 ctx.setTransform(cellPx, 0, 0, cellPx, (anchor.x - vpX) * cellPx, (anchor.y - vpY) * cellPx);
@@ -53242,8 +53277,15 @@ game0f1ife.html
                 ctx.fillRect(ex0, ey0, ex1 - ex0, ey1 - ey0);
                 drawGlyph(GLYPH.toZero, anchor.x, anchor.y, vpX, vpY, cellPx);
             } else {
-                ctx.globalAlpha = 0.5;
+                const w = solidWeight(cellPx);
+                ctx.globalAlpha = 0.5 * (1 - w);
                 drawGlyph(GLYPH.life, anchor.x, anchor.y, vpX, vpY, cellPx);
+                if (w > 0) {
+                    const ex0 = Math.round((anchor.x - vpX) * cellPx), ey0 = Math.round((anchor.y - vpY) * cellPx);
+                    ctx.globalAlpha = 0.5 * w;
+                    ctx.fillStyle = lifeSolid();
+                    ctx.fillRect(ex0, ey0, Math.max(1, Math.round((anchor.x + 1 - vpX) * cellPx) - ex0), Math.max(1, Math.round((anchor.y + 1 - vpY) * cellPx) - ey0));
+                }
                 ctx.globalAlpha = 1;
             }
         }
@@ -102189,7 +102231,12 @@ function postView(seq, epoch, steps, edge = false) {
     const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null, edge };
     const transfer = [];
     msg.backup = backup(transfer);
-    if (v.cellPx >= DENSITY_PX) {
+    // Dichtebild unter 2 Geraetepixeln je Zelle (oder unter k, auf grossen Bildschirmen). Ein Pixel des Dichtebilds
+    // ist nie kleiner als eine Zelle: sonst laege eine Zelle von 1,9 px als einzelner Punkt in vier Pixeln und
+    // das Bild wuerde beim Umschalten auf ein Viertel dunkler. So bleibt eine Zelle ein voller Punkt. Kein Sprung.
+    const kScreen = Math.max(1, Math.ceil(Math.sqrt(v.W * v.H / DENSITY_MAX_PIXELS)));
+    const k = Math.max(kScreen, v.cellPx);
+    if (v.cellPx >= Math.max(DENSITY_PX, kScreen)) {
         const mx = Math.ceil(v.cols / 2), my = Math.ceil(v.rows / 2);
         const x0 = Math.floor(v.x) - mx, y0 = Math.floor(v.y) - my;
         const x1 = Math.floor(v.x) + v.cols + mx, y1 = Math.floor(v.y) + v.rows + my;
@@ -102199,7 +102246,6 @@ function postView(seq, epoch, steps, edge = false) {
         msg.keys = snap.keys; msg.data = snap.data; msg.count = snap.count;
         transfer.push(snap.keys.buffer, snap.data.buffer);
     } else {
-        const k = Math.max(1, Math.ceil(Math.sqrt(v.W * v.H / DENSITY_MAX_PIXELS)));
         const W = Math.ceil(v.W / k), H = Math.ceil(v.H / k);
         const acc = LC.densityAcc(v.x, v.y, v.cellPx / k, W, H);
         if (engine === 'hash') hl.density(acc);
