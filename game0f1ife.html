@@ -25,6 +25,8 @@
 <body>
     <canvas id="game-canvas"></canvas>
     <script src="/tools/life-core.js"></script>
+    <script src="/tools/life-rle.js"></script>
+    <script src="/tools/life-library.js"></script>
     <script>
     /**
      * Game 0f 1ife - Conway's Game of Life mit 0 und 1 (etc.)
@@ -358,15 +360,22 @@
         }
 
         // Zellen des Musters relativ zur Ankerzelle (Muster um den Anker zentriert)
+        // Schleife statt Math.min(...xs): Bibliotheksmuster haben bis zu einigen 100 000 Zellen, so viele Argumente
+        // vertraegt kein Funktionsaufruf. Ergebnis je Muster und Drehung gemerkt, die Vorschau fragt jedes Bild.
+        const offsetCache = new WeakMap();
         function patternOffsets(mode) {
+            let byRotation = offsetCache.get(mode.pattern);
+            if (!byRotation) offsetCache.set(mode.pattern, byRotation = []);
+            if (byRotation[mode.rotation]) return byRotation[mode.rotation];
             const cells = mode.pattern.cells.map(([x, y]) => rotatePoint(x, y, mode.rotation));
-            const xs = cells.map(c => c[0]);
-            const ys = cells.map(c => c[1]);
-            const minX = Math.min(...xs), maxX = Math.max(...xs);
-            const minY = Math.min(...ys), maxY = Math.max(...ys);
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (const [x, y] of cells) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+            }
             const offsetX = Math.floor((maxX - minX + 1) / 2) + minX;
             const offsetY = Math.floor((maxY - minY + 1) / 2) + minY;
-            return cells.map(([dx, dy]) => [dx - offsetX, dy - offsetY]);
+            return (byRotation[mode.rotation] = cells.map(([dx, dy]) => [dx - offsetX, dy - offsetY]));
         }
 
         function placePattern(centerX, centerY) {
@@ -800,16 +809,34 @@
                 buttonSize: 36,
                 columns: 4,
                 onChange: (patternId, pattern) => {
-                    // dasselbe Muster noch einmal antippen dreht es (am Handy gibt es kein R)
-                    if (pattern && state.placementMode && state.placementMode.pattern.id === patternId) {
-                        state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
-                    } else {
-                        state.placementMode = pattern ? { pattern, rotation: 0 } : null;
-                        if (!pattern) state.touchAnchor = null;
-                    }
-                    touch();
+                    if (library) library.clearActive();
+                    choosePattern(pattern);
                 }
-            })
+            });
+
+        // Alle bekannten Muster (LifeWiki), unter dem Picker; Auswahl wirkt wie ein Picker-Muster
+        const library = LifeLibrary.attach({
+            panel,
+            onSelect: (pattern) => {
+                const grid = panel.el && panel.el.querySelector('.ctrl-pattern-picker[data-key="pattern"]');
+                if (!grid) throw new Error('game0f1ife: Pattern-Picker nicht gefunden');
+                for (const b of grid.querySelectorAll('.ctrl-pattern-btn')) b.classList.remove('active');
+                choosePattern(pattern);
+            }
+        });
+
+        function choosePattern(pattern) {
+            // dasselbe Muster noch einmal antippen dreht es (am Handy gibt es kein R)
+            if (pattern && state.placementMode && state.placementMode.pattern.id === pattern.id) {
+                state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
+            } else {
+                state.placementMode = pattern ? { pattern, rotation: 0 } : null;
+                if (!pattern) state.touchAnchor = null;
+            }
+            touch();
+        }
+
+        panel
             .addDivider()
             .addTextStyled('life', {
                 label: 'Life =',

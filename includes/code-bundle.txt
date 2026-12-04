@@ -12379,6 +12379,9 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 ### Game of Life unbegrenzt im Worker
 `tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`.
 
+### Life-Musterbibliothek (RLE, gestückelt, faul geladen)
+`tools/life-rle.js` (`parseRLE()`, `decodeBody()`, `encodeBody()`, `isLifeRule()`; Browser und Node, Test `tests/life-rle/run.js`), `tools/life-library.js` (`LifeLibrary.attach({panel, onSelect})`: Suchfeld plus Liste im Panel, Index erst wenn sichtbar, Stücke je sichtbarer Zeile per IntersectionObserver, Icons erst im Bild, große Muster als Dichtebild) und `tools/import-life-patterns.py` (ZIP mit RLE-Dateien, nur Life, nur typisierte Felder, neu kodiert, dedupliziert, Stücke à ~160 KB nach `assets/life-patterns/`). Browser-Test `tests/game0f1ife/library.js`.
+
 ### Fallsand-Zellularautomat und DOM-Hindernisse
 `10sand.html` (`stepSand()`, `updateCell()`; `getUiScreenRects()`, `isCellFullyCoveredByUi()`, `clearSandUnderRect()`, `clearSandAlongRectPath()`): Fallsand auf Typed Arrays (`grid`, `glyph`, `velocity`, `obstacle`), wechselnde Scanrichtung, Hash-Zufall für die Diagonale, optionale Schwerkraft in m/s²; DOM-Rechtecke blockieren Zellen, Sand unter UI wird weggeräumt, auch entlang des Bewegungspfads. Ausgefeilt bzw. brauchbar, herauslösen.
 
@@ -42383,504 +42386,99 @@ fun-with-circles/adding-circles.html
 
     <script src="/tools/vendor/p5/1.4.0/p5.js"></script>
     <style>
-        body {
-            margin: 0;
-            overflow: hidden;
-        }
-        canvas {
-            display: block;
-        }
-
-        /* 0nefinity Slider - "0" gleitet auf liegender "1" */
-        .onefinity-slider {
-            position: fixed;
-            bottom: 2rem;
-            left: 50%;
-            transform: translateX(-50%);
-            width: min(90vw, 450px);
-            height: 80px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            z-index: 100;
-            user-select: none;
-            -webkit-user-select: none;
-        }
-
-        .slider-track {
-            position: relative;
-            width: 100%;
-            height: 100%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            cursor: pointer;
-            overflow: visible;
-        }
-
-        /* Container für die beiden "1"en */
-        .slider-one-container {
-            position: absolute;
-            left: 50%;
-            top: 50%;
-            transform: translate(-50%, -50%);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        /* Die "1" Outline (immer sichtbar) */
-        .slider-one-outline {
-            font-family: 'Times New Roman', Times, serif;
-            font-size: 32px;
-            font-weight: normal;
-            color: transparent;
-            -webkit-text-stroke: 1px var(--text-color, white);
-            transform: rotate(-90deg) scaleY(12);
-            transform-origin: center center;
-            line-height: 1;
-            pointer-events: none;
-        }
-
-        /* Die "1" gefüllt (wird geclippt) */
-        .slider-one-fill {
-            position: absolute;
-            font-family: 'Times New Roman', Times, serif;
-            font-size: 32px;
-            font-weight: normal;
-            color: var(--text-color, white);
-            transform: rotate(-90deg) scaleY(12);
-            transform-origin: center center;
-            line-height: 1;
-            pointer-events: none;
-            clip-path: inset(0 0 50% 0);
-        }
-
-        /* Die "0" als Slider-Thumb */
-        .slider-zero {
-            position: absolute;
-            font-family: 'Times New Roman', Times, serif;
-            font-size: 28px;
-            font-weight: normal;
-            color: var(--text-color, white);
-            cursor: grab;
-            transform: translate(-50%, -50%);
-            transition: text-shadow 0.2s ease;
-            line-height: 1;
-            top: 50%;
-            left: 50%;
-        }
-
-        .slider-zero:hover {
-            text-shadow: 0 0 20px rgba(255,255,255,0.4);
-        }
-
-        .slider-zero:active,
-        .slider-zero.dragging {
-            cursor: grabbing;
-            text-shadow: 0 0 30px rgba(255,255,255,0.6);
-        }
-
-        /* Settings Panel */
-        .slider-settings {
-            position: fixed;
-            bottom: 7rem;
-            left: 50%;
-            transform: translateX(-50%);
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.75rem;
-            padding: 0.75rem 1rem;
-            background: rgba(0, 0, 0, 0.85);
-            border-radius: 12px;
-            backdrop-filter: blur(10px);
-            z-index: 100;
-            font-family: Verdana, Geneva, Tahoma, sans-serif;
-            font-size: 12px;
-            color: var(--text-color, white);
-        }
-
-        .setting-group {
-            display: flex;
-            align-items: center;
-            gap: 0.4rem;
-        }
-
-        .setting-group label {
-            opacity: 0.7;
-        }
-
-        .setting-group select,
-        .setting-group input {
-            background: var(--bg-color, black);
-            color: var(--text-color, white);
-            border: 1px solid var(--text-color, white);
-            border-radius: 4px;
-            padding: 0.25rem 0.4rem;
-            font-size: 11px;
-            font-family: inherit;
-        }
-
-        .setting-group input[type="range"] {
-            width: 80px;
-            cursor: pointer;
-        }
-
-        @media (max-width: 768px) {
-            .onefinity-slider {
-                bottom: 1.5rem;
-                width: 95vw;
-            }
-            .slider-one-outline,
-            .slider-one-fill {
-                font-size: 28px;
-                transform: rotate(-90deg) scaleY(14);
-            }
-            .slider-zero {
-                font-size: 32px;
-            }
-            .slider-settings {
-                bottom: 6rem;
-                font-size: 11px;
-                padding: 0.5rem 0.75rem;
-            }
-        }
+        canvas { display: block; }
     </style>
 </head>
 <body>
-    <!-- Settings Panel -->
-    <div class="slider-settings">
-        <div class="setting-group">
-            <label>Font:</label>
-            <select id="fontSelect">
-                <option value="'Times New Roman', Times, serif" selected>Times</option>
-                <option value="'Ysabeau', sans-serif">Ysabeau</option>
-                <option value="Verdana, Geneva, Tahoma, sans-serif">Verdana</option>
-                <option value="Arial, Helvetica, sans-serif">Arial</option>
-                <option value="Georgia, serif">Georgia</option>
-                <option value="'Courier New', Courier, monospace">Courier</option>
-                <option value="Impact, Haettenschweiler, sans-serif">Impact</option>
-                <option value="'Trebuchet MS', sans-serif">Trebuchet</option>
-                <option value="'Palatino Linotype', Palatino, serif">Palatino</option>
-                <option value="'Book Antiqua', serif">Book Antiqua</option>
-                <option value="'Lucida Console', Monaco, monospace">Lucida Console</option>
-                <option value="'Comic Sans MS', cursive">Comic Sans</option>
-                <option value="'Segoe UI', Tahoma, sans-serif">Segoe UI</option>
-                <option value="Garamond, serif">Garamond</option>
-                <option value="'Century Gothic', sans-serif">Century Gothic</option>
-                <option value="Cambria, serif">Cambria</option>
-                <option value="Consolas, monospace">Consolas</option>
-            </select>
-        </div>
-        <div class="setting-group">
-            <label>Länge:</label>
-            <input type="range" id="lengthSlider" min="4" max="20" value="12">
-        </div>
-        <div class="setting-group">
-            <label>Größe:</label>
-            <input type="range" id="sizeSlider" min="16" max="300" value="32">
-        </div>
-        <div class="setting-group">
-            <label>Stroke:</label>
-            <input type="range" id="strokeSlider" min="1" max="4" value="1" step="0.5">
-        </div>
-    </div>
-
-    <!-- 0nefinity Slider -->
-    <div class="onefinity-slider">
-        <div class="slider-track" id="sliderTrack">
-            <div class="slider-one-container">
-                <span class="slider-one-outline" id="sliderOneOutline">1</span>
-                <span class="slider-one-fill" id="sliderOneFill">1</span>
-            </div>
-            <span class="slider-zero" id="sliderZero">0</span>
-        </div>
-    </div>
+    <div id="feld" class="_018-canvas"></div>
 
     <script>
         let goldenRatio = (1 + Math.sqrt(5)) / 2;
         let circles = [];
         let growthValue = 0;
-        let spawnClock = 0;
+        let spawnRate = 6;      // Kreise pro Sekunde (6 = ein Kreis alle 10 Frames bei 60 fps, wie bisher)
+        let spawnClock = 0;     // Sekunden seit dem letzten neuen Kreis
+        let dirty = true;       // nur neu zeichnen, wenn sich etwas geaendert hat
+        let colors = null;
 
-        // Slider Elemente
-        const sliderTrack = document.getElementById('sliderTrack');
-        const sliderZero = document.getElementById('sliderZero');
-        const sliderOneOutline = document.getElementById('sliderOneOutline');
-        const sliderOneFill = document.getElementById('sliderOneFill');
-        const sliderOneContainer = document.querySelector('.slider-one-container');
+        const feld = document.getElementById('feld');
 
-        // Settings Elemente
-        const fontSelect = document.getElementById('fontSelect');
-        const lengthSlider = document.getElementById('lengthSlider');
-        const sizeSlider = document.getElementById('sizeSlider');
-        const strokeSlider = document.getElementById('strokeSlider');
-
-        const sliderMin = -10;
-        const sliderMax = 10;
-        let isDragging = false;
-
-        // Gecachte Grenzen
-        let cachedBounds = null;
-
-        // Misst die ECHTEN Pixel-Grenzen eines Zeichens durch Canvas-Scanning
-        // Gibt auch den visuellen Mittelpunkt relativ zur Zeichenposition zurück
-        function measureGlyphPixels(char, fontFamily, fontSize) {
-            const canvas = document.createElement('canvas');
-            const padding = Math.ceil(fontSize * 0.5);
-            const size = Math.ceil(fontSize * 2) + padding * 2;
-            canvas.width = size;
-            canvas.height = size;
-            const ctx = canvas.getContext('2d');
-
-            // Zeichenposition (wo wir das Zeichen hinmalen)
-            const drawX = padding;
-            const drawY = size / 2;
-
-            // Text zeichnen
-            ctx.font = `${fontSize}px ${fontFamily}`;
-            ctx.fillStyle = 'black';
-            ctx.textBaseline = 'middle';
-            ctx.textAlign = 'left';
-            ctx.fillText(char, drawX, drawY);
-
-            // Pixel scannen - niedriger Threshold für Anti-Aliasing (alpha > 1 statt > 0)
-            const imageData = ctx.getImageData(0, 0, size, size);
-            const data = imageData.data;
-
-            let minX = size, maxX = 0, minY = size, maxY = 0;
-            const alphaThreshold = 1; // Erfasst auch schwache Anti-Aliasing-Pixel
-
-            for (let y = 0; y < size; y++) {
-                for (let x = 0; x < size; x++) {
-                    const alpha = data[(y * size + x) * 4 + 3];
-                    if (alpha > alphaThreshold) {
-                        minX = Math.min(minX, x);
-                        maxX = Math.max(maxX, x);
-                        minY = Math.min(minY, y);
-                        maxY = Math.max(maxY, y);
-                    }
-                }
-            }
-
-            const width = maxX - minX + 1;
-            const height = maxY - minY + 1;
-
-            // Visueller Mittelpunkt des Zeichens
-            const centerX = (minX + maxX) / 2;
-            const centerY = (minY + maxY) / 2;
-
-            // Offset: Wie weit ist der visuelle Mittelpunkt von der Zeichenposition entfernt?
-            const offsetX = centerX - drawX;
-            const offsetY = centerY - drawY;
-
-            return { width, height, offsetX, offsetY, centerX, centerY };
+        function readColors() {
+            const cs = getComputedStyle(document.documentElement);
+            colors = {
+                bg: cs.getPropertyValue('--bg-color').trim() || 'black',
+                text: cs.getPropertyValue('--text-color').trim() || 'white'
+            };
+            dirty = true;
         }
+        // Farben nur neu lesen, wenn das Theme wechselt
+        new MutationObserver(readColors).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+        matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors);
 
-        function updateBounds() {
-            const trackRect = sliderTrack.getBoundingClientRect();
-            const oneContainerRect = sliderOneContainer.getBoundingClientRect();
-
-            // Aktuelle Einstellungen holen
-            const font = fontSelect.value;
-            const size = parseFloat(sizeSlider.value);
-            const zeroSize = size * 0.9; // Die "0" ist 90% der Größe
-            const length = parseFloat(lengthSlider.value);
-
-            // Pixel-genaue Messung beider Zeichen
-            const oneGlyph = measureGlyphPixels('1', font, size);
-            const zeroGlyph = measureGlyphPixels('0', font, zeroSize);
-
-            // Transformation: rotate(-90deg) scaleY(length)
-            // → Horizontale Länge nach Transformation = originale Höhe × scaleY
-            const visibleLength = oneGlyph.height * length;
-
-            // Berechne die Mitte der "1" relativ zum Track
-            const centerX = oneContainerRect.left + oneContainerRect.width / 2 - trackRect.left;
-
-            const halfWidth = visibleLength / 2;
-
-            // Die "0" hat einen visuellen Offset - wir müssen das beim Positionieren berücksichtigen
-            // offsetX ist wie weit der visuelle Mittelpunkt vom CSS-Ursprung entfernt ist
-            const zeroOffsetX = zeroGlyph.offsetX;
-
-            const minX = centerX - halfWidth;
-            const maxX = centerX + halfWidth;
-            const rangeWidth = visibleLength;
-
-            cachedBounds = { minX, maxX, rangeWidth, zeroOffsetX };
-
-            console.log(`[1] height=${oneGlyph.height.toFixed(1)}px → visibleLength=${visibleLength.toFixed(1)}px`);
-            console.log(`[0] width=${zeroGlyph.width.toFixed(1)}px, offsetX=${zeroOffsetX.toFixed(1)}px`);
-            console.log(`[Bounds] minX=${minX.toFixed(1)}, maxX=${maxX.toFixed(1)}`);
-
-            return cachedBounds;
-        }
-
-        function getSliderBounds() {
-            if (!cachedBounds) {
-                return updateBounds();
-            }
-            return cachedBounds;
-        }
-
-        function updateSliderPosition(clientX) {
-            const trackRect = sliderTrack.getBoundingClientRect();
-            const { minX, maxX, rangeWidth, zeroOffsetX } = getSliderBounds();
-
-            let x = clientX - trackRect.left;
-            // "0" darf nicht über die "1" hinausgehen
-            x = Math.max(minX, Math.min(maxX, x));
-
-            const percent = (x - minX) / rangeWidth;
-            growthValue = sliderMin + percent * (sliderMax - sliderMin);
-
-            // Position des Thumbs (0) - korrigiert um den visuellen Offset
-            // Die CSS left-Position muss den Offset berücksichtigen, damit der
-            // visuelle Mittelpunkt der "0" an der gewünschten Position landet
-            sliderZero.style.left = (x - zeroOffsetX) + 'px';
-
-            // Füllung der "1" aktualisieren (von links bis zur 0)
-            const clipFromBottom = (1 - percent) * 100;
-            sliderOneFill.style.clipPath = `inset(0 0 ${clipFromBottom}% 0)`;
-        }
-
-        function initSlider() {
-            // Warten bis Layout fertig
-            requestAnimationFrame(() => {
-                requestAnimationFrame(() => {
-                    const bounds = updateBounds();
-                    const centerX = bounds.minX + bounds.rangeWidth / 2;
-                    sliderZero.style.left = (centerX - bounds.zeroOffsetX) + 'px';
-                    sliderOneFill.style.clipPath = 'inset(0 0 50% 0)';
-                });
+        const panel = Controls.createPanel({ position: 'left' });
+        panel
+            .addSlider('wachstum', {
+                label: 'Wachstum', min: -10, max: 10, step: 0.01, decimals: 2, value: 0,
+                onChange: v => { growthValue = v; }
+            })
+            .addSlider('entstehung', {
+                label: 'Entstehung', min: 0, max: 30, step: 0.1, decimals: 1, grow: true, value: 6,
+                onChange: v => { spawnRate = Math.max(0, Number(v) || 0); }
             });
-        }
-
-        function updateStyles() {
-            const font = fontSelect.value;
-            const length = lengthSlider.value;
-            const size = sizeSlider.value;
-            const stroke = strokeSlider.value;
-
-            const transform = `rotate(-90deg) scaleY(${length})`;
-
-            sliderOneOutline.style.fontFamily = font;
-            sliderOneOutline.style.fontSize = size + 'px';
-            sliderOneOutline.style.transform = transform;
-            sliderOneOutline.style.webkitTextStroke = `${stroke}px var(--text-color, white)`;
-
-            sliderOneFill.style.fontFamily = font;
-            sliderOneFill.style.fontSize = size + 'px';
-            sliderOneFill.style.transform = transform;
-
-            sliderZero.style.fontFamily = font;
-            sliderZero.style.fontSize = (size * 0.9) + 'px';
-
-            // Aktuellen Wert merken, Grenzen invalidieren, dann Position aktualisieren
-            const currentValue = growthValue;
-            cachedBounds = null;
-
-            // Warten bis Layout fertig, dann Position basierend auf aktuellem Wert setzen
-            requestAnimationFrame(() => {
-                requestAnimationFrame(() => {
-                    const bounds = updateBounds();
-                    // Position aus dem aktuellen Wert berechnen (nicht zurücksetzen)
-                    const percent = (currentValue - sliderMin) / (sliderMax - sliderMin);
-                    const x = bounds.minX + percent * bounds.rangeWidth;
-                    sliderZero.style.left = (x - bounds.zeroOffsetX) + 'px';
-
-                    // clipPath entsprechend anpassen
-                    const clipFromBottom = (1 - percent) * 100;
-                    sliderOneFill.style.clipPath = `inset(0 0 ${clipFromBottom}% 0)`;
-                });
-            });
-        }
-
-        // Settings Event Listeners
-        fontSelect.addEventListener('change', updateStyles);
-        lengthSlider.addEventListener('input', updateStyles);
-        sizeSlider.addEventListener('input', updateStyles);
-        strokeSlider.addEventListener('input', updateStyles);
-
-        // Mouse Events
-        sliderZero.addEventListener('mousedown', (e) => {
-            isDragging = true;
-            sliderZero.classList.add('dragging');
-            e.preventDefault();
-        });
-
-        document.addEventListener('mousemove', (e) => {
-            if (isDragging) {
-                updateSliderPosition(e.clientX);
-            }
-        });
-
-        document.addEventListener('mouseup', () => {
-            isDragging = false;
-            sliderZero.classList.remove('dragging');
-        });
-
-        // Touch Events
-        sliderZero.addEventListener('touchstart', (e) => {
-            isDragging = true;
-            sliderZero.classList.add('dragging');
-            e.preventDefault();
-        });
-
-        document.addEventListener('touchmove', (e) => {
-            if (isDragging && e.touches.length > 0) {
-                updateSliderPosition(e.touches[0].clientX);
-            }
-        });
-
-        document.addEventListener('touchend', () => {
-            isDragging = false;
-            sliderZero.classList.remove('dragging');
-        });
-
-        // Klick auf Track
-        sliderTrack.addEventListener('click', (e) => {
-            if (e.target !== sliderZero) {
-                updateSliderPosition(e.clientX);
-            }
-        });
+        // Panel-Werte (URL > Voreinstellung > Code) gelten ab dem Start
+        growthValue = panel.get('wachstum');
+        spawnRate = Math.max(0, Number(panel.get('entstehung')) || 0);
 
         // p5.js Setup
         function setup() {
-            createCanvas(windowWidth, windowHeight);
-            let initialRadius = min(width, height) / 2;
-            circles.push(new Circle(width/2, height/2, initialRadius));
+            const c = createCanvas(feld.clientWidth, feld.clientHeight);
+            c.parent(feld);
+            readColors();
+            circles.push(new Circle(width / 2, height / 2, min(width, height) / 2));
+            // Das Feld aendert sich auch ohne Fenster-Resize (Regler-Blatt am Handy)
+            new ResizeObserver(fitCanvas).observe(feld);
+        }
 
-            // Slider initialisieren nachdem DOM bereit ist
-            setTimeout(initSlider, 100);
+        function fitCanvas() {
+            const w = feld.clientWidth, h = feld.clientHeight;
+            if (!w || !h || (w === width && h === height)) return;
+            resizeCanvas(w, h);
+            // alle Kreise bleiben konzentrisch in der Mitte
+            for (const c of circles) { c.x = w / 2; c.y = h / 2; }
+            dirty = true;
         }
 
         function draw() {
-            // CSS-Farben verwenden
-            const bgColor = getComputedStyle(document.documentElement).getPropertyValue('--bg-color').trim() || 'black';
-            const textColor = getComputedStyle(document.documentElement).getPropertyValue('--text-color').trim() || 'white';
-
-            background(bgColor);
-            // Zeit statt Bildrate: 1 step = ein Frame bei 60 fps; lange Lücken (Tab im Hintergrund) gedeckelt
+            // Zeit statt Bildrate: 1 step = ein Frame bei 60 fps; lange Luecken (Tab im Hintergrund) gedeckelt
             const step = Math.min(deltaTime, 100) / (1000 / 60);
-            // Alle Kreise bleiben im Array (kehrt das Wachstum um, kommen sie wieder); gezeichnet wird nur, was die Fläche nicht ganz umschließt
+
+            spawnClock += step / 60;
+            if (spawnRate > 0) {
+                const interval = 1 / spawnRate;
+                // pro Frame hoechstens 200 neue Kreise, damit ein riesiger Wert den Tab nicht einfriert
+                let n = 0;
+                while (spawnClock >= interval && n < 200) {
+                    spawnClock -= interval;
+                    circles.push(new Circle(width / 2, height / 2, circles[circles.length - 1].radius / goldenRatio));
+                    n++;
+                    dirty = true;
+                }
+                if (n === 200) spawnClock = 0;
+            } else {
+                spawnClock = 0;
+            }
+
+            if (growthValue === 0 && !dirty) return;
+            dirty = false;
+
+            background(colors.bg);
+            // Alle Kreise bleiben im Array (kehrt das Wachstum um, kommen sie wieder); gezeichnet wird nur, was die Flaeche nicht ganz umschliesst
+            const reach = Math.hypot(width / 2, height / 2) + 4;
             for (let i = 0; i < circles.length; i++) {
                 const c = circles[i];
-                if (Math.abs(c.radius) <= Math.hypot(Math.max(c.x, width - c.x), Math.max(c.y, height - c.y)) + 4) c.display(textColor);
+                if (Math.abs(c.radius) <= reach) c.display(colors.text);
                 c.grow(growthValue * step);
             }
-
-            spawnClock += step;
-            while (spawnClock >= 10) {
-                spawnClock -= 10;
-                circles.push(new Circle(width/2, height/2, circles[circles.length-1].radius / goldenRatio));
-            }
-        }
-
-        function windowResized() {
-            resizeCanvas(windowWidth, windowHeight);
-            setTimeout(initSlider, 50);
         }
 
         class Circle {
@@ -42924,6 +42522,11 @@ fun-with-circles/circleheart.html
   <style>
     canvas {
       display: block;
+    }
+
+    /* Pinch gehoert dem Herz, nicht dem Browser (sonst zoomt der Browser die Seite, die Seite gleicht es aus, und rein zoomen bleibt unsichtbar) */
+    ._018-canvas {
+      touch-action: none;
     }
   </style>
 </head>
@@ -43197,12 +42800,24 @@ fun-with-circles/circleheart.html
     });
 
     // Drag → Deformation (Touch, nur 1 Finger)
+    // Kommt der zweite Finger dazu, war es ein Pinch: was der erste Finger bis dahin verformt hat, wird zurückgenommen.
+    // Rausgezoomt wirkt jeder Pixel 1/scale-fach, ohne das würde jeder Pinch-Versuch das Herz zur Nadel ziehen.
+    let touchStartShape = null;
     canvas.addEventListener('touchstart', (e) => {
       if (e.touches.length === 1) {
         isDragging = true;
         lastX = e.touches[0].clientX;
         lastY = e.touches[0].clientY;
         dragMode = detectDragMode(e.touches[0].clientX, e.touches[0].clientY);
+        touchStartShape = { top: deformationTop, bottom: deformationBottom, offX: fractalOffsetX, offY: fractalOffsetY };
+      } else if (isDragging && touchStartShape) {
+        deformationTop = touchStartShape.top;
+        deformationBottom = touchStartShape.bottom;
+        fractalOffsetX = touchStartShape.offX;
+        fractalOffsetY = touchStartShape.offY;
+        isDragging = false;
+        touchStartShape = null;
+        draw();
       }
     }, { passive: true });
 
@@ -43461,16 +43076,42 @@ fun-with-circles/circleheart.html
       requestAnimationFrame(animate);
     }
 
+    function fillHistory() {
+      historyTop.fill(deformationTop);
+      historyBottom.fill(deformationBottom);
+      historyOffX.fill(fractalOffsetX);
+      historyOffY.fill(fractalOffsetY);
+    }
+
     // Fill arrays initially
-    historyTop.fill(deformationTop);
-    historyBottom.fill(deformationBottom);
-    historyOffX.fill(fractalOffsetX);
-    historyOffY.fill(fractalOffsetY);
+    fillHistory();
 
     animate();
 
     // Controls Panel
     const panel = Controls.createPanel({ position: 'left' });
+
+    // ↺ setzt auch zurück, was kein Regler ist: Verformung, Fraktal-Zentrum, Verzögerungs-Gedächtnis, Zoom.
+    // Die zurückgegebene Funktion ist das Rückgängig.
+    panel.addResetButton({
+      onClick: () => {
+        const was = { top: deformationTop, bottom: deformationBottom, offX: fractalOffsetX, offY: fractalOffsetY, scale: zoomState.scale };
+        deformationTop = deformationBottom = fractalOffsetX = fractalOffsetY = 0;
+        isDragging = false;
+        fillHistory();
+        zoomInstance.reset();
+        draw();
+        return () => {
+          deformationTop = was.top;
+          deformationBottom = was.bottom;
+          fractalOffsetX = was.offX;
+          fractalOffsetY = was.offY;
+          fillHistory();
+          zoomInstance.setView({ scale: was.scale, offsetX: 0, offsetY: 0 }, false);
+          draw();
+        };
+      }
+    });
 
     // --- BASIS SEKTION ---
     panel.beginSection('base');
@@ -52909,6 +52550,8 @@ game0f1ife.html
 <body>
     <canvas id="game-canvas"></canvas>
     <script src="/tools/life-core.js"></script>
+    <script src="/tools/life-rle.js"></script>
+    <script src="/tools/life-library.js"></script>
     <script>
     /**
      * Game 0f 1ife - Conway's Game of Life mit 0 und 1 (etc.)
@@ -53242,15 +52885,22 @@ game0f1ife.html
         }
 
         // Zellen des Musters relativ zur Ankerzelle (Muster um den Anker zentriert)
+        // Schleife statt Math.min(...xs): Bibliotheksmuster haben bis zu einigen 100 000 Zellen, so viele Argumente
+        // vertraegt kein Funktionsaufruf. Ergebnis je Muster und Drehung gemerkt, die Vorschau fragt jedes Bild.
+        const offsetCache = new WeakMap();
         function patternOffsets(mode) {
+            let byRotation = offsetCache.get(mode.pattern);
+            if (!byRotation) offsetCache.set(mode.pattern, byRotation = []);
+            if (byRotation[mode.rotation]) return byRotation[mode.rotation];
             const cells = mode.pattern.cells.map(([x, y]) => rotatePoint(x, y, mode.rotation));
-            const xs = cells.map(c => c[0]);
-            const ys = cells.map(c => c[1]);
-            const minX = Math.min(...xs), maxX = Math.max(...xs);
-            const minY = Math.min(...ys), maxY = Math.max(...ys);
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (const [x, y] of cells) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+            }
             const offsetX = Math.floor((maxX - minX + 1) / 2) + minX;
             const offsetY = Math.floor((maxY - minY + 1) / 2) + minY;
-            return cells.map(([dx, dy]) => [dx - offsetX, dy - offsetY]);
+            return (byRotation[mode.rotation] = cells.map(([dx, dy]) => [dx - offsetX, dy - offsetY]));
         }
 
         function placePattern(centerX, centerY) {
@@ -53684,16 +53334,34 @@ game0f1ife.html
                 buttonSize: 36,
                 columns: 4,
                 onChange: (patternId, pattern) => {
-                    // dasselbe Muster noch einmal antippen dreht es (am Handy gibt es kein R)
-                    if (pattern && state.placementMode && state.placementMode.pattern.id === patternId) {
-                        state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
-                    } else {
-                        state.placementMode = pattern ? { pattern, rotation: 0 } : null;
-                        if (!pattern) state.touchAnchor = null;
-                    }
-                    touch();
+                    if (library) library.clearActive();
+                    choosePattern(pattern);
                 }
-            })
+            });
+
+        // Alle bekannten Muster (LifeWiki), unter dem Picker; Auswahl wirkt wie ein Picker-Muster
+        const library = LifeLibrary.attach({
+            panel,
+            onSelect: (pattern) => {
+                const grid = panel.el && panel.el.querySelector('.ctrl-pattern-picker[data-key="pattern"]');
+                if (!grid) throw new Error('game0f1ife: Pattern-Picker nicht gefunden');
+                for (const b of grid.querySelectorAll('.ctrl-pattern-btn')) b.classList.remove('active');
+                choosePattern(pattern);
+            }
+        });
+
+        function choosePattern(pattern) {
+            // dasselbe Muster noch einmal antippen dreht es (am Handy gibt es kein R)
+            if (pattern && state.placementMode && state.placementMode.pattern.id === pattern.id) {
+                state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
+            } else {
+                state.placementMode = pattern ? { pattern, rotation: 0 } : null;
+                if (!pattern) state.touchAnchor = null;
+            }
+            touch();
+        }
+
+        panel
             .addDivider()
             .addTextStyled('life', {
                 label: 'Life =',
@@ -61072,6 +60740,83 @@ html.oe-editing .ctrl-panel .ctrl-button {
     white-space: nowrap;
     pointer-events: none;
     z-index: 1000;
+}
+
+/* Musterbibliothek (tools/life-library.js): Suche und Liste unter dem Pattern-Picker */
+.ctrl-life-library {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.ctrl-life-search {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.ctrl-life-list {
+    max-height: min(40vh, 320px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ctrl-life-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 2px 6px 2px 2px;
+    background: transparent;
+    border: 2px solid transparent;
+    border-radius: 6px;
+    color: var(--text-color, #fff);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.ctrl-life-row:hover {
+    background: var(--ui-fill-15);
+}
+
+.ctrl-life-row.active {
+    border-color: var(--ui-text-80);
+    background: var(--ui-fill-20);
+}
+
+.ctrl-life-row span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ctrl-life-icon {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 4px;
+    background: var(--ui-fill-08);
+    image-rendering: pixelated;
+}
+
+.ctrl-life-more {
+    min-height: 1px;
+}
+
+.ctrl-life-failed .ctrl-life-list {
+    opacity: 0.35;
+    animation: ctrl-life-wackeln 0.4s ease-in-out 2;
+}
+
+@keyframes ctrl-life-wackeln {
+    25% { transform: translateX(-3px); }
+    75% { transform: translateX(3px); }
 }
 
 .ctrl-metrics-overlay {
@@ -79114,18 +78859,7 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
-      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
-      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
-      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
-      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
-      ro = new ResizeObserver(function () {
-        var pw = canvasEl.width, ph = canvasEl.height;
-        resize();
-        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
-          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
-        }
-      });
+      ro = new ResizeObserver(resize);
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -83177,7 +82911,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '';
+  let letzterDiag = '', letzterStand = '', diagBis = {};
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -83205,8 +82939,25 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
-    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
+    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
+    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
+    if (typeof d === 'object' && typeof d.text === 'string') {
+      const neu = (liste, feld) => {
+        if (!Array.isArray(liste)) return;
+        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
+        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
+      };
+      neu(d.rahmen, 'rahmen');
+      neu(d.ereignisse, 'ereignisse');
+      const stand = {};
+      if (d.fahrt) stand.fahrt = d.fahrt;
+      if (d.turm) stand.turm = d.turm;
+      if (Object.keys(stand).length) {
+        const st = JSON.stringify(stand);
+        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
+      }
+      d = { text: d.text };
+    }
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -83231,7 +82982,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);
@@ -87257,7 +87008,8 @@ tools/controls.js
                 const atEnd = Number.isFinite(pos) && pos >= cfg.max - Math.max(cfg.step || 0, (cfg.max - cfg.min) * 0.002);
                 if (!atEnd || now - st.lastExt < 300) return false;
                 st.lastExt = now;
-                target = Math.max(target, pos * 1.25);
+                // Beim Ziehen nur sanft (Wert x 1.25); Spitze x Puffer wuerde den Wert am Fingerende verdoppeln springen lassen. Das Loslassen holt den Puffer nach.
+                target = pos * 1.25;
             }
             if (!(target > cfg.max)) return false;
             cfg.max = Math.ceil(target * 100) / 100;
@@ -91080,7 +90832,6 @@ tools/editor.js
   let toast = null;
   let toastTimer = null;
   let lastTypeAt = 0;
-  const SAVED = CFG.direct ? 'gespeichert' : 'auf dev gespeichert';
   let retryN = 0;
   // Autosave: so lange nach dem letzten Tippen wird gespeichert, also ein Commit pro Schreibpause.
   const AUTOSAVE_MS = 400;
@@ -91107,6 +90858,11 @@ tools/editor.js
   // speichert das Autosave einen zufaelligen Animationsstand. Eigene Aenderungen setzen ownAt.
   let ownAt = 0;
   let saveFailed = false;
+  let outboxStuck = false;
+  let outboxN = 0;
+  let pubRetryN = 0;
+  let pubRetrying = false;
+  let commitStuck = false;
   let watcher = null;
 
   // Live-Reload pausiert, solange bearbeitet wird, ein Fenster offen ist oder eine Anfrage laeuft:
@@ -91203,9 +90959,18 @@ tools/editor.js
         const r = await request('POST', e.route, e.body);
         outboxDrop(key, e.id);
         if (!r.noop && e.body.path === location.pathname) here = true;
+        outboxStuck = false;
+        outboxN = 0;
       } catch (err) {
-        showToast('nicht gespeichert: ' + e.body.path + ' (' + err.message + ')', 'erneut',
-          async () => { if (await resendOutbox()) location.reload(); }, 0, 'error');
+        console.error('[editor] Outbox nicht zugestellt, neuer Versuch folgt: ' + e.body.path + ' (' + err.message + ')');
+        outboxStuck = true;
+        render();
+        outboxN++;
+        setTimeout(async () => {
+          const changed = await resendOutbox();
+          if (!outboxStuck) render();
+          if (changed && !editing) location.reload();
+        }, Math.min(30000, 1000 * 2 ** Math.min(outboxN, 5)));
         return here;
       }
     }
@@ -91273,7 +91038,9 @@ tools/editor.js
     }
     if (!res.ok) {
       const msg = ERRORS[data.error] || data.error || ('HTTP ' + res.status);
-      throw new Error(data.detail ? msg + ' (' + data.detail + ')' : msg);
+      const err = new Error(data.detail ? msg + ' (' + data.detail + ')' : msg);
+      err.code = data.error;
+      throw err;
     }
     return data;
   }
@@ -91294,14 +91061,22 @@ tools/editor.js
 
   function saveOk() {
     retryN = 0;
-    if (saveFailed) { saveFailed = false; say(''); }
+    if (saveFailed) { saveFailed = false; say(''); render(); }
   }
 
-  // Fehlschlag: Meldung bleibt, bis es klappt; der Wiederholungsversuch laeuft von selbst (1 s, 2 s, ... 30 s).
+  // Fehlschlag: kein Text, kein Knopf (Tim, 2026-12-04: "Ich will am besten überhaupt keine Knöpfe und irgendwelche
+  // Fehlermeldungen, sondern dass es einfach funktioniert"). Der Text bleibt im Browser und in der Outbox, der
+  // Wiederholungsversuch laeuft von selbst (1 s, 2 s, ... 30 s); solange atmet ein Ring am Stift. Der Server meldet
+  // seine Fehler selbst an die Werkstatt.
   const retries = new Map();
+  const NEEDS_TIM = new Set(['unauthenticated', 'text_not_found', 'text_ambiguous', 'not_inline', 'comment_lost', 'mixed_eol',
+    'page_not_found', 'not_tracked']);
   function saveFail(e, again) {
     saveFailed = true;
-    if (!leaving) say('nicht gespeichert, erneuter Versuch … (' + e.message + ')', 'error');
+    // Nur was kein Wiederholen heilt und nur Tim loesen kann (Login, Stelle nur im Quelltext aenderbar), steht als Text da.
+    if (NEEDS_TIM.has(e.code) && !leaving) say('nicht gespeichert, erneuter Versuch … (' + e.message + ')', 'error');
+    else console.error('[editor] nicht gespeichert, neuer Versuch folgt: ' + e.message);
+    render();
     retryN++;
     const t = setTimeout(() => { retries.delete(t); again(); }, Math.min(30000, 1000 * 2 ** Math.min(retryN, 5)));
     retries.set(t, again);
@@ -92704,10 +92479,13 @@ tools/editor.js
     clearTimeout(commitPoll);
     commitPoll = setTimeout(async () => {
       let r;
-      try { r = await request('GET', 'status'); } catch (e) { say('Commit-Status: ' + e.message, 'error'); return; }
-      if (r.error) say(SAVED + ', aber Commit/Push hängt: ' + r.error, 'error');
+      // Commit und Push sind Sache des Servers (er meldet sie selbst); hier nur der wortlose Ring, bis es durch ist.
+      const stuck = (why) => { console.error('[editor] Commit: ' + why); commitStuck = true; render(); watchCommit(Math.min(tries + 1, 20)); };
+      try { r = await request('GET', 'status'); } catch (e) { stuck(e.message); return; }
+      if (r.error) stuck(r.error);
       else if (r.pending.length && tries < 20) watchCommit(tries + 1);
-      else if (r.pending.length) say(SAVED + ', Commit steht seit über einer Minute aus', 'error');
+      else if (r.pending.length) stuck('steht seit über einer Minute aus');
+      else if (commitStuck) { commitStuck = false; render(); }
     }, tries ? 3000 : 4500);
   }
 
@@ -93347,6 +93125,8 @@ tools/editor.js
   function cancelPublish() {
     clearTimeout(pubTimer);
     pubTimer = null;
+    pubRetrying = false;
+    pubRetryN = 0;
     st.live = true;
     syncPause();
     render();
@@ -93375,7 +93155,14 @@ tools/editor.js
         'mit veröffentlichen', () => startPublish(true), 0, 'error');
       return;
     }
-    showToast('nicht veröffentlicht: ' + msg, 'erneut', () => startPublish(), 0, 'error');
+    // ohne Knopf: neuer Versuch im Hintergrund, bis es klappt (z. B. sobald das Speichern durch ist)
+    console.error('[editor] nicht veröffentlicht, neuer Versuch folgt: ' + msg);
+    pubRetryN++;
+    pubRetrying = true;
+    st.live = false;
+    pubTimer = setTimeout(() => firePublish(false), Math.min(30000, 1000 * 2 ** Math.min(pubRetryN, 5)));
+    syncPause();
+    render();
   }
 
   function pollPublish(n) {
@@ -93386,8 +93173,11 @@ tools/editor.js
       const j = r.publish || {};
       if (j.state === 'error') publishFailed(j.error || 'unbekannter Fehler', j.deps);
       else if ((j.state === 'queued' || j.state === 'running') && n < 120) pollPublish(n + 1);
-      else if (j.state === 'done' && CFG.draft) refreshDraft();
       else if (j.state === 'queued' || j.state === 'running') publishFailed('dauert ungewöhnlich lange');
+      else {
+        if (pubRetrying) { pubRetrying = false; pubRetryN = 0; render(); }
+        if (j.state === 'done' && CFG.draft) refreshDraft();
+      }
     }, n ? 1000 : 400);
   }
 
@@ -93468,7 +93258,12 @@ html.oe-editing #interactionLayer{pointer-events:none!important}
   display:flex;align-items:center;gap:8px;max-width:calc(100vw - 24px);padding:4px 6px 4px 12px;border-radius:6px;box-sizing:border-box;
   border:1px solid color-mix(in srgb,var(--text-color,#fff) 40%,transparent);background:var(--bg-color,#000);color:var(--text-color,#fff);
   font:13px/1.25 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:anywhere}
-.oe-toast .oe-btn{white-space:nowrap}
+.oe-toast .oe-btn{white-space:nowrap;flex:none}
+.oe-btn.oe-sync{position:relative}
+.oe-btn.oe-sync::before{content:"";position:absolute;top:3px;left:3px;width:7px;height:7px;border-radius:50%;
+  border:1.5px solid currentColor;box-sizing:border-box;animation:oe-sync 1.6s ease-in-out infinite}
+@keyframes oe-sync{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.oe-btn.oe-sync::before{animation:none}}
 .oe-toast[data-kind=error]{background:var(--text-color,#fff);color:var(--bg-color,#000);font-weight:600}
 .oe-toast[data-kind=error] .oe-btn{color:var(--bg-color,#000)!important;border-color:var(--bg-color,#000)!important}
 .oe-editing [data-oe-root]{cursor:text}
@@ -93599,6 +93394,8 @@ html.oe-editing #interactionLayer{pointer-events:none!important}
     // Unveroeffentlichtes bleibt auch zugeklappt sichtbar: Punkt am Stift.
     const unpub = btnPub && !pubTimer && !!(CFG.draft ? st.draftCount : st.live);
     btnEdit.classList.toggle('oe-has-dot', !!unpub && !editing);
+    // Noch nicht beim Server angekommen, Hintergrund versucht es weiter: wortlos, ein atmender Ring.
+    btnEdit.classList.toggle('oe-sync', saveFailed || outboxStuck || pubRetrying || commitStuck);
     btnEdit.title = 'bearbeiten ein/aus' + (unpub && !editing ? ' · Punkt: unveröffentlichte Änderungen' : '');
     adoptTips(bar);
   }
@@ -96125,6 +95922,305 @@ tools/life-core.js
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.LifeCore = api;
+})(typeof self !== 'undefined' ? self : this);
+
+tools/life-library.js
+// Musterbibliothek fuer game0f1ife: alle bekannten Life-Muster (LifeWiki), Suche und Liste im Panel.
+// Daten: /assets/life-patterns/index.json (Namen, Groessen) und Stuecke NNN.json (RLE-Koerper);
+// beides wird erst geladen, wenn die Liste ins Bild kommt bzw. ein Muster gebraucht wird.
+// Braucht tools/life-rle.js (LifeRLE).
+(function (root) {
+    'use strict';
+
+    const PAGE = 60;          // so viele Zeilen kommen je Nachladen dazu
+    const ICON = 36;
+
+    function attach({ panel, base = '/assets/life-patterns/', onSelect }) {
+        if (!panel || !panel._currentContainer) throw new Error('life-library: Panel fehlt');
+        if (!root.LifeRLE) throw new Error('life-library: tools/life-rle.js fehlt');
+        const color = getComputedStyle(document.documentElement).getPropertyValue('--text-color').trim() || '#fff';
+
+        const box = document.createElement('div');
+        box.className = 'ctrl-life-library';
+        box.innerHTML = `
+            <input class="ctrl-input ctrl-life-search" type="search" autocomplete="off" autocapitalize="off"
+                spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other"
+                enterkeyhint="search" aria-label="LifeWiki">
+            <div class="ctrl-life-list" role="listbox"></div>`;
+        panel._currentContainer.appendChild(box);
+        const input = box.querySelector('.ctrl-life-search');
+        const list = box.querySelector('.ctrl-life-list');
+
+        let index = null, indexPromise = null;
+        const chunks = new Map();     // Stueck-Nummer -> Promise<string[]>
+        let hits = [], shown = 0, activeId = null, failed = false;
+
+        function fail(err) {
+            // laut, aber wortlos: Konsole plus gedimmte, wackelnde Liste
+            console.error('[life-library]', err);
+            failed = true;
+            box.classList.add('ctrl-life-failed');
+        }
+
+        function fetchJson(url) {
+            return fetch(url).then((r) => {
+                if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+                return r.json();
+            });
+        }
+
+        function loadIndex() {
+            if (!indexPromise) {
+                indexPromise = fetchJson(base + 'index.json').then((d) => {
+                    if (!d || !Array.isArray(d.muster)) throw new Error('index.json: Feld "muster" fehlt');
+                    index = d.muster.map((m, i) => ({ id: 'lib:' + i, i, name: m[0], low: m[0].toLowerCase(), chunk: m[1], n: m[2] }));
+                    return index;
+                });
+                indexPromise.catch(fail);
+            }
+            return indexPromise;
+        }
+
+        function loadChunk(k) {
+            if (!chunks.has(k)) {
+                const p = fetchJson(base + String(k).padStart(3, '0') + '.json');
+                p.catch((e) => { chunks.delete(k); fail(e); });
+                chunks.set(k, p);
+            }
+            return chunks.get(k);
+        }
+
+        // Position eines Musters in seinem Stueck: die Stuecke folgen der Index-Reihenfolge
+        const firstOfChunk = new Map();
+        function cellsOf(entry) {
+            if (!firstOfChunk.size) index.forEach((e) => { if (!firstOfChunk.has(e.chunk)) firstOfChunk.set(e.chunk, e.i); });
+            return loadChunk(entry.chunk).then((bodies) => {
+                const body = bodies[entry.i - firstOfChunk.get(entry.chunk)];
+                if (typeof body !== 'string') throw new Error(`Stueck ${entry.chunk}: Muster ${entry.i} fehlt`);
+                return LifeRLE.decodeBody(body);
+            });
+        }
+
+        function drawIcon(canvas, cells) {
+            const dpr = Math.max(1, Math.round(root.devicePixelRatio || 1));
+            const size = ICON * dpr;
+            canvas.width = canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            let maxX = 0, maxY = 0;
+            for (const [x, y] of cells) { if (x > maxX) maxX = x; if (y > maxY) maxY = y; }
+            const w = maxX + 1, h = maxY + 1, pad = 3 * dpr, avail = size - 2 * pad;
+            const s = avail / Math.max(w, h);
+            ctx.fillStyle = color;
+            if (s >= 1) {
+                const ox = pad + (avail - w * s) / 2, oy = pad + (avail - h * s) / 2;
+                const gap = s > 3 ? 1 : 0;
+                for (const [x, y] of cells) ctx.fillRect(Math.floor(ox + x * s), Math.floor(oy + y * s), Math.max(1, Math.ceil(s) - gap), Math.max(1, Math.ceil(s) - gap));
+            } else {
+                // mehr Zellen als Pixel: Dichte je Pixel, wie das Spielfeld von weit weg
+                const n = Math.max(1, Math.round(avail)), grid = new Float32Array(n * n);
+                for (const [x, y] of cells) grid[Math.min(n - 1, Math.floor(y * s)) * n + Math.min(n - 1, Math.floor(x * s))] += s * s;
+                for (let i = 0; i < grid.length; i++) {
+                    if (!grid[i]) continue;
+                    ctx.globalAlpha = Math.min(1, 0.25 + grid[i]);
+                    ctx.fillRect(pad + (i % n), pad + Math.floor(i / n), 1, 1);
+                }
+                ctx.globalAlpha = 1;
+            }
+        }
+
+        const io = new IntersectionObserver((entries) => {
+            for (const e of entries) {
+                if (!e.isIntersecting) continue;
+                const row = e.target;
+                io.unobserve(row);
+                if (row.classList.contains('ctrl-life-more')) { showMore(); continue; }
+                const entry = index[+row.dataset.i];
+                cellsOf(entry).then((cells) => drawIcon(row.querySelector('canvas'), cells)).catch(fail);
+            }
+        }, { root: list, rootMargin: '120px' });
+
+        function rowFor(entry) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'ctrl-life-row' + (entry.id === activeId ? ' active' : '');
+            b.dataset.i = entry.i;
+            b.setAttribute('role', 'option');
+            const c = document.createElement('canvas');
+            c.className = 'ctrl-life-icon';
+            const label = document.createElement('span');
+            label.textContent = entry.name;
+            b.append(c, label);
+            io.observe(b);
+            return b;
+        }
+
+        function showMore() {
+            list.querySelector('.ctrl-life-more')?.remove();
+            const frag = document.createDocumentFragment();
+            // so weit die Treffer reichen, und darueber hinaus nicht
+            for (let k = 0; k < PAGE && shown < hits.length && shown < Infinity; k++) frag.appendChild(rowFor(hits[shown++]));
+            if (shown < hits.length) {
+                const more = document.createElement('div');
+                more.className = 'ctrl-life-more';
+                frag.appendChild(more);
+                io.observe(more);
+            }
+            list.appendChild(frag);
+        }
+
+        function search(q) {
+            const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+            if (!words.length) return index.slice();
+            const found = index.filter((e) => words.every((w) => e.low.includes(w)));
+            const head = words[0];
+            // erst die Namen, die mit dem Suchwort anfangen, dann die kleineren Muster
+            return found.sort((a, b) => (b.low.startsWith(head) - a.low.startsWith(head)) || (a.n - b.n));
+        }
+
+        function render() {
+            if (!index) return;
+            list.replaceChildren();
+            hits = search(input.value);
+            shown = 0;
+            list.scrollTop = 0;
+            showMore();
+        }
+
+        let typing = 0;
+        input.addEventListener('input', () => {
+            clearTimeout(typing);
+            typing = setTimeout(() => loadIndex().then(render), 120);
+        });
+
+        // Liste erst fuellen, wenn das Panel sie zeigt
+        const appear = new IntersectionObserver((entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+                appear.disconnect();
+                loadIndex().then(render);
+            }
+        });
+        appear.observe(box);
+
+        list.addEventListener('click', (e) => {
+            const row = e.target.closest('.ctrl-life-row');
+            if (!row || failed) return;
+            const entry = index[+row.dataset.i];
+            cellsOf(entry).then((cells) => {
+                setActive(entry.id);
+                onSelect({ id: entry.id, name: entry.name, cells });
+            }).catch(fail);
+        });
+
+        function setActive(id) {
+            activeId = id;
+            for (const r of list.querySelectorAll('.ctrl-life-row')) r.classList.toggle('active', index[+r.dataset.i].id === id);
+        }
+
+        return {
+            clearActive: () => setActive(null),
+            // fuer Tests: wie viele Muster die Bibliothek kennt
+            count: () => loadIndex().then((ix) => ix.length),
+        };
+    }
+
+    root.LifeLibrary = { attach };
+})(typeof self !== 'undefined' ? self : this);
+
+tools/life-rle.js
+// RLE, das Austauschformat fuer Life-Muster: Lauflaengen aus b (0, tot), o (1, lebt), $ (Zeilenende), ! (Ende).
+// Laeuft in Seite und Node (Test tests/life-rle/run.js).
+(function (root) {
+    'use strict';
+
+    // Life ist B3/S23, in allen Schreibweisen, die im Umlauf sind; eine endliche Welt (":P..", ":T..") ist es nicht
+    function isLifeRule(rule) {
+        const r = String(rule || 'B3/S23').trim().toUpperCase().replace(/\s+/g, '');
+        if (r.includes(':')) return false;
+        let m = r.match(/^B(\d*)\/S(\d*)$/) || r.match(/^S(\d*)\/B(\d*)$/);
+        if (m && r[0] === 'S') m = [m[0], m[2], m[1]];
+        if (!m) {
+            const old = r.match(/^(\d*)\/(\d*)$/);   // alte Schreibweise: Ueberleben/Geburt
+            if (old) m = [old[0], old[2], old[1]];
+        }
+        if (!m) return false;
+        const norm = (s) => [...new Set(s)].sort().join('');
+        return norm(m[1]) === '3' && norm(m[2]) === '23';
+    }
+
+    // Koerper in Zellen; Laengen ohne Zahl sind 1
+    function decodeBody(body) {
+        const cells = [];
+        let x = 0, y = 0, n = '';
+        for (let i = 0; i < body.length; i++) {
+            const c = body[i];
+            if (c >= '0' && c <= '9') { n += c; continue; }
+            if (c === ' ' || c === '\n' || c === '\r' || c === '\t') continue;   // Umbruch mitten im Koerper, auch mitten in einer Zahl
+            const run = n === '' ? 1 : parseInt(n, 10);
+            n = '';
+            if (c === 'b' || c === '.') x += run;
+            else if (c === 'o') { for (let k = 0; k < run; k++) cells.push([x + k, y]); x += run; }
+            else if (c === '$') { y += run; x = 0; }
+            else if (c === '!') break;
+            else throw new Error(`RLE: Zustand "${c}" gibt es in Life nicht`);
+        }
+        return cells;
+    }
+
+    // Zellen in Koerper, auf 0,0 normalisiert
+    function encodeBody(cells) {
+        if (!cells.length) return '!';
+        let minX = Infinity, minY = Infinity;
+        for (const [x, y] of cells) { if (x < minX) minX = x; if (y < minY) minY = y; }
+        const rows = new Map();
+        for (const [x, y] of cells) {
+            const r = y - minY;
+            if (!rows.has(r)) rows.set(r, []);
+            rows.get(r).push(x - minX);
+        }
+        const ys = [...rows.keys()].sort((a, b) => a - b);
+        const run = (k, ch) => (k === 1 ? '' : String(k)) + ch;
+        let out = '', lastY = 0;
+        for (const y of ys) {
+            if (y > lastY) out += run(y - lastY, '$');
+            lastY = y;
+            const xs = [...new Set(rows.get(y))].sort((a, b) => a - b);
+            let x = 0;
+            for (let i = 0; i < xs.length;) {
+                let j = i;
+                while (j + 1 < xs.length && xs[j + 1] === xs[j] + 1) j++;
+                if (xs[i] > x) out += run(xs[i] - x, 'b');
+                out += run(j - i + 1, 'o');
+                x = xs[j] + 1;
+                i = j + 1;
+            }
+        }
+        return out + '!';
+    }
+
+    function parseRLE(text) {
+        const lines = String(text).split(/\r?\n/);
+        let name = '', header = null, i = 0;
+        for (; i < lines.length; i++) {
+            const l = lines[i].trim();
+            if (l === '') continue;
+            if (l[0] === '#') {
+                if (/^#N\s/.test(l)) name = l.slice(3).trim();
+                continue;
+            }
+            const m = l.match(/^x\s*=\s*(\d+)\s*,\s*y\s*=\s*(\d+)(?:\s*,\s*rule\s*=\s*(\S+))?/i);
+            if (!m) break;
+            header = { width: +m[1], height: +m[2], rule: m[3] || 'B3/S23' };
+            i++;
+            break;
+        }
+        if (!header) throw new Error('RLE: Kopf "x = .., y = .." fehlt');
+        const cells = decodeBody(lines.slice(i).join('\n'));
+        return { name, rule: header.rule, isLife: isLifeRule(header.rule), width: header.width, height: header.height, cells };
+    }
+
+    const api = { parseRLE, decodeBody, encodeBody, isLifeRule };
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    else root.LifeRLE = api;
 })(typeof self !== 'undefined' ? self : this);
 
 tools/live-reload.js
@@ -102902,6 +102998,480 @@ function inMainParts(r, i) {
   if (q * (q + x) <= 0.25 * i * i) return true;
   return (r + 1) * (r + 1) + i * i <= 0.0625;
 }
+
+tools/zero-gleitet-auf-eins.js
+/*
+ * "0 gleitet auf der 1": der handgebaute Regler von adding-circles
+ * (Font, Laenge, Groesse, Stroke dazu), unveraendert aus fun-with-circles/adding-circles.html
+ * (Stand a5c0e446, 04.12.2026). Tim wollte dort "erst mal" den normalen controls.js-Slider;
+ * hier liegt der Regler, damit er wiederkommen kann.
+ *
+ * Benutzung:
+ *   <script src="/tools/zero-gleitet-auf-eins.js"></script>
+ *   const slider = mountZeroOnOneSlider({ onChange: v => growthValue = v });   // v: -10 .. +10, Start 0
+ */
+(function () {
+    'use strict';
+    window.mountZeroOnOneSlider = function mountZeroOnOneSlider({ onChange } = {}) {
+        let growthValue = 0;
+        const style = document.createElement('style');
+        style.textContent = String.raw`
+        .onefinity-slider {
+            position: fixed;
+            bottom: 2rem;
+            left: 50%;
+            transform: translateX(-50%);
+            width: min(90vw, 450px);
+            height: 80px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .slider-track {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            overflow: visible;
+        }
+
+        /* Container für die beiden "1"en */
+        .slider-one-container {
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        /* Die "1" Outline (immer sichtbar) */
+        .slider-one-outline {
+            font-family: 'Times New Roman', Times, serif;
+            font-size: 32px;
+            font-weight: normal;
+            color: transparent;
+            -webkit-text-stroke: 1px var(--text-color, white);
+            transform: rotate(-90deg) scaleY(12);
+            transform-origin: center center;
+            line-height: 1;
+            pointer-events: none;
+        }
+
+        /* Die "1" gefüllt (wird geclippt) */
+        .slider-one-fill {
+            position: absolute;
+            font-family: 'Times New Roman', Times, serif;
+            font-size: 32px;
+            font-weight: normal;
+            color: var(--text-color, white);
+            transform: rotate(-90deg) scaleY(12);
+            transform-origin: center center;
+            line-height: 1;
+            pointer-events: none;
+            clip-path: inset(0 0 50% 0);
+        }
+
+        /* Die "0" als Slider-Thumb */
+        .slider-zero {
+            position: absolute;
+            font-family: 'Times New Roman', Times, serif;
+            font-size: 28px;
+            font-weight: normal;
+            color: var(--text-color, white);
+            cursor: grab;
+            transform: translate(-50%, -50%);
+            transition: text-shadow 0.2s ease;
+            line-height: 1;
+            top: 50%;
+            left: 50%;
+        }
+
+        .slider-zero:hover {
+            text-shadow: 0 0 20px rgba(255,255,255,0.4);
+        }
+
+        .slider-zero:active,
+        .slider-zero.dragging {
+            cursor: grabbing;
+            text-shadow: 0 0 30px rgba(255,255,255,0.6);
+        }
+
+        /* Settings Panel */
+        .slider-settings {
+            position: fixed;
+            bottom: 7rem;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            padding: 0.75rem 1rem;
+            background: rgba(0, 0, 0, 0.85);
+            border-radius: 12px;
+            backdrop-filter: blur(10px);
+            z-index: 100;
+            font-family: Verdana, Geneva, Tahoma, sans-serif;
+            font-size: 12px;
+            color: var(--text-color, white);
+        }
+
+        .setting-group {
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+        }
+
+        .setting-group label {
+            opacity: 0.7;
+        }
+
+        .setting-group select,
+        .setting-group input {
+            background: var(--bg-color, black);
+            color: var(--text-color, white);
+            border: 1px solid var(--text-color, white);
+            border-radius: 4px;
+            padding: 0.25rem 0.4rem;
+            font-size: 11px;
+            font-family: inherit;
+        }
+
+        .setting-group input[type="range"] {
+            width: 80px;
+            cursor: pointer;
+        }
+
+        @media (max-width: 768px) {
+            .onefinity-slider {
+                bottom: 1.5rem;
+                width: 95vw;
+            }
+            .slider-one-outline,
+            .slider-one-fill {
+                font-size: 28px;
+                transform: rotate(-90deg) scaleY(14);
+            }
+            .slider-zero {
+                font-size: 32px;
+            }
+            .slider-settings {
+                bottom: 6rem;
+                font-size: 11px;
+                padding: 0.5rem 0.75rem;
+            }
+        }
+`;
+        document.head.appendChild(style);
+        const holder = document.createElement('div');
+        holder.innerHTML = String.raw`
+    <!-- Settings Panel -->
+    <div class="slider-settings">
+        <div class="setting-group">
+            <label>Font:</label>
+            <select id="fontSelect">
+                <option value="'Times New Roman', Times, serif" selected>Times</option>
+                <option value="'Ysabeau', sans-serif">Ysabeau</option>
+                <option value="Verdana, Geneva, Tahoma, sans-serif">Verdana</option>
+                <option value="Arial, Helvetica, sans-serif">Arial</option>
+                <option value="Georgia, serif">Georgia</option>
+                <option value="'Courier New', Courier, monospace">Courier</option>
+                <option value="Impact, Haettenschweiler, sans-serif">Impact</option>
+                <option value="'Trebuchet MS', sans-serif">Trebuchet</option>
+                <option value="'Palatino Linotype', Palatino, serif">Palatino</option>
+                <option value="'Book Antiqua', serif">Book Antiqua</option>
+                <option value="'Lucida Console', Monaco, monospace">Lucida Console</option>
+                <option value="'Comic Sans MS', cursive">Comic Sans</option>
+                <option value="'Segoe UI', Tahoma, sans-serif">Segoe UI</option>
+                <option value="Garamond, serif">Garamond</option>
+                <option value="'Century Gothic', sans-serif">Century Gothic</option>
+                <option value="Cambria, serif">Cambria</option>
+                <option value="Consolas, monospace">Consolas</option>
+            </select>
+        </div>
+        <div class="setting-group">
+            <label>Länge:</label>
+            <input type="range" id="lengthSlider" min="4" max="20" value="12">
+        </div>
+        <div class="setting-group">
+            <label>Größe:</label>
+            <input type="range" id="sizeSlider" min="16" max="300" value="32">
+        </div>
+        <div class="setting-group">
+            <label>Stroke:</label>
+            <input type="range" id="strokeSlider" min="1" max="4" value="1" step="0.5">
+        </div>
+    </div>
+
+    <!-- 0nefinity Slider -->
+    <div class="onefinity-slider">
+        <div class="slider-track" id="sliderTrack">
+            <div class="slider-one-container">
+                <span class="slider-one-outline" id="sliderOneOutline">1</span>
+                <span class="slider-one-fill" id="sliderOneFill">1</span>
+            </div>
+            <span class="slider-zero" id="sliderZero">0</span>
+        </div>
+    </div>
+`;
+        while (holder.firstChild) document.body.appendChild(holder.firstChild);
+
+        // Slider Elemente
+        const sliderTrack = document.getElementById('sliderTrack');
+        const sliderZero = document.getElementById('sliderZero');
+        const sliderOneOutline = document.getElementById('sliderOneOutline');
+        const sliderOneFill = document.getElementById('sliderOneFill');
+        const sliderOneContainer = document.querySelector('.slider-one-container');
+
+        // Settings Elemente
+        const fontSelect = document.getElementById('fontSelect');
+        const lengthSlider = document.getElementById('lengthSlider');
+        const sizeSlider = document.getElementById('sizeSlider');
+        const strokeSlider = document.getElementById('strokeSlider');
+
+        const sliderMin = -10;
+        const sliderMax = 10;
+        let isDragging = false;
+
+        // Gecachte Grenzen
+        let cachedBounds = null;
+
+        // Misst die ECHTEN Pixel-Grenzen eines Zeichens durch Canvas-Scanning
+        // Gibt auch den visuellen Mittelpunkt relativ zur Zeichenposition zurück
+        function measureGlyphPixels(char, fontFamily, fontSize) {
+            const canvas = document.createElement('canvas');
+            const padding = Math.ceil(fontSize * 0.5);
+            const size = Math.ceil(fontSize * 2) + padding * 2;
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+
+            // Zeichenposition (wo wir das Zeichen hinmalen)
+            const drawX = padding;
+            const drawY = size / 2;
+
+            // Text zeichnen
+            ctx.font = `${fontSize}px ${fontFamily}`;
+            ctx.fillStyle = 'black';
+            ctx.textBaseline = 'middle';
+            ctx.textAlign = 'left';
+            ctx.fillText(char, drawX, drawY);
+
+            // Pixel scannen - niedriger Threshold für Anti-Aliasing (alpha > 1 statt > 0)
+            const imageData = ctx.getImageData(0, 0, size, size);
+            const data = imageData.data;
+
+            let minX = size, maxX = 0, minY = size, maxY = 0;
+            const alphaThreshold = 1; // Erfasst auch schwache Anti-Aliasing-Pixel
+
+            for (let y = 0; y < size; y++) {
+                for (let x = 0; x < size; x++) {
+                    const alpha = data[(y * size + x) * 4 + 3];
+                    if (alpha > alphaThreshold) {
+                        minX = Math.min(minX, x);
+                        maxX = Math.max(maxX, x);
+                        minY = Math.min(minY, y);
+                        maxY = Math.max(maxY, y);
+                    }
+                }
+            }
+
+            const width = maxX - minX + 1;
+            const height = maxY - minY + 1;
+
+            // Visueller Mittelpunkt des Zeichens
+            const centerX = (minX + maxX) / 2;
+            const centerY = (minY + maxY) / 2;
+
+            // Offset: Wie weit ist der visuelle Mittelpunkt von der Zeichenposition entfernt?
+            const offsetX = centerX - drawX;
+            const offsetY = centerY - drawY;
+
+            return { width, height, offsetX, offsetY, centerX, centerY };
+        }
+
+        function updateBounds() {
+            const trackRect = sliderTrack.getBoundingClientRect();
+            const oneContainerRect = sliderOneContainer.getBoundingClientRect();
+
+            // Aktuelle Einstellungen holen
+            const font = fontSelect.value;
+            const size = parseFloat(sizeSlider.value);
+            const zeroSize = size * 0.9; // Die "0" ist 90% der Größe
+            const length = parseFloat(lengthSlider.value);
+
+            // Pixel-genaue Messung beider Zeichen
+            const oneGlyph = measureGlyphPixels('1', font, size);
+            const zeroGlyph = measureGlyphPixels('0', font, zeroSize);
+
+            // Transformation: rotate(-90deg) scaleY(length)
+            // → Horizontale Länge nach Transformation = originale Höhe × scaleY
+            const visibleLength = oneGlyph.height * length;
+
+            // Berechne die Mitte der "1" relativ zum Track
+            const centerX = oneContainerRect.left + oneContainerRect.width / 2 - trackRect.left;
+
+            const halfWidth = visibleLength / 2;
+
+            // Die "0" hat einen visuellen Offset - wir müssen das beim Positionieren berücksichtigen
+            // offsetX ist wie weit der visuelle Mittelpunkt vom CSS-Ursprung entfernt ist
+            const zeroOffsetX = zeroGlyph.offsetX;
+
+            const minX = centerX - halfWidth;
+            const maxX = centerX + halfWidth;
+            const rangeWidth = visibleLength;
+
+            cachedBounds = { minX, maxX, rangeWidth, zeroOffsetX };
+
+            console.log(`[1] height=${oneGlyph.height.toFixed(1)}px → visibleLength=${visibleLength.toFixed(1)}px`);
+            console.log(`[0] width=${zeroGlyph.width.toFixed(1)}px, offsetX=${zeroOffsetX.toFixed(1)}px`);
+            console.log(`[Bounds] minX=${minX.toFixed(1)}, maxX=${maxX.toFixed(1)}`);
+
+            return cachedBounds;
+        }
+
+        function getSliderBounds() {
+            if (!cachedBounds) {
+                return updateBounds();
+            }
+            return cachedBounds;
+        }
+
+        function updateSliderPosition(clientX) {
+            const trackRect = sliderTrack.getBoundingClientRect();
+            const { minX, maxX, rangeWidth, zeroOffsetX } = getSliderBounds();
+
+            let x = clientX - trackRect.left;
+            // "0" darf nicht über die "1" hinausgehen
+            x = Math.max(minX, Math.min(maxX, x));
+
+            const percent = (x - minX) / rangeWidth;
+            growthValue = sliderMin + percent * (sliderMax - sliderMin);
+            if (onChange) onChange(growthValue);
+
+            // Position des Thumbs (0) - korrigiert um den visuellen Offset
+            // Die CSS left-Position muss den Offset berücksichtigen, damit der
+            // visuelle Mittelpunkt der "0" an der gewünschten Position landet
+            sliderZero.style.left = (x - zeroOffsetX) + 'px';
+
+            // Füllung der "1" aktualisieren (von links bis zur 0)
+            const clipFromBottom = (1 - percent) * 100;
+            sliderOneFill.style.clipPath = `inset(0 0 ${clipFromBottom}% 0)`;
+        }
+
+        function initSlider() {
+            // Warten bis Layout fertig
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                    const bounds = updateBounds();
+                    const centerX = bounds.minX + bounds.rangeWidth / 2;
+                    sliderZero.style.left = (centerX - bounds.zeroOffsetX) + 'px';
+                    sliderOneFill.style.clipPath = 'inset(0 0 50% 0)';
+                });
+            });
+        }
+
+        function updateStyles() {
+            const font = fontSelect.value;
+            const length = lengthSlider.value;
+            const size = sizeSlider.value;
+            const stroke = strokeSlider.value;
+
+            const transform = `rotate(-90deg) scaleY(${length})`;
+
+            sliderOneOutline.style.fontFamily = font;
+            sliderOneOutline.style.fontSize = size + 'px';
+            sliderOneOutline.style.transform = transform;
+            sliderOneOutline.style.webkitTextStroke = `${stroke}px var(--text-color, white)`;
+
+            sliderOneFill.style.fontFamily = font;
+            sliderOneFill.style.fontSize = size + 'px';
+            sliderOneFill.style.transform = transform;
+
+            sliderZero.style.fontFamily = font;
+            sliderZero.style.fontSize = (size * 0.9) + 'px';
+
+            // Aktuellen Wert merken, Grenzen invalidieren, dann Position aktualisieren
+            const currentValue = growthValue;
+            cachedBounds = null;
+
+            // Warten bis Layout fertig, dann Position basierend auf aktuellem Wert setzen
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                    const bounds = updateBounds();
+                    // Position aus dem aktuellen Wert berechnen (nicht zurücksetzen)
+                    const percent = (currentValue - sliderMin) / (sliderMax - sliderMin);
+                    const x = bounds.minX + percent * bounds.rangeWidth;
+                    sliderZero.style.left = (x - bounds.zeroOffsetX) + 'px';
+
+                    // clipPath entsprechend anpassen
+                    const clipFromBottom = (1 - percent) * 100;
+                    sliderOneFill.style.clipPath = `inset(0 0 ${clipFromBottom}% 0)`;
+                });
+            });
+        }
+
+        // Settings Event Listeners
+        fontSelect.addEventListener('change', updateStyles);
+        lengthSlider.addEventListener('input', updateStyles);
+        sizeSlider.addEventListener('input', updateStyles);
+        strokeSlider.addEventListener('input', updateStyles);
+
+        // Mouse Events
+        sliderZero.addEventListener('mousedown', (e) => {
+            isDragging = true;
+            sliderZero.classList.add('dragging');
+            e.preventDefault();
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (isDragging) {
+                updateSliderPosition(e.clientX);
+            }
+        });
+
+        document.addEventListener('mouseup', () => {
+            isDragging = false;
+            sliderZero.classList.remove('dragging');
+        });
+
+        // Touch Events
+        sliderZero.addEventListener('touchstart', (e) => {
+            isDragging = true;
+            sliderZero.classList.add('dragging');
+            e.preventDefault();
+        });
+
+        document.addEventListener('touchmove', (e) => {
+            if (isDragging && e.touches.length > 0) {
+                updateSliderPosition(e.touches[0].clientX);
+            }
+        });
+
+        document.addEventListener('touchend', () => {
+            isDragging = false;
+            sliderZero.classList.remove('dragging');
+        });
+
+        // Klick auf Track
+        sliderTrack.addEventListener('click', (e) => {
+            if (e.target !== sliderZero) {
+                updateSliderPosition(e.clientX);
+            }
+        });
+
+        initSlider();
+        return { get value() { return growthValue; } };
+    };
+})();
 
 tools/zoom.js
 // tools/zoom.js - generischer 2D zoom + pan helper
