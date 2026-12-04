@@ -76,7 +76,7 @@ Für die Arbeit daran heißt das:
 - **Auf der Seite keine eigenen Witze.** Was man sieht und liest: Einfälle werden vorgeschlagen und erst nach Absprache gebaut.
 - **Im Code ausdrücklich erwünscht: Schmankerl.** Im Code, den man auf der Seite nicht sieht (Kommentare, interne Namen, Schleifen, Struktur), darf und soll die Werkstatt im Geist von 0nefinity künstlerisch werden, damit der Autor beim Lesen Dinge entdeckt, die er sich nie ausgedacht hätte. Beispiel: `for (let i = 0; i < Infinity && i < N; i++)` (bis unendlich, solange die Datei reicht). Maßstab: selten statt in jeder Zeile, eine echte Doppelbedeutung statt Kalauer, der Code bleibt verständlich und tut genau, was er soll. Bestehende Schmankerl sind geschützt wie sichtbare Texte. Jedes neue wird dem Autor gezeigt.
 - **Texte nur im Wortlaut des Projektinhabers.** Keine Hilfe-, Hinweis- oder Fehlertexte ergänzen; Rückmeldungen lieber wortlos (Wackeln, Dimmen).
-- **Schwarz und Weiß.** Keine farbigen Icons, keine Emoji. Symbole werden aus 0 und 1 zusammengesetzt, wie Lupe und Logout.
+- **Schwarz und Weiß.** Keine farbigen Icons, keine Emoji. Symbole als schlichtes SVG in Weiß, sofort verständlich, nicht aus 0 und 1 zusammengebastelt.
 
 ## Übersetzungen
 
