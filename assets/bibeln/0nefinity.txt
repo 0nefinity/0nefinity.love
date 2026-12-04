@@ -11976,7 +11976,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `normales-mandelbrot.html` (`pass()`, `render()`, `preview()`, `keepSnap()`, `zoomAt()`) und `tools/workers/normales-mandelbrot-worker.js` (`self.onmessage`, Nachricht `{id,w,row0,row1,x0,y0,s,k,maxit}`). hardwareConcurrency-1 (max. 8) Worker rechnen z <- k z² + c in 16-Zeilen-Bändern, Mitte zuerst, grober Durchgang (step 4) dann voll; Generationszähler, Snapshot-Canvas als Vorschau, Distanzschätzung `|z| ln|z| / |dz/dc|`, Kardioiden-/Bulb-Test, adaptive maxit nach Zoomtiefe. Ausgefeilt; Worker direkt kopierbar, für andere Pixelfunktionen nur den Rechenkern tauschen.
 
 ### Game of Life unbegrenzt im Worker
-`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`).
+`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`). Kachel-Schritt zusätzlich als WASM-SIMD-Kern (`tools/wasm/life-kernel.wat` von Hand geschrieben, `life-kernel.wasm` eingecheckt, same-origin; `node tools/wasm/build.js` baut ihn mit dem npm-Paket wabt, nur zum Bauen; je Schritt 4 Zeilen à 32 Bit in einem 128-Bit-Register, Hash-Zufall im Kern; `LifeCore.useWasm(bytes)` / `noWasm()`, Worker laden ihn beim Start, fehlt er: `console.warn` und die JS-Schleife; Fuzz-Test bitgleich zu JS über alle Regeln inkl. Birth 0, Zufallsleben/-tod, Hash und Math.random-Pfad: `node tests/life-core/wasm.js [Läufe]`, Mutationsprobe schlägt an). Gemessen am Blade (Chromium, ohne WebGPU): Suppe Desktop 364 auf 462 Gen/s, Asche 551 auf 617, Handy 4x Suppe 267 auf 318, Asche 494 auf 479 (Rauschen), Brüter und Birth 0 unverändert (HashLife bzw. Speicher begrenzt).
 
 ### Life-Musterbibliothek (RLE, gestückelt, faul geladen)
 `tools/life-rle.js` (`parseRLE()`, `decodeBody()`, `encodeBody()`, `isLifeRule()`; Browser und Node, Test `tests/life-rle/run.js`), `tools/life-library.js` (`LifeLibrary.attach({grid, pickerEl, curated, onSelect})`: kuratierte Auswahl als vorab angelegte Knöpfe im Picker-Raster, gefüllt aus `curated.json` (kleine Muster mit Körper, große mit vorgerechnetem Alpha-Icon), dazu `<dialog>`-Modal mit Suche und virtualisierter Liste: feste Zeilenhöhe, wiederverwendete absolut positionierte Zeilen, Icons erst wenn das Scrollen ruht, Icon-Cache; große Muster als Dichtebild) und `tools/import-life-patterns.py` (ZIP mit RLE-Dateien, nur Life, nur typisierte Felder, neu kodiert, dedupliziert, Stücke à ~160 KB nach `assets/life-patterns/`). Browser-Tests `tests/game0f1ife/library.js` und `tests/game0f1ife/stabil.js` (Nullen, Panel-Scroll).
@@ -95144,8 +95144,26 @@ tools/life-core.js
     }
 
     // Arbeitszeilen einer Kachel (je eine Zeile Rand oben/unten), einmal angelegt und wiederverwendet
-    const MID = new Uint32Array(34), WEST = new Uint32Array(34), EAST = new Uint32Array(34);
-    const SP_MASK = new Uint32Array(32), DIE_MASK = new Uint32Array(32);
+    let MID = new Uint32Array(34), WEST = new Uint32Array(34), EAST = new Uint32Array(34);
+    let SP_MASK = new Uint32Array(32), DIE_MASK = new Uint32Array(32);
+
+    // WASM-Kern (tools/wasm/life-kernel.wasm, SIMD, 4 Zeilen je Schritt): bitgleich zur JS-Schleife unten.
+    // Die Arbeitszeilen liegen dann im Speicher des Moduls; ohne Kern (null) rechnet die JS-Schleife.
+    let WK = null, WOUT = null;
+    function useWasm(bytes) {
+        const mod = bytes instanceof WebAssembly.Module ? bytes : new WebAssembly.Module(bytes);
+        const e = new WebAssembly.Instance(mod, {}).exports;
+        const buf = e.memory.buffer;
+        MID = new Uint32Array(buf, e.MID.value, 34); WEST = new Uint32Array(buf, e.WEST.value, 34); EAST = new Uint32Array(buf, e.EAST.value, 34);
+        SP_MASK = new Uint32Array(buf, e.SP.value, 32); DIE_MASK = new Uint32Array(buf, e.DIE.value, 32);
+        WOUT = new Uint32Array(buf, e.OUT.value, 32);
+        WK = { tile: e.tile, hashmask: e.hashmask, sp: e.SP.value, die: e.DIE.value };
+    }
+    function noWasm() {
+        WK = null; WOUT = null;
+        MID = new Uint32Array(34); WEST = new Uint32Array(34); EAST = new Uint32Array(34);
+        SP_MASK = new Uint32Array(32); DIE_MASK = new Uint32Array(32);
+    }
     let CAND = new Float64Array(1024);
     let ROWS = new Float64Array(1024);
 
@@ -95333,6 +95351,14 @@ tools/life-core.js
 
                 const birthHere = birthEq === 0 && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? -1 : birthEq;
                 let any = 0, diff = 0;
+                if (WK !== null) {
+                    const ty32 = (ty * 32) | 0;
+                    if (needSp) { if (hashed) WK.hashmask(WK.sp, thrSp, keySp, tx, ty32); else randomMask(SP_MASK, pSp, rng); }
+                    if (needDie) { if (hashed) WK.hashmask(WK.die, thrDie, keyDie, tx, ty32); else randomMask(DIE_MASK, pDie, rng); }
+                    const res = WK.tile(birthHere, survLo, survHi, (needSp ? 1 : 0) | (needDie ? 2 : 0));
+                    any = res & 1; diff = res >> 1;
+                    outData.set(WOUT, o);
+                } else {
                 if (needSp) { if (hashed) hashMask(SP_MASK, thrSp, keySp, tx, ty); else randomMask(SP_MASK, pSp, rng); }
                 if (needDie) { if (hashed) hashMask(DIE_MASK, thrDie, keyDie, tx, ty); else randomMask(DIE_MASK, pDie, rng); }
                 for (let r = 0; r < 32; r++) {
@@ -95364,6 +95390,7 @@ tools/life-core.js
                     outData[o + r] = will;
                     any |= will;
                     diff |= will ^ alive;
+                }
                 }
                 if (any !== 0) {
                     outKeys[outN * 2] = ty;
@@ -95672,7 +95699,7 @@ tools/life-core.js
     }
 
     const api = {
-        CellStore, step, stepRows, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
+        CellStore, step, stepRows, useWasm, noWasm, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
         densityAcc, densityLit, densityTile, densitySnap, densityColor,
         TILE_LIMIT, VOID_TILE_LIMIT, SPRINKLE_LIMIT, checkCell
     };
@@ -101785,6 +101812,147 @@ tools/unfolding-view.js
 })();
 --------------------
 
+tools/wasm/build.js
+// Baut life-kernel.wasm aus life-kernel.wat. Aufruf: node tools/wasm/build.js
+// Braucht das npm-Paket "wabt" nur zum Bauen (z. B. WABT_PATH=/pfad/zu/node_modules/wabt); die Seite laedt nur die fertige .wasm.
+const fs = require('fs'), path = require('path');
+(async () => {
+    const wabt = await require(process.env.WABT_PATH || 'wabt')();
+    const src = fs.readFileSync(path.join(__dirname, 'life-kernel.wat'), 'utf8');
+    const mod = wabt.parseWat('life-kernel.wat', src, { simd: true, bulk_memory: true });
+    mod.validate();
+    const { buffer } = mod.toBinary({ log: false });
+    fs.writeFileSync(path.join(__dirname, 'life-kernel.wasm'), buffer);
+    console.log('life-kernel.wasm', buffer.length, 'Bytes');
+})().catch(e => { console.error(e); process.exit(1); });
+--------------------
+
+tools/wasm/life-kernel.wat
+;; Rechenkern fuer game0f1ife: eine 32x32-Kachel je Aufruf, 4 Zeilen (128 Zellen) je SIMD-Schritt.
+;; Bitgleich zu tools/life-core.js (stepRows, hashMask); gebaut mit tools/wasm/build.js zu life-kernel.wasm.
+;; Speicher: MID/WEST/EAST je 34 Woerter (Zeile -1..32), SP/DIE Zufallsmasken, OUT die neue Kachel (32 Woerter).
+(module
+  (memory (export "memory") 1)
+  (global (export "MID") i32 (i32.const 1024))
+  (global (export "WEST") i32 (i32.const 1280))
+  (global (export "EAST") i32 (i32.const 1536))
+  (global (export "SP") i32 (i32.const 1792))
+  (global (export "DIE") i32 (i32.const 2048))
+  (global (export "OUT") i32 (i32.const 2304))
+
+  (func $mix (param $x i32) (result i32)
+    (local.set $x (i32.xor (local.get $x) (i32.shr_u (local.get $x) (i32.const 16))))
+    (local.set $x (i32.mul (local.get $x) (i32.const 0x7feb352d)))
+    (local.set $x (i32.xor (local.get $x) (i32.shr_u (local.get $x) (i32.const 15))))
+    (local.set $x (i32.mul (local.get $x) (i32.const 0x846ca68b)))
+    (i32.xor (local.get $x) (i32.shr_u (local.get $x) (i32.const 16))))
+
+  (func $mixv (param $x v128) (result v128)
+    (local.set $x (v128.xor (local.get $x) (i32x4.shr_u (local.get $x) (i32.const 16))))
+    (local.set $x (i32x4.mul (local.get $x) (i32x4.splat (i32.const 0x7feb352d))))
+    (local.set $x (v128.xor (local.get $x) (i32x4.shr_u (local.get $x) (i32.const 15))))
+    (local.set $x (i32x4.mul (local.get $x) (i32x4.splat (i32.const 0x846ca68b))))
+    (v128.xor (local.get $x) (i32x4.shr_u (local.get $x) (i32.const 16))))
+
+  ;; Maske "genau q Nachbarn" (q 0..8) aus den Nachbarzahl-Bitebenen n0..n3
+  (func $term (param $q i32) (param $n0 v128) (param $n1 v128) (param $n2 v128) (param $n3 v128) (result v128)
+    (v128.and
+      (v128.and
+        (v128.xor (local.get $n0) (i32x4.splat (i32.sub (i32.and (local.get $q) (i32.const 1)) (i32.const 1))))
+        (v128.xor (local.get $n1) (i32x4.splat (i32.sub (i32.and (i32.shr_u (local.get $q) (i32.const 1)) (i32.const 1)) (i32.const 1)))))
+      (v128.and
+        (v128.xor (local.get $n2) (i32x4.splat (i32.sub (i32.and (i32.shr_u (local.get $q) (i32.const 2)) (i32.const 1)) (i32.const 1))))
+        (v128.xor (local.get $n3) (i32x4.splat (i32.sub (i32.and (i32.shr_u (local.get $q) (i32.const 3)) (i32.const 1)) (i32.const 1)))))))
+
+  ;; Zufallsmaske fuer Kachel (tx, ty): 32 Woerter nach out; ty32 = (ty*32)|0
+  (func (export "hashmask") (param $out i32) (param $thr i32) (param $key i32) (param $tx i32) (param $ty32 i32)
+    (local $r i32) (local $g i32) (local $w i32) (local $cw i32) (local $v v128) (local $thrv v128) (local $step v128)
+    (if (i32.eqz (local.get $thr)) (then (memory.fill (local.get $out) (i32.const 0) (i32.const 128)) (return)))
+    (if (i32.eq (local.get $thr) (i32.const -1)) (then (memory.fill (local.get $out) (i32.const 255) (i32.const 128)) (return)))
+    (local.set $thrv (i32x4.splat (local.get $thr)))
+    (local.set $step (i32x4.splat (i32.const 0x78DDE6E4)))
+    (loop $rows
+      (local.set $cw (call $mix (i32.xor
+        (call $mix (i32.xor (local.get $key) (local.get $tx)))
+        (i32.add (local.get $ty32) (local.get $r)))))
+      (local.set $v (i32x4.add (i32x4.splat (local.get $cw)) (v128.const i32x4 0x9E3779B9 0x3C6EF372 0xDAA66D2B 0x78DDE6E4)))
+      (local.set $w (i32.const 0))
+      (local.set $g (i32.const 0))
+      (loop $groups
+        (local.set $w (i32.or (local.get $w)
+          (i32.shl
+            (i32x4.bitmask (i32x4.lt_u (call $mixv (local.get $v)) (local.get $thrv)))
+            (i32.shl (local.get $g) (i32.const 2)))))
+        (local.set $v (i32x4.add (local.get $v) (local.get $step)))
+        (local.set $g (i32.add (local.get $g) (i32.const 1)))
+        (br_if $groups (i32.lt_u (local.get $g) (i32.const 8))))
+      (i32.store (i32.add (local.get $out) (i32.shl (local.get $r) (i32.const 2))) (local.get $w))
+      (local.set $r (i32.add (local.get $r) (i32.const 1)))
+      (br_if $rows (i32.lt_u (local.get $r) (i32.const 32)))))
+
+  ;; Eine Kachel: birth < 0 = keine Geburt, survLo..survHi bleiben, flags bit0 spontanes Leben (SP), bit1 Zufallstod (DIE).
+  ;; Ergebnis: bit0 = Kachel nicht leer, bit1 = Kachel hat sich geaendert
+  (func (export "tile") (param $birth i32) (param $lo i32) (param $hi i32) (param $flags i32) (result i32)
+    (local $p i32) (local $q i32)
+    (local $a v128) (local $b v128) (local $c3 v128) (local $ee v128) (local $f v128) (local $g v128)
+    (local $h v128) (local $i2 v128) (local $alive v128)
+    (local $s1 v128) (local $c1 v128) (local $s2 v128) (local $c2 v128) (local $s3 v128) (local $cm v128)
+    (local $n0 v128) (local $n1 v128) (local $n2 v128) (local $n3 v128) (local $k1 v128)
+    (local $uu v128) (local $vv v128) (local $x1 v128) (local $x2 v128) (local $any1 v128)
+    (local $born v128) (local $surv v128) (local $will v128) (local $any v128) (local $diff v128)
+    (loop $groups
+      (local.set $a (v128.load offset=1280 (local.get $p)))
+      (local.set $b (v128.load offset=1024 (local.get $p)))
+      (local.set $c3 (v128.load offset=1536 (local.get $p)))
+      (local.set $ee (v128.load offset=1288 (local.get $p)))
+      (local.set $f (v128.load offset=1032 (local.get $p)))
+      (local.set $g (v128.load offset=1544 (local.get $p)))
+      (local.set $h (v128.load offset=1284 (local.get $p)))
+      (local.set $i2 (v128.load offset=1540 (local.get $p)))
+      (local.set $alive (v128.load offset=1028 (local.get $p)))
+      (local.set $s1 (v128.xor (v128.xor (local.get $a) (local.get $b)) (local.get $c3)))
+      (local.set $c1 (v128.or (v128.and (local.get $a) (local.get $b)) (v128.and (local.get $c3) (v128.xor (local.get $a) (local.get $b)))))
+      (local.set $s2 (v128.xor (v128.xor (local.get $ee) (local.get $f)) (local.get $g)))
+      (local.set $c2 (v128.or (v128.and (local.get $ee) (local.get $f)) (v128.and (local.get $g) (v128.xor (local.get $ee) (local.get $f)))))
+      (local.set $s3 (v128.xor (local.get $h) (local.get $i2)))
+      (local.set $cm (v128.and (local.get $h) (local.get $i2)))
+      (local.set $n0 (v128.xor (v128.xor (local.get $s1) (local.get $s2)) (local.get $s3)))
+      (local.set $k1 (v128.or (v128.and (local.get $s1) (local.get $s2)) (v128.and (local.get $s3) (v128.xor (local.get $s1) (local.get $s2)))))
+      (local.set $uu (v128.xor (local.get $c1) (local.get $c2)))
+      (local.set $vv (v128.xor (local.get $cm) (local.get $k1)))
+      (local.set $n1 (v128.xor (local.get $uu) (local.get $vv)))
+      (local.set $x1 (v128.and (local.get $c1) (local.get $c2)))
+      (local.set $x2 (v128.and (local.get $cm) (local.get $k1)))
+      (local.set $n2 (v128.xor (v128.xor (local.get $x1) (local.get $x2)) (v128.and (local.get $uu) (local.get $vv))))
+      (local.set $n3 (v128.and (local.get $x1) (local.get $x2)))
+      (local.set $any1 (v128.or (v128.or (local.get $n0) (local.get $n1)) (v128.or (local.get $n2) (local.get $n3))))
+      (local.set $born (v128.const i32x4 0 0 0 0))
+      (if (i32.ge_s (local.get $birth) (i32.const 0))
+        (then (local.set $born (call $term (local.get $birth) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3)))))
+      (local.set $surv (v128.const i32x4 0 0 0 0))
+      (local.set $q (local.get $lo))
+      (block $done
+        (loop $qs
+          (br_if $done (i32.gt_s (local.get $q) (local.get $hi)))
+          (local.set $surv (v128.or (local.get $surv) (call $term (local.get $q) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3))))
+          (local.set $q (i32.add (local.get $q) (i32.const 1)))
+          (br $qs)))
+      (local.set $will (v128.or (v128.and (local.get $alive) (local.get $surv)) (v128.andnot (local.get $born) (local.get $alive))))
+      (if (i32.and (local.get $flags) (i32.const 1))
+        (then (local.set $will (v128.or (local.get $will)
+          (v128.and (v128.load offset=1792 (local.get $p)) (v128.or (local.get $alive) (local.get $any1)))))))
+      (if (i32.and (local.get $flags) (i32.const 2))
+        (then (local.set $will (v128.andnot (local.get $will)
+          (v128.and (v128.load offset=2048 (local.get $p)) (v128.or (local.get $any1) (local.get $alive)))))))
+      (v128.store offset=2304 (local.get $p) (local.get $will))
+      (local.set $any (v128.or (local.get $any) (local.get $will)))
+      (local.set $diff (v128.or (local.get $diff) (v128.xor (local.get $will) (local.get $alive))))
+      (local.set $p (i32.add (local.get $p) (i32.const 16)))
+      (br_if $groups (i32.lt_u (local.get $p) (i32.const 128))))
+    (i32.or (v128.any_true (local.get $any)) (i32.shl (v128.any_true (local.get $diff)) (i32.const 1))))
+)
+--------------------
+
 tools/weird-text-viewer.php
 <?php
 
@@ -102023,6 +102191,21 @@ tools/workers/game0f1ife-helper.js
  */
 importScripts('/tools/life-core.js');
 
+// WASM-SIMD-Kern fuer die Kachel-Schritte (tools/wasm/, bitgleich zur JS-Schleife). Fehlt er, laeuft die JS-Schleife, laut gemeldet.
+try {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/tools/wasm/life-kernel.wasm', false);
+    x.overrideMimeType('text/plain; charset=x-user-defined');
+    x.send();
+    if (x.status !== 200) throw new Error('life-kernel.wasm: HTTP ' + x.status);
+    const t = x.responseText, b = new Uint8Array(t.length);
+    for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i) & 255;
+    LifeCore.useWasm(b);
+} catch (err) {
+    LifeCore.noWasm();
+    console.warn('game0f1ife: WASM-SIMD nicht verfuegbar, Kachel-Schritte laufen in JS:', err && err.message || err);
+}
+
 self.onmessage = function (e) {
     // keys/data (und quiet) sind Sichten in den geteilten Speicher oder hinuebergereichte Kopien
     const { id, keys, data, cfg, win, tyA, tyB, quiet } = e.data;
@@ -102055,6 +102238,21 @@ tools/workers/game0f1ife-worker.js
  */
 
 importScripts('/tools/life-core.js', '/tools/hashlife.js', '/tools/life-gpu.js');
+
+// WASM-SIMD-Kern fuer die Kachel-Schritte (tools/wasm/, bitgleich zur JS-Schleife). Fehlt er, laeuft die JS-Schleife, laut gemeldet.
+try {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/tools/wasm/life-kernel.wasm', false);
+    x.overrideMimeType('text/plain; charset=x-user-defined');
+    x.send();
+    if (x.status !== 200) throw new Error('life-kernel.wasm: HTTP ' + x.status);
+    const t = x.responseText, b = new Uint8Array(t.length);
+    for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i) & 255;
+    LifeCore.useWasm(b);
+} catch (err) {
+    LifeCore.noWasm();
+    console.warn('game0f1ife: WASM-SIMD nicht verfuegbar, Kachel-Schritte laufen in JS:', err && err.message || err);
+}
 const LC = LifeCore;
 const { HashLife, MAX_K } = HashLifeCore;
 const { LifeGpu } = LifeGpuCore;
@@ -102206,6 +102404,9 @@ async function ensureEngine() {
         hl.setRule(config);
         hl.loadTiles(snap.keys, snap.data);
         cells = null;
+        // Erster Besuch (Sonde): klein anfangen. Ein grosser Sprung ueber eine dichte Suppe ist nicht unterbrechbar und
+        // hielt auf langsamen Geraeten die Anzeige Sekunden lang an (Handy: 0 Gen/s); hashK waechst danach mit dem Budget.
+        if (measuredAt.hash === -Infinity) hashK = 0;
     } else {
         cells = LC.CellStore.fromSnapshot(hl.allTiles());
     }

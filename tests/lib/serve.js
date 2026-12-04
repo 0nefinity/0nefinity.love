@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ISOLATED = /^\/(game0f1ife(\.html)?|tools\/workers\/game0f1ife-(worker|helper)\.js)$/;
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon' };
 
 function start(root, port = 0) {
     const ssi = (txt, depth = 0) => txt

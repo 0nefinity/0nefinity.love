@@ -15,6 +15,21 @@
  */
 
 importScripts('/tools/life-core.js', '/tools/hashlife.js', '/tools/life-gpu.js');
+
+// WASM-SIMD-Kern fuer die Kachel-Schritte (tools/wasm/, bitgleich zur JS-Schleife). Fehlt er, laeuft die JS-Schleife, laut gemeldet.
+try {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/tools/wasm/life-kernel.wasm', false);
+    x.overrideMimeType('text/plain; charset=x-user-defined');
+    x.send();
+    if (x.status !== 200) throw new Error('life-kernel.wasm: HTTP ' + x.status);
+    const t = x.responseText, b = new Uint8Array(t.length);
+    for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i) & 255;
+    LifeCore.useWasm(b);
+} catch (err) {
+    LifeCore.noWasm();
+    console.warn('game0f1ife: WASM-SIMD nicht verfuegbar, Kachel-Schritte laufen in JS:', err && err.message || err);
+}
 const LC = LifeCore;
 const { HashLife, MAX_K } = HashLifeCore;
 const { LifeGpu } = LifeGpuCore;
@@ -166,6 +181,9 @@ async function ensureEngine() {
         hl.setRule(config);
         hl.loadTiles(snap.keys, snap.data);
         cells = null;
+        // Erster Besuch (Sonde): klein anfangen. Ein grosser Sprung ueber eine dichte Suppe ist nicht unterbrechbar und
+        // hielt auf langsamen Geraeten die Anzeige Sekunden lang an (Handy: 0 Gen/s); hashK waechst danach mit dem Budget.
+        if (measuredAt.hash === -Infinity) hashK = 0;
     } else {
         cells = LC.CellStore.fromSnapshot(hl.allTiles());
     }

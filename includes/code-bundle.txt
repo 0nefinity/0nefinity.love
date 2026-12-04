@@ -12380,7 +12380,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `normales-mandelbrot.html` (`pass()`, `render()`, `preview()`, `keepSnap()`, `zoomAt()`) und `tools/workers/normales-mandelbrot-worker.js` (`self.onmessage`, Nachricht `{id,w,row0,row1,x0,y0,s,k,maxit}`). hardwareConcurrency-1 (max. 8) Worker rechnen z <- k z² + c in 16-Zeilen-Bändern, Mitte zuerst, grober Durchgang (step 4) dann voll; Generationszähler, Snapshot-Canvas als Vorschau, Distanzschätzung `|z| ln|z| / |dz/dc|`, Kardioiden-/Bulb-Test, adaptive maxit nach Zoomtiefe. Ausgefeilt; Worker direkt kopierbar, für andere Pixelfunktionen nur den Rechenkern tauschen.
 
 ### Game of Life unbegrenzt im Worker
-`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`).
+`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`). Kachel-Schritt zusätzlich als WASM-SIMD-Kern (`tools/wasm/life-kernel.wat` von Hand geschrieben, `life-kernel.wasm` eingecheckt, same-origin; `node tools/wasm/build.js` baut ihn mit dem npm-Paket wabt, nur zum Bauen; je Schritt 4 Zeilen à 32 Bit in einem 128-Bit-Register, Hash-Zufall im Kern; `LifeCore.useWasm(bytes)` / `noWasm()`, Worker laden ihn beim Start, fehlt er: `console.warn` und die JS-Schleife; Fuzz-Test bitgleich zu JS über alle Regeln inkl. Birth 0, Zufallsleben/-tod, Hash und Math.random-Pfad: `node tests/life-core/wasm.js [Läufe]`, Mutationsprobe schlägt an). Gemessen am Blade (Chromium, ohne WebGPU): Suppe Desktop 364 auf 462 Gen/s, Asche 551 auf 617, Handy 4x Suppe 267 auf 318, Asche 494 auf 479 (Rauschen), Brüter und Birth 0 unverändert (HashLife bzw. Speicher begrenzt).
 
 ### Life-Musterbibliothek (RLE, gestückelt, faul geladen)
 `tools/life-rle.js` (`parseRLE()`, `decodeBody()`, `encodeBody()`, `isLifeRule()`; Browser und Node, Test `tests/life-rle/run.js`), `tools/life-library.js` (`LifeLibrary.attach({grid, pickerEl, curated, onSelect})`: kuratierte Auswahl als vorab angelegte Knöpfe im Picker-Raster, gefüllt aus `curated.json` (kleine Muster mit Körper, große mit vorgerechnetem Alpha-Icon), dazu `<dialog>`-Modal mit Suche und virtualisierter Liste: feste Zeilenhöhe, wiederverwendete absolut positionierte Zeilen, Icons erst wenn das Scrollen ruht, Icon-Cache; große Muster als Dichtebild) und `tools/import-life-patterns.py` (ZIP mit RLE-Dateien, nur Life, nur typisierte Felder, neu kodiert, dedupliziert, Stücke à ~160 KB nach `assets/life-patterns/`). Browser-Tests `tests/game0f1ife/library.js` und `tests/game0f1ife/stabil.js` (Nullen, Panel-Scroll).
@@ -96433,8 +96433,26 @@ tools/life-core.js
     }
 
     // Arbeitszeilen einer Kachel (je eine Zeile Rand oben/unten), einmal angelegt und wiederverwendet
-    const MID = new Uint32Array(34), WEST = new Uint32Array(34), EAST = new Uint32Array(34);
-    const SP_MASK = new Uint32Array(32), DIE_MASK = new Uint32Array(32);
+    let MID = new Uint32Array(34), WEST = new Uint32Array(34), EAST = new Uint32Array(34);
+    let SP_MASK = new Uint32Array(32), DIE_MASK = new Uint32Array(32);
+
+    // WASM-Kern (tools/wasm/life-kernel.wasm, SIMD, 4 Zeilen je Schritt): bitgleich zur JS-Schleife unten.
+    // Die Arbeitszeilen liegen dann im Speicher des Moduls; ohne Kern (null) rechnet die JS-Schleife.
+    let WK = null, WOUT = null;
+    function useWasm(bytes) {
+        const mod = bytes instanceof WebAssembly.Module ? bytes : new WebAssembly.Module(bytes);
+        const e = new WebAssembly.Instance(mod, {}).exports;
+        const buf = e.memory.buffer;
+        MID = new Uint32Array(buf, e.MID.value, 34); WEST = new Uint32Array(buf, e.WEST.value, 34); EAST = new Uint32Array(buf, e.EAST.value, 34);
+        SP_MASK = new Uint32Array(buf, e.SP.value, 32); DIE_MASK = new Uint32Array(buf, e.DIE.value, 32);
+        WOUT = new Uint32Array(buf, e.OUT.value, 32);
+        WK = { tile: e.tile, hashmask: e.hashmask, sp: e.SP.value, die: e.DIE.value };
+    }
+    function noWasm() {
+        WK = null; WOUT = null;
+        MID = new Uint32Array(34); WEST = new Uint32Array(34); EAST = new Uint32Array(34);
+        SP_MASK = new Uint32Array(32); DIE_MASK = new Uint32Array(32);
+    }
     let CAND = new Float64Array(1024);
     let ROWS = new Float64Array(1024);
 
@@ -96622,6 +96640,14 @@ tools/life-core.js
 
                 const birthHere = birthEq === 0 && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? -1 : birthEq;
                 let any = 0, diff = 0;
+                if (WK !== null) {
+                    const ty32 = (ty * 32) | 0;
+                    if (needSp) { if (hashed) WK.hashmask(WK.sp, thrSp, keySp, tx, ty32); else randomMask(SP_MASK, pSp, rng); }
+                    if (needDie) { if (hashed) WK.hashmask(WK.die, thrDie, keyDie, tx, ty32); else randomMask(DIE_MASK, pDie, rng); }
+                    const res = WK.tile(birthHere, survLo, survHi, (needSp ? 1 : 0) | (needDie ? 2 : 0));
+                    any = res & 1; diff = res >> 1;
+                    outData.set(WOUT, o);
+                } else {
                 if (needSp) { if (hashed) hashMask(SP_MASK, thrSp, keySp, tx, ty); else randomMask(SP_MASK, pSp, rng); }
                 if (needDie) { if (hashed) hashMask(DIE_MASK, thrDie, keyDie, tx, ty); else randomMask(DIE_MASK, pDie, rng); }
                 for (let r = 0; r < 32; r++) {
@@ -96653,6 +96679,7 @@ tools/life-core.js
                     outData[o + r] = will;
                     any |= will;
                     diff |= will ^ alive;
+                }
                 }
                 if (any !== 0) {
                     outKeys[outN * 2] = ty;
@@ -96961,7 +96988,7 @@ tools/life-core.js
     }
 
     const api = {
-        CellStore, step, stepRows, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
+        CellStore, step, stepRows, useWasm, noWasm, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
         densityAcc, densityLit, densityTile, densitySnap, densityColor,
         TILE_LIMIT, VOID_TILE_LIMIT, SPRINKLE_LIMIT, checkCell
     };
@@ -103061,6 +103088,20 @@ tools/unfolding-view.js
   window.UnfoldingView = { create, DigitError, DEFAULT_FACTOR, MARGIN };
 })();
 
+tools/wasm/build.js
+// Baut life-kernel.wasm aus life-kernel.wat. Aufruf: node tools/wasm/build.js
+// Braucht das npm-Paket "wabt" nur zum Bauen (z. B. WABT_PATH=/pfad/zu/node_modules/wabt); die Seite laedt nur die fertige .wasm.
+const fs = require('fs'), path = require('path');
+(async () => {
+    const wabt = await require(process.env.WABT_PATH || 'wabt')();
+    const src = fs.readFileSync(path.join(__dirname, 'life-kernel.wat'), 'utf8');
+    const mod = wabt.parseWat('life-kernel.wat', src, { simd: true, bulk_memory: true });
+    mod.validate();
+    const { buffer } = mod.toBinary({ log: false });
+    fs.writeFileSync(path.join(__dirname, 'life-kernel.wasm'), buffer);
+    console.log('life-kernel.wasm', buffer.length, 'Bytes');
+})().catch(e => { console.error(e); process.exit(1); });
+
 tools/weird-text-viewer.php
 <?php
 
@@ -103298,6 +103339,21 @@ tools/workers/game0f1ife-helper.js
  */
 importScripts('/tools/life-core.js');
 
+// WASM-SIMD-Kern fuer die Kachel-Schritte (tools/wasm/, bitgleich zur JS-Schleife). Fehlt er, laeuft die JS-Schleife, laut gemeldet.
+try {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/tools/wasm/life-kernel.wasm', false);
+    x.overrideMimeType('text/plain; charset=x-user-defined');
+    x.send();
+    if (x.status !== 200) throw new Error('life-kernel.wasm: HTTP ' + x.status);
+    const t = x.responseText, b = new Uint8Array(t.length);
+    for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i) & 255;
+    LifeCore.useWasm(b);
+} catch (err) {
+    LifeCore.noWasm();
+    console.warn('game0f1ife: WASM-SIMD nicht verfuegbar, Kachel-Schritte laufen in JS:', err && err.message || err);
+}
+
 self.onmessage = function (e) {
     // keys/data (und quiet) sind Sichten in den geteilten Speicher oder hinuebergereichte Kopien
     const { id, keys, data, cfg, win, tyA, tyB, quiet } = e.data;
@@ -103329,6 +103385,21 @@ tools/workers/game0f1ife-worker.js
  */
 
 importScripts('/tools/life-core.js', '/tools/hashlife.js', '/tools/life-gpu.js');
+
+// WASM-SIMD-Kern fuer die Kachel-Schritte (tools/wasm/, bitgleich zur JS-Schleife). Fehlt er, laeuft die JS-Schleife, laut gemeldet.
+try {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/tools/wasm/life-kernel.wasm', false);
+    x.overrideMimeType('text/plain; charset=x-user-defined');
+    x.send();
+    if (x.status !== 200) throw new Error('life-kernel.wasm: HTTP ' + x.status);
+    const t = x.responseText, b = new Uint8Array(t.length);
+    for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i) & 255;
+    LifeCore.useWasm(b);
+} catch (err) {
+    LifeCore.noWasm();
+    console.warn('game0f1ife: WASM-SIMD nicht verfuegbar, Kachel-Schritte laufen in JS:', err && err.message || err);
+}
 const LC = LifeCore;
 const { HashLife, MAX_K } = HashLifeCore;
 const { LifeGpu } = LifeGpuCore;
@@ -103480,6 +103551,9 @@ async function ensureEngine() {
         hl.setRule(config);
         hl.loadTiles(snap.keys, snap.data);
         cells = null;
+        // Erster Besuch (Sonde): klein anfangen. Ein grosser Sprung ueber eine dichte Suppe ist nicht unterbrechbar und
+        // hielt auf langsamen Geraeten die Anzeige Sekunden lang an (Handy: 0 Gen/s); hashK waechst danach mit dem Budget.
+        if (measuredAt.hash === -Infinity) hashK = 0;
     } else {
         cells = LC.CellStore.fromSnapshot(hl.allTiles());
     }

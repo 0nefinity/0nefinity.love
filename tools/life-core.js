@@ -315,8 +315,26 @@
     }
 
     // Arbeitszeilen einer Kachel (je eine Zeile Rand oben/unten), einmal angelegt und wiederverwendet
-    const MID = new Uint32Array(34), WEST = new Uint32Array(34), EAST = new Uint32Array(34);
-    const SP_MASK = new Uint32Array(32), DIE_MASK = new Uint32Array(32);
+    let MID = new Uint32Array(34), WEST = new Uint32Array(34), EAST = new Uint32Array(34);
+    let SP_MASK = new Uint32Array(32), DIE_MASK = new Uint32Array(32);
+
+    // WASM-Kern (tools/wasm/life-kernel.wasm, SIMD, 4 Zeilen je Schritt): bitgleich zur JS-Schleife unten.
+    // Die Arbeitszeilen liegen dann im Speicher des Moduls; ohne Kern (null) rechnet die JS-Schleife.
+    let WK = null, WOUT = null;
+    function useWasm(bytes) {
+        const mod = bytes instanceof WebAssembly.Module ? bytes : new WebAssembly.Module(bytes);
+        const e = new WebAssembly.Instance(mod, {}).exports;
+        const buf = e.memory.buffer;
+        MID = new Uint32Array(buf, e.MID.value, 34); WEST = new Uint32Array(buf, e.WEST.value, 34); EAST = new Uint32Array(buf, e.EAST.value, 34);
+        SP_MASK = new Uint32Array(buf, e.SP.value, 32); DIE_MASK = new Uint32Array(buf, e.DIE.value, 32);
+        WOUT = new Uint32Array(buf, e.OUT.value, 32);
+        WK = { tile: e.tile, hashmask: e.hashmask, sp: e.SP.value, die: e.DIE.value };
+    }
+    function noWasm() {
+        WK = null; WOUT = null;
+        MID = new Uint32Array(34); WEST = new Uint32Array(34); EAST = new Uint32Array(34);
+        SP_MASK = new Uint32Array(32); DIE_MASK = new Uint32Array(32);
+    }
     let CAND = new Float64Array(1024);
     let ROWS = new Float64Array(1024);
 
@@ -504,6 +522,14 @@
 
                 const birthHere = birthEq === 0 && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? -1 : birthEq;
                 let any = 0, diff = 0;
+                if (WK !== null) {
+                    const ty32 = (ty * 32) | 0;
+                    if (needSp) { if (hashed) WK.hashmask(WK.sp, thrSp, keySp, tx, ty32); else randomMask(SP_MASK, pSp, rng); }
+                    if (needDie) { if (hashed) WK.hashmask(WK.die, thrDie, keyDie, tx, ty32); else randomMask(DIE_MASK, pDie, rng); }
+                    const res = WK.tile(birthHere, survLo, survHi, (needSp ? 1 : 0) | (needDie ? 2 : 0));
+                    any = res & 1; diff = res >> 1;
+                    outData.set(WOUT, o);
+                } else {
                 if (needSp) { if (hashed) hashMask(SP_MASK, thrSp, keySp, tx, ty); else randomMask(SP_MASK, pSp, rng); }
                 if (needDie) { if (hashed) hashMask(DIE_MASK, thrDie, keyDie, tx, ty); else randomMask(DIE_MASK, pDie, rng); }
                 for (let r = 0; r < 32; r++) {
@@ -535,6 +561,7 @@
                     outData[o + r] = will;
                     any |= will;
                     diff |= will ^ alive;
+                }
                 }
                 if (any !== 0) {
                     outKeys[outN * 2] = ty;
@@ -843,7 +870,7 @@
     }
 
     const api = {
-        CellStore, step, stepRows, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
+        CellStore, step, stepRows, useWasm, noWasm, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
         densityAcc, densityLit, densityTile, densitySnap, densityColor,
         TILE_LIMIT, VOID_TILE_LIMIT, SPRINKLE_LIMIT, checkCell
     };

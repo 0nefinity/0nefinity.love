@@ -1,0 +1,123 @@
+;; Rechenkern fuer game0f1ife: eine 32x32-Kachel je Aufruf, 4 Zeilen (128 Zellen) je SIMD-Schritt.
+;; Bitgleich zu tools/life-core.js (stepRows, hashMask); gebaut mit tools/wasm/build.js zu life-kernel.wasm.
+;; Speicher: MID/WEST/EAST je 34 Woerter (Zeile -1..32), SP/DIE Zufallsmasken, OUT die neue Kachel (32 Woerter).
+(module
+  (memory (export "memory") 1)
+  (global (export "MID") i32 (i32.const 1024))
+  (global (export "WEST") i32 (i32.const 1280))
+  (global (export "EAST") i32 (i32.const 1536))
+  (global (export "SP") i32 (i32.const 1792))
+  (global (export "DIE") i32 (i32.const 2048))
+  (global (export "OUT") i32 (i32.const 2304))
+
+  (func $mix (param $x i32) (result i32)
+    (local.set $x (i32.xor (local.get $x) (i32.shr_u (local.get $x) (i32.const 16))))
+    (local.set $x (i32.mul (local.get $x) (i32.const 0x7feb352d)))
+    (local.set $x (i32.xor (local.get $x) (i32.shr_u (local.get $x) (i32.const 15))))
+    (local.set $x (i32.mul (local.get $x) (i32.const 0x846ca68b)))
+    (i32.xor (local.get $x) (i32.shr_u (local.get $x) (i32.const 16))))
+
+  (func $mixv (param $x v128) (result v128)
+    (local.set $x (v128.xor (local.get $x) (i32x4.shr_u (local.get $x) (i32.const 16))))
+    (local.set $x (i32x4.mul (local.get $x) (i32x4.splat (i32.const 0x7feb352d))))
+    (local.set $x (v128.xor (local.get $x) (i32x4.shr_u (local.get $x) (i32.const 15))))
+    (local.set $x (i32x4.mul (local.get $x) (i32x4.splat (i32.const 0x846ca68b))))
+    (v128.xor (local.get $x) (i32x4.shr_u (local.get $x) (i32.const 16))))
+
+  ;; Maske "genau q Nachbarn" (q 0..8) aus den Nachbarzahl-Bitebenen n0..n3
+  (func $term (param $q i32) (param $n0 v128) (param $n1 v128) (param $n2 v128) (param $n3 v128) (result v128)
+    (v128.and
+      (v128.and
+        (v128.xor (local.get $n0) (i32x4.splat (i32.sub (i32.and (local.get $q) (i32.const 1)) (i32.const 1))))
+        (v128.xor (local.get $n1) (i32x4.splat (i32.sub (i32.and (i32.shr_u (local.get $q) (i32.const 1)) (i32.const 1)) (i32.const 1)))))
+      (v128.and
+        (v128.xor (local.get $n2) (i32x4.splat (i32.sub (i32.and (i32.shr_u (local.get $q) (i32.const 2)) (i32.const 1)) (i32.const 1))))
+        (v128.xor (local.get $n3) (i32x4.splat (i32.sub (i32.and (i32.shr_u (local.get $q) (i32.const 3)) (i32.const 1)) (i32.const 1)))))))
+
+  ;; Zufallsmaske fuer Kachel (tx, ty): 32 Woerter nach out; ty32 = (ty*32)|0
+  (func (export "hashmask") (param $out i32) (param $thr i32) (param $key i32) (param $tx i32) (param $ty32 i32)
+    (local $r i32) (local $g i32) (local $w i32) (local $cw i32) (local $v v128) (local $thrv v128) (local $step v128)
+    (if (i32.eqz (local.get $thr)) (then (memory.fill (local.get $out) (i32.const 0) (i32.const 128)) (return)))
+    (if (i32.eq (local.get $thr) (i32.const -1)) (then (memory.fill (local.get $out) (i32.const 255) (i32.const 128)) (return)))
+    (local.set $thrv (i32x4.splat (local.get $thr)))
+    (local.set $step (i32x4.splat (i32.const 0x78DDE6E4)))
+    (loop $rows
+      (local.set $cw (call $mix (i32.xor
+        (call $mix (i32.xor (local.get $key) (local.get $tx)))
+        (i32.add (local.get $ty32) (local.get $r)))))
+      (local.set $v (i32x4.add (i32x4.splat (local.get $cw)) (v128.const i32x4 0x9E3779B9 0x3C6EF372 0xDAA66D2B 0x78DDE6E4)))
+      (local.set $w (i32.const 0))
+      (local.set $g (i32.const 0))
+      (loop $groups
+        (local.set $w (i32.or (local.get $w)
+          (i32.shl
+            (i32x4.bitmask (i32x4.lt_u (call $mixv (local.get $v)) (local.get $thrv)))
+            (i32.shl (local.get $g) (i32.const 2)))))
+        (local.set $v (i32x4.add (local.get $v) (local.get $step)))
+        (local.set $g (i32.add (local.get $g) (i32.const 1)))
+        (br_if $groups (i32.lt_u (local.get $g) (i32.const 8))))
+      (i32.store (i32.add (local.get $out) (i32.shl (local.get $r) (i32.const 2))) (local.get $w))
+      (local.set $r (i32.add (local.get $r) (i32.const 1)))
+      (br_if $rows (i32.lt_u (local.get $r) (i32.const 32)))))
+
+  ;; Eine Kachel: birth < 0 = keine Geburt, survLo..survHi bleiben, flags bit0 spontanes Leben (SP), bit1 Zufallstod (DIE).
+  ;; Ergebnis: bit0 = Kachel nicht leer, bit1 = Kachel hat sich geaendert
+  (func (export "tile") (param $birth i32) (param $lo i32) (param $hi i32) (param $flags i32) (result i32)
+    (local $p i32) (local $q i32)
+    (local $a v128) (local $b v128) (local $c3 v128) (local $ee v128) (local $f v128) (local $g v128)
+    (local $h v128) (local $i2 v128) (local $alive v128)
+    (local $s1 v128) (local $c1 v128) (local $s2 v128) (local $c2 v128) (local $s3 v128) (local $cm v128)
+    (local $n0 v128) (local $n1 v128) (local $n2 v128) (local $n3 v128) (local $k1 v128)
+    (local $uu v128) (local $vv v128) (local $x1 v128) (local $x2 v128) (local $any1 v128)
+    (local $born v128) (local $surv v128) (local $will v128) (local $any v128) (local $diff v128)
+    (loop $groups
+      (local.set $a (v128.load offset=1280 (local.get $p)))
+      (local.set $b (v128.load offset=1024 (local.get $p)))
+      (local.set $c3 (v128.load offset=1536 (local.get $p)))
+      (local.set $ee (v128.load offset=1288 (local.get $p)))
+      (local.set $f (v128.load offset=1032 (local.get $p)))
+      (local.set $g (v128.load offset=1544 (local.get $p)))
+      (local.set $h (v128.load offset=1284 (local.get $p)))
+      (local.set $i2 (v128.load offset=1540 (local.get $p)))
+      (local.set $alive (v128.load offset=1028 (local.get $p)))
+      (local.set $s1 (v128.xor (v128.xor (local.get $a) (local.get $b)) (local.get $c3)))
+      (local.set $c1 (v128.or (v128.and (local.get $a) (local.get $b)) (v128.and (local.get $c3) (v128.xor (local.get $a) (local.get $b)))))
+      (local.set $s2 (v128.xor (v128.xor (local.get $ee) (local.get $f)) (local.get $g)))
+      (local.set $c2 (v128.or (v128.and (local.get $ee) (local.get $f)) (v128.and (local.get $g) (v128.xor (local.get $ee) (local.get $f)))))
+      (local.set $s3 (v128.xor (local.get $h) (local.get $i2)))
+      (local.set $cm (v128.and (local.get $h) (local.get $i2)))
+      (local.set $n0 (v128.xor (v128.xor (local.get $s1) (local.get $s2)) (local.get $s3)))
+      (local.set $k1 (v128.or (v128.and (local.get $s1) (local.get $s2)) (v128.and (local.get $s3) (v128.xor (local.get $s1) (local.get $s2)))))
+      (local.set $uu (v128.xor (local.get $c1) (local.get $c2)))
+      (local.set $vv (v128.xor (local.get $cm) (local.get $k1)))
+      (local.set $n1 (v128.xor (local.get $uu) (local.get $vv)))
+      (local.set $x1 (v128.and (local.get $c1) (local.get $c2)))
+      (local.set $x2 (v128.and (local.get $cm) (local.get $k1)))
+      (local.set $n2 (v128.xor (v128.xor (local.get $x1) (local.get $x2)) (v128.and (local.get $uu) (local.get $vv))))
+      (local.set $n3 (v128.and (local.get $x1) (local.get $x2)))
+      (local.set $any1 (v128.or (v128.or (local.get $n0) (local.get $n1)) (v128.or (local.get $n2) (local.get $n3))))
+      (local.set $born (v128.const i32x4 0 0 0 0))
+      (if (i32.ge_s (local.get $birth) (i32.const 0))
+        (then (local.set $born (call $term (local.get $birth) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3)))))
+      (local.set $surv (v128.const i32x4 0 0 0 0))
+      (local.set $q (local.get $lo))
+      (block $done
+        (loop $qs
+          (br_if $done (i32.gt_s (local.get $q) (local.get $hi)))
+          (local.set $surv (v128.or (local.get $surv) (call $term (local.get $q) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3))))
+          (local.set $q (i32.add (local.get $q) (i32.const 1)))
+          (br $qs)))
+      (local.set $will (v128.or (v128.and (local.get $alive) (local.get $surv)) (v128.andnot (local.get $born) (local.get $alive))))
+      (if (i32.and (local.get $flags) (i32.const 1))
+        (then (local.set $will (v128.or (local.get $will)
+          (v128.and (v128.load offset=1792 (local.get $p)) (v128.or (local.get $alive) (local.get $any1)))))))
+      (if (i32.and (local.get $flags) (i32.const 2))
+        (then (local.set $will (v128.andnot (local.get $will)
+          (v128.and (v128.load offset=2048 (local.get $p)) (v128.or (local.get $any1) (local.get $alive)))))))
+      (v128.store offset=2304 (local.get $p) (local.get $will))
+      (local.set $any (v128.or (local.get $any) (local.get $will)))
+      (local.set $diff (v128.or (local.get $diff) (v128.xor (local.get $will) (local.get $alive))))
+      (local.set $p (i32.add (local.get $p) (i32.const 16)))
+      (br_if $groups (i32.lt_u (local.get $p) (i32.const 128))))
+    (i32.or (v128.any_true (local.get $any)) (i32.shl (v128.any_true (local.get $diff)) (i32.const 1))))
+)
