@@ -1,6 +1,6 @@
 // Musterbibliothek von game0f1ife im Browser (Playwright). Aufruf:
 //   node tests/game0f1ife/library.js [baseUrl]   (Standard http://127.0.0.1:9137, z. B. tests/lib/serve.js)
-// Prueft: Raster oben nutzt die volle Breite, kuratierte Auswahl steht sofort (Platzhalter, kein Sprung) und
+// Prueft: Raster oben nutzt die volle Breite, kuratierte Auswahl steht sofort (Knöpfe vorab angelegt, kein Sprung) und
 // bekommt Icons in Schwarz/Weiss, kleine und grosse Auswahl-Muster lassen sich setzen; "more patterns" oeffnet
 // das Modal mit allen Mustern, nur die sichtbaren Zeilen im DOM, Suche, Auswahl schliesst das Modal und setzt
 // das Muster, Esc und Tippen daneben schliessen, Esc im Modal laesst die Auswahl stehen, Scrollen ist fluessig,
