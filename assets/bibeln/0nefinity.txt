@@ -89733,7 +89733,6 @@ tools/editor.js
   let toast = null;
   let toastTimer = null;
   let lastTypeAt = 0;
-  const SAVED = CFG.direct ? 'gespeichert' : 'auf dev gespeichert';
   let retryN = 0;
   // Autosave: so lange nach dem letzten Tippen wird gespeichert, also ein Commit pro Schreibpause.
   const AUTOSAVE_MS = 400;
@@ -89760,6 +89759,11 @@ tools/editor.js
   // speichert das Autosave einen zufaelligen Animationsstand. Eigene Aenderungen setzen ownAt.
   let ownAt = 0;
   let saveFailed = false;
+  let outboxStuck = false;
+  let outboxN = 0;
+  let pubRetryN = 0;
+  let pubRetrying = false;
+  let commitStuck = false;
   let watcher = null;
 
   // Live-Reload pausiert, solange bearbeitet wird, ein Fenster offen ist oder eine Anfrage laeuft:
@@ -89856,9 +89860,18 @@ tools/editor.js
         const r = await request('POST', e.route, e.body);
         outboxDrop(key, e.id);
         if (!r.noop && e.body.path === location.pathname) here = true;
+        outboxStuck = false;
+        outboxN = 0;
       } catch (err) {
-        showToast('nicht gespeichert: ' + e.body.path + ' (' + err.message + ')', 'erneut',
-          async () => { if (await resendOutbox()) location.reload(); }, 0, 'error');
+        console.error('[editor] Outbox nicht zugestellt, neuer Versuch folgt: ' + e.body.path + ' (' + err.message + ')');
+        outboxStuck = true;
+        render();
+        outboxN++;
+        setTimeout(async () => {
+          const changed = await resendOutbox();
+          if (!outboxStuck) render();
+          if (changed && !editing) location.reload();
+        }, Math.min(30000, 1000 * 2 ** Math.min(outboxN, 5)));
         return here;
       }
     }
@@ -89926,7 +89939,9 @@ tools/editor.js
     }
     if (!res.ok) {
       const msg = ERRORS[data.error] || data.error || ('HTTP ' + res.status);
-      throw new Error(data.detail ? msg + ' (' + data.detail + ')' : msg);
+      const err = new Error(data.detail ? msg + ' (' + data.detail + ')' : msg);
+      err.code = data.error;
+      throw err;
     }
     return data;
   }
@@ -89947,14 +89962,22 @@ tools/editor.js
 
   function saveOk() {
     retryN = 0;
-    if (saveFailed) { saveFailed = false; say(''); }
+    if (saveFailed) { saveFailed = false; say(''); render(); }
   }
 
-  // Fehlschlag: Meldung bleibt, bis es klappt; der Wiederholungsversuch laeuft von selbst (1 s, 2 s, ... 30 s).
+  // Fehlschlag: kein Text, kein Knopf (Tim, 2026-12-04: "Ich will am besten überhaupt keine Knöpfe und irgendwelche
+  // Fehlermeldungen, sondern dass es einfach funktioniert"). Der Text bleibt im Browser und in der Outbox, der
+  // Wiederholungsversuch laeuft von selbst (1 s, 2 s, ... 30 s); solange atmet ein Ring am Stift. Der Server meldet
+  // seine Fehler selbst an die Werkstatt.
   const retries = new Map();
+  const NEEDS_TIM = new Set(['unauthenticated', 'text_not_found', 'text_ambiguous', 'not_inline', 'comment_lost', 'mixed_eol',
+    'page_not_found', 'not_tracked']);
   function saveFail(e, again) {
     saveFailed = true;
-    if (!leaving) say('nicht gespeichert, erneuter Versuch … (' + e.message + ')', 'error');
+    // Nur was kein Wiederholen heilt und nur Tim loesen kann (Login, Stelle nur im Quelltext aenderbar), steht als Text da.
+    if (NEEDS_TIM.has(e.code) && !leaving) say('nicht gespeichert, erneuter Versuch … (' + e.message + ')', 'error');
+    else console.error('[editor] nicht gespeichert, neuer Versuch folgt: ' + e.message);
+    render();
     retryN++;
     const t = setTimeout(() => { retries.delete(t); again(); }, Math.min(30000, 1000 * 2 ** Math.min(retryN, 5)));
     retries.set(t, again);
@@ -91357,10 +91380,13 @@ tools/editor.js
     clearTimeout(commitPoll);
     commitPoll = setTimeout(async () => {
       let r;
-      try { r = await request('GET', 'status'); } catch (e) { say('Commit-Status: ' + e.message, 'error'); return; }
-      if (r.error) say(SAVED + ', aber Commit/Push hängt: ' + r.error, 'error');
+      // Commit und Push sind Sache des Servers (er meldet sie selbst); hier nur der wortlose Ring, bis es durch ist.
+      const stuck = (why) => { console.error('[editor] Commit: ' + why); commitStuck = true; render(); watchCommit(Math.min(tries + 1, 20)); };
+      try { r = await request('GET', 'status'); } catch (e) { stuck(e.message); return; }
+      if (r.error) stuck(r.error);
       else if (r.pending.length && tries < 20) watchCommit(tries + 1);
-      else if (r.pending.length) say(SAVED + ', Commit steht seit über einer Minute aus', 'error');
+      else if (r.pending.length) stuck('steht seit über einer Minute aus');
+      else if (commitStuck) { commitStuck = false; render(); }
     }, tries ? 3000 : 4500);
   }
 
@@ -92000,6 +92026,8 @@ tools/editor.js
   function cancelPublish() {
     clearTimeout(pubTimer);
     pubTimer = null;
+    pubRetrying = false;
+    pubRetryN = 0;
     st.live = true;
     syncPause();
     render();
@@ -92028,7 +92056,14 @@ tools/editor.js
         'mit veröffentlichen', () => startPublish(true), 0, 'error');
       return;
     }
-    showToast('nicht veröffentlicht: ' + msg, 'erneut', () => startPublish(), 0, 'error');
+    // ohne Knopf: neuer Versuch im Hintergrund, bis es klappt (z. B. sobald das Speichern durch ist)
+    console.error('[editor] nicht veröffentlicht, neuer Versuch folgt: ' + msg);
+    pubRetryN++;
+    pubRetrying = true;
+    st.live = false;
+    pubTimer = setTimeout(() => firePublish(false), Math.min(30000, 1000 * 2 ** Math.min(pubRetryN, 5)));
+    syncPause();
+    render();
   }
 
   function pollPublish(n) {
@@ -92039,8 +92074,11 @@ tools/editor.js
       const j = r.publish || {};
       if (j.state === 'error') publishFailed(j.error || 'unbekannter Fehler', j.deps);
       else if ((j.state === 'queued' || j.state === 'running') && n < 120) pollPublish(n + 1);
-      else if (j.state === 'done' && CFG.draft) refreshDraft();
       else if (j.state === 'queued' || j.state === 'running') publishFailed('dauert ungewöhnlich lange');
+      else {
+        if (pubRetrying) { pubRetrying = false; pubRetryN = 0; render(); }
+        if (j.state === 'done' && CFG.draft) refreshDraft();
+      }
     }, n ? 1000 : 400);
   }
 
@@ -92121,7 +92159,12 @@ html.oe-editing #interactionLayer{pointer-events:none!important}
   display:flex;align-items:center;gap:8px;max-width:calc(100vw - 24px);padding:4px 6px 4px 12px;border-radius:6px;box-sizing:border-box;
   border:1px solid color-mix(in srgb,var(--text-color,#fff) 40%,transparent);background:var(--bg-color,#000);color:var(--text-color,#fff);
   font:13px/1.25 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:anywhere}
-.oe-toast .oe-btn{white-space:nowrap}
+.oe-toast .oe-btn{white-space:nowrap;flex:none}
+.oe-btn.oe-sync{position:relative}
+.oe-btn.oe-sync::before{content:"";position:absolute;top:3px;left:3px;width:7px;height:7px;border-radius:50%;
+  border:1.5px solid currentColor;box-sizing:border-box;animation:oe-sync 1.6s ease-in-out infinite}
+@keyframes oe-sync{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.oe-btn.oe-sync::before{animation:none}}
 .oe-toast[data-kind=error]{background:var(--text-color,#fff);color:var(--bg-color,#000);font-weight:600}
 .oe-toast[data-kind=error] .oe-btn{color:var(--bg-color,#000)!important;border-color:var(--bg-color,#000)!important}
 .oe-editing [data-oe-root]{cursor:text}
@@ -92252,6 +92295,8 @@ html.oe-editing #interactionLayer{pointer-events:none!important}
     // Unveroeffentlichtes bleibt auch zugeklappt sichtbar: Punkt am Stift.
     const unpub = btnPub && !pubTimer && !!(CFG.draft ? st.draftCount : st.live);
     btnEdit.classList.toggle('oe-has-dot', !!unpub && !editing);
+    // Noch nicht beim Server angekommen, Hintergrund versucht es weiter: wortlos, ein atmender Ring.
+    btnEdit.classList.toggle('oe-sync', saveFailed || outboxStuck || pubRetrying || commitStuck);
     btnEdit.title = 'bearbeiten ein/aus' + (unpub && !editing ? ' · Punkt: unveröffentlichte Änderungen' : '');
     adoptTips(bar);
   }
