@@ -111,11 +111,11 @@ async function frames(p, name, n = 4) {
     const t0 = Date.now();
     await g(p, (name) => [...document.querySelectorAll('.ctrl-life-curated')].find(b => b.title === name).click(), big.name);
     await p.waitForFunction((n) => window.game0f1ife.state.placementMode && window.game0f1ife.state.placementMode.pattern.cells.length === n, big.n, { timeout: 15000 });
-    const b0 = await g(p, () => window.game0f1ife.state.cells.size);
+    const b0 = await g(p, () => window.game0f1ife.state.population);
     await p.mouse.move(900, 360);
     await p.mouse.click(900, 360);
     await p.waitForTimeout(500);
-    const b1 = await g(p, () => window.game0f1ife.state.cells.size);
+    const b1 = await g(p, () => window.game0f1ife.state.population);
     check(`groesstes Auswahl-Muster (${big.n} Zellen) gesetzt`, b1 - b0 >= big.n * 0.99, `${b0} -> ${b1}, ${Date.now() - t0} ms`);
     await p.keyboard.press('Escape');
 

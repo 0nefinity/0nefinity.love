@@ -194,4 +194,28 @@ for (const k of [1, 3, 5, 8]) {
     assert.strictEqual(h.population, 5, 'Glider nach 2^MAX_K');
     console.log('ok MAX_K', MAX_K);
 }
+
+// 10. addTiles legt ein Gebilde kachelweise dazu: dasselbe wie setCell je Zelle, auch ueber Bestehendes und weit draussen
+{
+    const base = soup(3, 3000, 200), extra = soup(4, 20000, 400);
+    for (const [ox, oy] of [[0, 0], [-37, 1001], [2 ** 40 + 5, -(2 ** 40) - 3]]) {
+        const a = hlOf(base, conway, 0, 0), b = hlOf(base, conway, 0, 0);
+        for (const [x, y] of extra) a.setCell(x + ox, y + oy, true);
+        const s = storeOf(extra, ox, oy).snapshot();
+        b.addTiles(s.keys, s.data);
+        assert.strictEqual(b.population, a.population, 'addTiles Bevoelkerung ' + ox);
+        assert.deepStrictEqual(cellsOfSnap(b.allTiles()), cellsOfSnap(a.allTiles()), 'addTiles Welt ' + ox);
+        for (let i = 0; i < 3; i++) { a.step(3); b.step(3); }
+        assert.deepStrictEqual(cellsOfSnap(b.allTiles()), cellsOfSnap(a.allTiles()), 'addTiles weiter gerechnet ' + ox);
+    }
+    // schnell: 360 000 Zellen in einem Bruchteil dessen, was setCell braucht
+    const big = soup(5, 360000, 2000), s = storeOf(big, 0, 0).snapshot();
+    const h = new HashLife(conway);
+    let t = Date.now(); h.addTiles(s.keys, s.data); const msTiles = Date.now() - t;
+    const h2 = new HashLife(conway);
+    t = Date.now(); for (const [x, y] of big) h2.setCell(x, y, true); const msCells = Date.now() - t;
+    assert.strictEqual(h.population, h2.population);
+    assert(msTiles * 3 < msCells, `addTiles ${msTiles} ms, setCell ${msCells} ms`);
+    console.log('ok addTiles', msTiles, 'ms statt', msCells, 'ms');
+}
 console.log('ALLE GRUEN');

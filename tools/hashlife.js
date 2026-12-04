@@ -301,6 +301,45 @@
             }
         }
 
+        // Knoten der Ebene L an Stelle (x, y) relativ zur Wurzelecke
+        _nodeAt(x, y, L) {
+            let n = this.root, l = this.rootL;
+            while (l > L) {
+                const half = 2 ** (l - 1);
+                const right = x >= half, down = y >= half;
+                n = down ? (right ? this.SE[n] : this.SW[n]) : (right ? this.NE[n] : this.NW[n]);
+                if (right) x -= half;
+                if (down) y -= half;
+                l--;
+            }
+            return n;
+        }
+
+        /**
+         * Kachel-Schnappschuss (life-core, sortiert) in die Welt dazulegen: gesetzt bleibt gesetzt.
+         * Ein Pfad je Kachel statt einer je Zelle: ein Gebilde mit 360 000 Zellen sind gut 10 000 Kacheln.
+         */
+        addTiles(keys, data) {
+            const n = keys.length / 2;
+            if (n === 0) return;
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            for (let i = 0; i < n; i++) {
+                const ty = keys[i * 2], tx = keys[i * 2 + 1];
+                if (tx < x0) x0 = tx; if (tx > x1) x1 = tx; if (ty < y0) y0 = ty; if (ty > y1) y1 = ty;
+            }
+            LC.checkCell(x0 * 32, y0 * 32); LC.checkCell(x1 * 32 + 31, y1 * 32 + 31);
+            this._fit(x0 * 32, y0 * 32, x1 * 32 + 31, y1 * 32 + 31);
+            const o = this.origin, rows = new Uint32Array(32);
+            for (let i = 0; i < n; i++) {
+                const x = keys[i * 2 + 1] * 32 - o, y = keys[i * 2] * 32 - o;
+                const cur = this._nodeAt(x, y, 5);
+                rows.set(data.subarray(i * 32, i * 32 + 32));
+                if (this.POP[cur] !== 0) this._rows(cur, rows, 0);
+                const t = this._tileNode(rows, 0);
+                if (t !== cur) this.root = this._put(this.root, this.rootL, x, y, t, 5);
+            }
+        }
+
         // Kacheln (Ebene 5) im Zellrechteck, fn(tx, ty, node)
         _tiles(x0, y0, x1, y1, fn) {
             const walk = (n, L, x, y) => {
