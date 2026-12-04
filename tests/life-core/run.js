@@ -1,7 +1,11 @@
 // Vergleich Rechenkern (tools/life-core.js) gegen den alten Set/Map-Algorithmus, Generation fuer Generation.
 // Aufruf: node tests/life-core/run.js
 const assert = require('assert');
-const { CellStore, step, cellKey, parseKey } = require('../../tools/life-core.js');
+const { CellStore, step } = require('../../tools/life-core.js');
+
+// Referenz rechnet mit Textschluesseln: kein Packen, also auch kein Rand
+const cellKey = (x, y) => x + ',' + y;
+const parseKey = (k) => k.split(',').map(Number);
 
 // Referenz: unveraenderter Algorithmus aus dem alten Worker (rng einsetzbar)
 function refStep(cells, config, viewport, rng) {
@@ -60,7 +64,7 @@ OO........O...O.OO....O.O...........
 };
 function random(seed, n, w) { const r = lcg(seed), out = []; for (let i = 0; i < n; i++) out.push([Math.floor(r() * w), Math.floor(r() * w)]); return out; }
 
-function sorted(a) { return Array.from(a).sort((p, q) => p - q); }
+function sorted(a) { return Array.from(a).sort(); }
 function run(name, pts, cfg, gens, ox, oy) {
     let ref = new Set(pts.map(([x, y]) => cellKey(x + ox, y + oy)));
     let st = new CellStore();
@@ -69,7 +73,7 @@ function run(name, pts, cfg, gens, ox, oy) {
     for (let g = 1; g <= gens; g++) {
         ref = refStep(ref, cfg, vp, rng);
         st = step(st, cfg, vp, rng);
-        const a = sorted(ref), b = sorted(st.keys());
+        const a = sorted(ref), b = sorted(st.cells().map(([x, y]) => cellKey(x, y)));
         assert.strictEqual(st.size, ref.size, `${name} gen ${g}: size ${st.size} vs ${ref.size}`);
         assert.deepStrictEqual(b, a, `${name} gen ${g}: cells differ`);
     }
@@ -84,11 +88,11 @@ const rules = [
     { ...base, birthCount: 3, survivalMin: 1.5, survivalMax: 3.5 },
     { ...base, birthCount: 2, survivalMin: 0, survivalMax: 0 },
 ];
-// Offsets: Ursprung, Kachelgrenzen (Vielfache von 32 relativ zu OFFSET), negative Koordinaten, Weltrand
-const offs = [[0, 0], [-1, -1], [30, 30], [-33, 29], [-31, 62], [0x100000 - 40, 0x100000 - 40], [-0x100000 + 3, -0x100000 + 3], [0x100000 - 100, 5]];
+// Offsets: Ursprung, Kachelgrenzen, negative Koordinaten, die alte Grenze 2^20 und weit dahinter
+const offs = [[0, 0], [-1, -1], [30, 30], [-33, 29], [-31, 62], [0x100000 - 40, 0x100000 - 40], [-0x100000 + 3, -0x100000 + 3], [2 ** 40 - 7, -(2 ** 40) + 5], [2 ** 52 - 20, -(2 ** 52) + 20]];
 for (const [i, rule] of rules.entries()) {
     for (const [ox, oy] of offs) {
-        if (i > 0 && Math.abs(ox) > 0x80000) continue;
+        if (i > 0 && Math.abs(ox) > 2 ** 41) continue;
         run(`r${i} blinker ${ox},${oy}`, P.blinker, rule, 4, ox, oy);
         run(`r${i} glider ${ox},${oy}`, P.glider, rule, 70, ox, oy);
     }
@@ -163,23 +167,28 @@ for (const cfg of [
     console.log('ok birth 0');
 }
 
-// Kein Weltrand: was rechts hinauslaeuft, kommt links wieder herein (Torus, nichts verschwindet still)
+// Kein Weltrand: ein Glider weit draussen laeuft einfach weiter, nichts wickelt um, nichts verschwindet
 {
-    const W = 0x200000, OFF = 0x100000;
-    // Glider laeuft nach rechts unten; startet knapp vor dem rechten/unteren Rand
-    let s = new CellStore();
-    for (const [x, y] of P.glider) s.add(OFF - 6 + x, OFF - 6 + y);
-    for (let g = 0; g < 400; g++) {
-        s = step(s, base, vp, () => 0.5);
-        assert.strictEqual(s.size, 5, `Glider gen ${g + 1} hat ${s.size} Zellen`);
+    const far = 2 ** 40;
+    for (const [sx, sy] of [[0x100000 - 6, 0x100000 - 6], [far, far], [-far, far], [2 ** 52, -(2 ** 52)]]) {
+        let s = new CellStore();
+        for (const [x, y] of P.glider) s.add(sx + x, sy + y);
+        for (let g = 0; g < 400; g++) {
+            s = step(s, base, vp, () => 0.5);
+            assert.strictEqual(s.size, 5, `Glider ${sx},${sy} gen ${g + 1} hat ${s.size} Zellen`);
+        }
+        // nach 400 Generationen ist er genau 100 Zellen nach rechts unten gewandert
+        const got = sorted(s.cells().map(([x, y]) => cellKey(x, y)));
+        const want = sorted(P.glider.map(([x, y]) => cellKey(sx + x + 100, sy + y + 100)));
+        assert.deepStrictEqual(got, want, `Glider ${sx},${sy} nach 400 Generationen`);
     }
-    // nach 400 Generationen ist er 100 Zellen weiter, also ueber den Rand bei ~ -OFF + 94
-    const ks = s.keys().map(parseKey);
-    for (const [x, y] of ks) assert(x < -OFF + 200 && y < -OFF + 200, `Glider auf der anderen Seite: ${x},${y}`);
-    // has/add sind periodisch: dieselbe Zelle unter x und x + W
+    // Zellen weit draussen sind eigene Zellen, keine Kopie einer nahen
     const t = new CellStore();
-    t.add(OFF + 3, 0);
-    assert(t.has(-OFF + 3, 0) && t.has(OFF + 3 - W * 2, 0), 'Koordinaten wickeln um');
-    console.log('ok torus');
+    t.add(far + 3, 0);
+    assert(t.has(far + 3, 0) && !t.has(3, 0) && !t.has(far + 3 - 0x200000, 0), 'keine Umwicklung');
+    // jenseits des Zaehlbaren: laut statt still
+    assert.throws(() => t.add(Number.MAX_SAFE_INTEGER + 1, 0), RangeError);
+    assert.throws(() => t.add(0.5, 0), RangeError);
+    console.log('ok unendlich');
 }
 console.log('ALLE GRUEN');

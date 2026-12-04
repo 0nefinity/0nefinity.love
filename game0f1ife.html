@@ -421,9 +421,6 @@
             }
         }
 
-        const { COORD_OFFSET, WORLD, TILE_COLS } = LifeCore;
-        const mod = (v, m) => ((v % m) + m) % m;
-
         function render() {
             const cellPx = config.cellSize * dpr;
             ensureGlyphAtlas(cellPx);
@@ -448,22 +445,17 @@
                 // die Kacheln im Bild abfragen oder die lebenden Kacheln durchgehen.
                 const tilesInView = (Math.floor(x1 / 32) - Math.floor(x0 / 32) + 1) * (Math.floor(y1 / 32) - Math.floor(y0 / 32) + 1);
                 const store = state.cells;
-                const liveTiles = store.snapKeys.length + store.over.size;
-                if (tilesInView <= liveTiles) {
-                    for (let ty = Math.floor(y0 / 32) * 32; ty <= y1; ty += 32) {
-                        for (let tx = Math.floor(x0 / 32) * 32; tx <= x1; tx += 32) {
-                            const px = LifeCore.wrap(tx), py = LifeCore.wrap(ty);
-                            const t = store.tile((py >> 5) * TILE_COLS + (px >> 5));
-                            if (t) drawTile(t, tx, ty, x0, y0, x1, y1, vpX, vpY, cellPx);
+                if (tilesInView <= store.tileCount) {
+                    for (let ty = Math.floor(y0 / 32); ty * 32 <= y1; ty++) {
+                        for (let tx = Math.floor(x0 / 32); tx * 32 <= x1; tx++) {
+                            const t = store.tile(tx, ty);
+                            if (t) drawTile(t, tx * 32, ty * 32, x0, y0, x1, y1, vpX, vpY, cellPx);
                         }
                     }
                 } else {
-                    store.forEachTile((k, t) => {
-                        const ktx = k % TILE_COLS, kty = (k - ktx) / TILE_COLS;
-                        // Weltkoordinate der Kachel, auf die Kopie des Torus gelegt, die dem Bild am naechsten ist
-                        const wx = x0 + mod(ktx * 32 - COORD_OFFSET - x0 + 32, WORLD) - 32;
-                        const wy = y0 + mod(kty * 32 - COORD_OFFSET - y0 + 32, WORLD) - 32;
-                        if (wx > x1 || wy > y1) return;
+                    store.forEachTile((tx, ty, t) => {
+                        const wx = tx * 32, wy = ty * 32;
+                        if (wx > x1 || wy > y1 || wx + 31 < x0 || wy + 31 < y0) return;
                         drawTile(t, wx, wy, x0, y0, x1, y1, vpX, vpY, cellPx);
                     });
                 }

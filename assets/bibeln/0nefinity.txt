@@ -11973,7 +11973,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `normales-mandelbrot.html` (`pass()`, `render()`, `preview()`, `keepSnap()`, `zoomAt()`) und `tools/workers/normales-mandelbrot-worker.js` (`self.onmessage`, Nachricht `{id,w,row0,row1,x0,y0,s,k,maxit}`). hardwareConcurrency-1 (max. 8) Worker rechnen z <- k z² + c in 16-Zeilen-Bändern, Mitte zuerst, grober Durchgang (step 4) dann voll; Generationszähler, Snapshot-Canvas als Vorschau, Distanzschätzung `|z| ln|z| / |dz/dc|`, Kardioiden-/Bulb-Test, adaptive maxit nach Zoomtiefe. Ausgefeilt; Worker direkt kopierbar, für andere Pixelfunktionen nur den Rechenkern tauschen.
 
 ### Game of Life unbegrenzt im Worker
-`tools/life-core.js` (`CellStore`, `step()`, `wrap()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt 2^21 x 2^21 als Torus ohne Rand, Regeln 0..8 frei (Geburt aus 0 Nachbarn im Sichtfeld), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, Einstellungen in der URL. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`.
+`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn im Sichtfeld), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, Einstellungen in der URL. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`.
 
 ### Fallsand-Zellularautomat und DOM-Hindernisse
 `10sand.html` (`stepSand()`, `updateCell()`; `getUiScreenRects()`, `isCellFullyCoveredByUi()`, `clearSandUnderRect()`, `clearSandAlongRectPath()`): Fallsand auf Typed Arrays (`grid`, `glyph`, `velocity`, `obstacle`), wechselnde Scanrichtung, Hash-Zufall für die Diagonale, optionale Schwerkraft in m/s²; DOM-Rechtecke blockieren Zellen, Sand unter UI wird weggeräumt, auch entlang des Bewegungspfads. Ausgefeilt bzw. brauchbar, herauslösen.
@@ -48853,9 +48853,6 @@ game0f1ife.html
             }
         }
 
-        const { COORD_OFFSET, WORLD, TILE_COLS } = LifeCore;
-        const mod = (v, m) => ((v % m) + m) % m;
-
         function render() {
             const cellPx = config.cellSize * dpr;
             ensureGlyphAtlas(cellPx);
@@ -48880,22 +48877,17 @@ game0f1ife.html
                 // die Kacheln im Bild abfragen oder die lebenden Kacheln durchgehen.
                 const tilesInView = (Math.floor(x1 / 32) - Math.floor(x0 / 32) + 1) * (Math.floor(y1 / 32) - Math.floor(y0 / 32) + 1);
                 const store = state.cells;
-                const liveTiles = store.snapKeys.length + store.over.size;
-                if (tilesInView <= liveTiles) {
-                    for (let ty = Math.floor(y0 / 32) * 32; ty <= y1; ty += 32) {
-                        for (let tx = Math.floor(x0 / 32) * 32; tx <= x1; tx += 32) {
-                            const px = LifeCore.wrap(tx), py = LifeCore.wrap(ty);
-                            const t = store.tile((py >> 5) * TILE_COLS + (px >> 5));
-                            if (t) drawTile(t, tx, ty, x0, y0, x1, y1, vpX, vpY, cellPx);
+                if (tilesInView <= store.tileCount) {
+                    for (let ty = Math.floor(y0 / 32); ty * 32 <= y1; ty++) {
+                        for (let tx = Math.floor(x0 / 32); tx * 32 <= x1; tx++) {
+                            const t = store.tile(tx, ty);
+                            if (t) drawTile(t, tx * 32, ty * 32, x0, y0, x1, y1, vpX, vpY, cellPx);
                         }
                     }
                 } else {
-                    store.forEachTile((k, t) => {
-                        const ktx = k % TILE_COLS, kty = (k - ktx) / TILE_COLS;
-                        // Weltkoordinate der Kachel, auf die Kopie des Torus gelegt, die dem Bild am naechsten ist
-                        const wx = x0 + mod(ktx * 32 - COORD_OFFSET - x0 + 32, WORLD) - 32;
-                        const wy = y0 + mod(kty * 32 - COORD_OFFSET - y0 + 32, WORLD) - 32;
-                        if (wx > x1 || wy > y1) return;
+                    store.forEachTile((tx, ty, t) => {
+                        const wx = tx * 32, wy = ty * 32;
+                        if (wx > x1 || wy > y1 || wx + 31 < x0 || wy + 31 < y0) return;
                         drawTile(t, wx, wy, x0, y0, x1, y1, vpX, vpY, cellPx);
                     });
                 }
@@ -93734,29 +93726,28 @@ tools/life-core.js
  * Eine Generation rechnet 32 Zellen je Wortoperation (bit-sliced Nachbarzaehler).
  * Regeln: Geburt bei genau birthCount Nachbarn, Ueberleben bei survivalMin..survivalMax
  * (0 Nachbarn zaehlt mit), spontanes Leben, zufaelliger Tod, spontane Zellen im Sichtfeld.
- * Die Welt hat keinen Rand: 2^21 x 2^21 Zellen, die sich zu einem Torus schliessen.
- * Wer weit genug nach rechts geht, kommt links wieder an; das Ende ist der Anfang.
+ *
+ * Die Welt hat keinen Rand. Kacheln heissen nach ihrer Lage (tx, ty), zwei Zahlen statt einer
+ * gepackten, also passt jede Koordinate hinein, die JavaScript noch genau zaehlen kann:
+ * +-Number.MAX_SAFE_INTEGER. Dahinter beginnt nicht die Welt von vorn, dahinter hoert das Zaehlen auf;
+ * wer dort ankommt, bekommt einen Fehler, keinen stillen Verlust.
  * Laeuft im Worker (importScripts), im Hauptthread (script-Tag) und in Node (require).
  */
 (function (root) {
     'use strict';
 
-    const COORD_OFFSET = 0x100000;   // Koordinaten -2^20 .. 2^20, danach geht es von vorn los
-    const WORLD = 0x200000;          // Umfang der Welt in Zellen
-    const TILE_COLS = 0x10000;       // Kacheln je Zeile (2^21 / 32)
-    const TILE_MASK = TILE_COLS - 1;
+    // Groesste Kachelkoordinate, deren 32 Zellen alle noch sicher zaehlbar sind
+    const TILE_LIMIT = Math.floor(Number.MAX_SAFE_INTEGER / 32) - 1;
 
-    // Zellkoordinate -> Position 0 .. WORLD-1 (periodisch)
-    function wrap(v) {
-        v = (v + COORD_OFFSET) % WORLD;
-        return v < 0 ? v + WORLD : v;
+    function checkCell(x, y) {
+        if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
+            throw new RangeError(`life-core: Zelle ${x},${y} liegt jenseits des Zaehlbaren`);
+        }
     }
-
-    // Alte Zellschluessel (x+OFF) + (y+OFF)*2^21 <-> Koordinaten
-    function cellKey(x, y) { return (x + COORD_OFFSET) + (y + COORD_OFFSET) * 0x200000; }
-    function parseKey(key) {
-        const xo = key % 0x200000;
-        return [xo - COORD_OFFSET, Math.floor(key / 0x200000) - COORD_OFFSET];
+    function checkTile(tx, ty) {
+        if (tx > TILE_LIMIT || tx < -TILE_LIMIT || ty > TILE_LIMIT || ty < -TILE_LIMIT) {
+            throw new RangeError(`life-core: Kachel ${tx},${ty} liegt jenseits des Zaehlbaren`);
+        }
     }
 
     function popcount(v) {
@@ -93765,20 +93756,30 @@ tools/life-core.js
         return (((v + (v >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24;
     }
 
-    // Kachel-Schluessel aus Kachelkoordinaten (tx, ty >= 0)
-    function tileKey(tx, ty) { return ty * TILE_COLS + tx; }
+    // Kachelkarte: ty -> (tx -> Zeilen)
+    function mapGet(m, tx, ty) {
+        const row = m.get(ty);
+        return row === undefined ? undefined : row.get(tx);
+    }
+    function mapSet(m, tx, ty, t) {
+        let row = m.get(ty);
+        if (row === undefined) { row = new Map(); m.set(ty, row); }
+        row.set(tx, t);
+    }
 
     /**
-     * Zellmenge. Zwei Schichten: unveraenderlicher Schnappschuss (sortierte Kachelschluessel + Daten,
-     * ohne Aufbaukosten aus einer Worker-Nachricht uebernehmbar) und ein Ueberlagerungs-Map fuer Aenderungen.
+     * Zellmenge. Zwei Schichten: unveraenderlicher Schnappschuss (nach (ty, tx) sortierte Kachellagen
+     * + Daten, ohne Aufbaukosten aus einer Worker-Nachricht uebernehmbar) und eine Ueberlagerung fuer Aenderungen.
+     * snapKeys: Float64Array [ty0, tx0, ty1, tx1, ...].
      */
     class CellStore {
         constructor() {
-            this.snapKeys = new Uint32Array(0);
+            this.snapKeys = new Float64Array(0);
             this.snapData = new Uint32Array(0);
-            this.over = new Map();        // tileKey -> Uint32Array(32), ersetzt die Schnappschuss-Kachel
+            this.over = new Map();        // ty -> Map(tx -> Uint32Array(32)), ersetzt die Schnappschuss-Kachel
+            this.overCount = 0;
             this.size = 0;
-            this._ck = -1; this._ct = null;   // Einzel-Cache fuer has()
+            this._cx = NaN; this._cy = NaN; this._ct = null;   // Einzel-Cache fuer tile()
         }
 
         static fromSnapshot(snap) {
@@ -93789,98 +93790,101 @@ tools/life-core.js
             return s;
         }
 
-        _find(k) {
+        get tileCount() { return this.snapKeys.length / 2 + this.overCount; }
+
+        _find(tx, ty) {
             const keys = this.snapKeys;
-            let lo = 0, hi = keys.length - 1;
+            let lo = 0, hi = keys.length / 2 - 1;
             while (lo <= hi) {
                 const mid = (lo + hi) >>> 1;
-                const v = keys[mid];
-                if (v === k) return mid;
-                if (v < k) lo = mid + 1; else hi = mid - 1;
+                const vy = keys[mid * 2], vx = keys[mid * 2 + 1];
+                if (vy === ty && vx === tx) return mid;
+                if (vy < ty || (vy === ty && vx < tx)) lo = mid + 1; else hi = mid - 1;
             }
             return -1;
         }
 
         // Kachelzeilen lesen (ohne Kopie), null wenn leer
-        tile(k) {
-            if (k === this._ck) return this._ct;
-            let t = this.over.get(k);
+        tile(tx, ty) {
+            if (tx === this._cx && ty === this._cy) return this._ct;
+            let t = mapGet(this.over, tx, ty);
             if (t === undefined) {
-                const i = this._find(k);
+                const i = this._find(tx, ty);
                 t = i < 0 ? null : this.snapData.subarray(i * 32, i * 32 + 32);
             }
-            this._ck = k; this._ct = t;
+            this._cx = tx; this._cy = ty; this._ct = t;
             return t;
         }
 
         has(x, y) {
-            const px = wrap(x), py = wrap(y);
-            const t = this.tile(tileKey(px >> 5, py >> 5));
-            return t !== null && (t[py & 31] >>> (px & 31) & 1) === 1;
+            const tx = Math.floor(x / 32), ty = Math.floor(y / 32);
+            const t = this.tile(tx, ty);
+            return t !== null && (t[y - ty * 32] >>> (x - tx * 32) & 1) === 1;
         }
 
         // Kachel zum Schreiben holen (Kopie in die Ueberlagerung)
-        _writable(k, create) {
-            let t = this.over.get(k);
+        _writable(tx, ty, create) {
+            let t = mapGet(this.over, tx, ty);
             if (t !== undefined) return t;
-            const i = this._find(k);
+            const i = this._find(tx, ty);
             if (i < 0) {
                 if (!create) return null;
                 t = new Uint32Array(32);
             } else {
                 t = this.snapData.slice(i * 32, i * 32 + 32);
             }
-            this.over.set(k, t);
-            this._ck = -1;
+            mapSet(this.over, tx, ty, t);
+            this.overCount++;
+            this._cx = NaN;
             return t;
         }
 
         add(x, y) {
-            const px = wrap(x), py = wrap(y);
-            const t = this._writable(tileKey(px >> 5, py >> 5), true);
-            const bit = 1 << (px & 31), r = py & 31;
+            checkCell(x, y);
+            const tx = Math.floor(x / 32), ty = Math.floor(y / 32);
+            const t = this._writable(tx, ty, true);
+            const bit = 1 << (x - tx * 32), r = y - ty * 32;
             if ((t[r] & bit) === 0) { t[r] |= bit; this.size++; }
         }
 
         delete(x, y) {
-            const px = wrap(x), py = wrap(y);
-            const k = tileKey(px >> 5, py >> 5);
             if (!this.has(x, y)) return;
-            const t = this._writable(k, false);
-            t[py & 31] &= ~(1 << (px & 31));
+            const tx = Math.floor(x / 32), ty = Math.floor(y / 32);
+            const t = this._writable(tx, ty, false);
+            t[y - ty * 32] &= ~(1 << (x - tx * 32));
             this.size--;
         }
 
         clear() {
-            this.snapKeys = new Uint32Array(0);
+            this.snapKeys = new Float64Array(0);
             this.snapData = new Uint32Array(0);
             this.over.clear();
+            this.overCount = 0;
             this.size = 0;
-            this._ck = -1; this._ct = null;
+            this._cx = NaN; this._ct = null;
         }
 
-        // alle nichtleeren Kacheln als Map tileKey -> Zeilen (Kopie nur fuer Ueberlagerung nicht noetig)
+        // alle Kacheln: fn(tx, ty, Zeilen)
         forEachTile(fn) {
-            const keys = this.snapKeys;
-            for (let i = 0; i < keys.length; i++) {
-                const k = keys[i];
-                if (this.over.has(k)) continue;
-                fn(k, this.snapData.subarray(i * 32, i * 32 + 32));
+            const keys = this.snapKeys, n = keys.length / 2;
+            for (let i = 0; i < n; i++) {
+                const ty = keys[i * 2], tx = keys[i * 2 + 1];
+                if (this.overCount !== 0 && mapGet(this.over, tx, ty) !== undefined) continue;
+                fn(tx, ty, this.snapData.subarray(i * 32, i * 32 + 32));
             }
-            for (const [k, t] of this.over) fn(k, t);
+            for (const [ty, row] of this.over) for (const [tx, t] of row) fn(tx, ty, t);
         }
 
-        // Alte Schluessel (nur fuer Tests / init)
-        keys() {
+        // alle lebenden Zellen als [x, y] (fuer Tests)
+        cells() {
             const out = [];
-            this.forEachTile((k, t) => {
-                const tx = k % TILE_COLS, ty = Math.floor(k / TILE_COLS);
+            this.forEachTile((tx, ty, t) => {
                 for (let r = 0; r < 32; r++) {
                     let w = t[r];
                     while (w !== 0) {
                         const c = 31 - Math.clz32(w & -w);
                         w &= w - 1;
-                        out.push(cellKey(tx * 32 + c - COORD_OFFSET, ty * 32 + r - COORD_OFFSET));
+                        out.push([tx * 32 + c, ty * 32 + r]);
                     }
                 }
             });
@@ -93889,21 +93893,26 @@ tools/life-core.js
 
         // Sortierter, uebertragbarer Schnappschuss ohne leere Kacheln
         snapshot() {
-            if (this.over.size === 0) return { keys: this.snapKeys.slice(), data: this.snapData.slice(), count: this.size };
+            if (this.overCount === 0) return { keys: this.snapKeys.slice(), data: this.snapData.slice(), count: this.size };
             const list = [];
-            this.forEachTile((k, t) => {
-                for (let r = 0; r < 32; r++) if (t[r] !== 0) { list.push(k); return; }
+            this.forEachTile((tx, ty, t) => {
+                for (let r = 0; r < 32; r++) if (t[r] !== 0) { list.push([ty, tx, t]); return; }
             });
-            list.sort((a, b) => a - b);
-            const keys = new Uint32Array(list.length);
-            const data = new Uint32Array(list.length * 32);
-            for (let i = 0; i < list.length; i++) {
-                keys[i] = list[i];
-                data.set(this.tile(list[i]), i * 32);
-            }
-            this._ck = -1;
-            return { keys, data, count: this.size };
+            return pack(list, this.size);
         }
+    }
+
+    // [[ty, tx, Zeilen], ...] -> sortierter Schnappschuss
+    function pack(list, count) {
+        list.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+        const keys = new Float64Array(list.length * 2);
+        const data = new Uint32Array(list.length * 32);
+        for (let i = 0; i < list.length; i++) {
+            keys[i * 2] = list[i][0];
+            keys[i * 2 + 1] = list[i][1];
+            data.set(list[i][2], i * 32);
+        }
+        return { keys, data, count };
     }
 
     // Zufallsmaske: jedes Bit mit Wahrscheinlichkeit p (geometrische Spruenge, ~p*1024 Zufallszahlen je Kachel)
@@ -93921,12 +93930,10 @@ tools/life-core.js
     }
 
     const ZERO = new Uint32Array(32);
+    const EMPTY_ROW = new Map();
     // Arbeitszeilen einer Kachel (je eine Zeile Rand oben/unten), einmal angelegt und wiederverwendet
     const MID = new Uint32Array(34), WEST = new Uint32Array(34), EAST = new Uint32Array(34);
     const SP_MASK = new Uint32Array(32), DIE_MASK = new Uint32Array(32);
-
-    // Nachbarkachel, die Welt schliesst sich an allen Seiten
-    function nbKey(tx, ty, dx, dy) { return ((ty + dy) & TILE_MASK) * TILE_COLS + ((tx + dx) & TILE_MASK); }
 
     /**
      * Eine Generation. cfg: birthCount, survivalMin, survivalMax, spontaneousLife, randomDeath.
@@ -93943,99 +93950,103 @@ tools/life-core.js
         const survLo = Math.max(0, Math.ceil(smin)), survHi = Math.min(8, Math.floor(smax));
 
         // Arbeitsliste: lebende Kacheln und die Nachbarn, in die ein Randbit hineinwirkt
-        const live = new Map();
-        const work = new Set();
-        store.forEachTile((k, t) => {
+        const live = new Map();     // ty -> Map(tx -> Zeilen)
+        const work = new Map();     // ty -> Set(tx)
+        const want = (tx, ty) => {
+            let row = work.get(ty);
+            if (row === undefined) { row = new Set(); work.set(ty, row); }
+            row.add(tx);
+        };
+        store.forEachTile((tx, ty, t) => {
             let any = 0;
             for (let r = 0; r < 32; r++) any |= t[r];
             if (any === 0) return;
-            live.set(k, t);
-        });
-        for (const [k, t] of live) {
-            work.add(k);
-            const tx = k % TILE_COLS, ty = (k - tx) / TILE_COLS;
+            mapSet(live, tx, ty, t);
+            want(tx, ty);
             let left = 0, right = 0;
             for (let r = 0; r < 32; r++) { left |= t[r] & 1; right |= (t[r] >>> 31) & 1; }
-            if (left !== 0) work.add(nbKey(tx, ty, -1, 0));
-            if (right !== 0) work.add(nbKey(tx, ty, 1, 0));
-            if (t[0] !== 0) work.add(nbKey(tx, ty, 0, -1));
-            if (t[31] !== 0) work.add(nbKey(tx, ty, 0, 1));
-            if ((t[0] & 1) !== 0) work.add(nbKey(tx, ty, -1, -1));
-            if (((t[0] >>> 31) & 1) !== 0) work.add(nbKey(tx, ty, 1, -1));
-            if ((t[31] & 1) !== 0) work.add(nbKey(tx, ty, -1, 1));
-            if (((t[31] >>> 31) & 1) !== 0) work.add(nbKey(tx, ty, 1, 1));
-        }
+            if (left !== 0) want(tx - 1, ty);
+            if (right !== 0) want(tx + 1, ty);
+            if (t[0] !== 0) want(tx, ty - 1);
+            if (t[31] !== 0) want(tx, ty + 1);
+            if ((t[0] & 1) !== 0) want(tx - 1, ty - 1);
+            if (((t[0] >>> 31) & 1) !== 0) want(tx + 1, ty - 1);
+            if ((t[31] & 1) !== 0) want(tx - 1, ty + 1);
+            if (((t[31] >>> 31) & 1) !== 0) want(tx + 1, ty + 1);
+        });
         // Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht
         if (birthEq === 0 && viewport.cols > 0 && viewport.rows > 0) {
-            const x0 = wrap(Math.floor(viewport.x)) >> 5, y0 = wrap(Math.floor(viewport.y)) >> 5;
-            const nx = Math.min(TILE_COLS, Math.ceil(viewport.cols / 32) + 1);
-            const ny = Math.min(TILE_COLS, Math.ceil(viewport.rows / 32) + 1);
-            for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) work.add(nbKey(x0, y0, i, j));
+            const x0 = Math.floor(Math.floor(viewport.x) / 32), y0 = Math.floor(Math.floor(viewport.y) / 32);
+            const nx = Math.ceil(viewport.cols / 32) + 1, ny = Math.ceil(viewport.rows / 32) + 1;
+            for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) want(x0 + i, y0 + j);
         }
 
-        const result = new Map();
-        const get = (k) => live.get(k) || ZERO;
+        const result = [];          // [ty, tx, Zeilen]
         const needSp = pSp > 0, needDie = pDie > 0;
         let count = 0;
 
-        for (const k of work) {
-            const tx = k % TILE_COLS, ty = (k - tx) / TILE_COLS;
-            const C = get(k);
-            const N = get(nbKey(tx, ty, 0, -1)), S = get(nbKey(tx, ty, 0, 1));
-            const Wt = get(nbKey(tx, ty, -1, 0)), Et = get(nbKey(tx, ty, 1, 0));
-            const NW = get(nbKey(tx, ty, -1, -1)), NE = get(nbKey(tx, ty, 1, -1));
-            const SW = get(nbKey(tx, ty, -1, 1)), SE = get(nbKey(tx, ty, 1, 1));
+        for (const [ty, cols] of work) {
+            checkTile(0, ty);
+            const rowN = live.get(ty - 1) || EMPTY_ROW, rowC = live.get(ty) || EMPTY_ROW, rowS = live.get(ty + 1) || EMPTY_ROW;
+            for (const tx of cols) {
+                checkTile(tx, 0);
+                const C = rowC.get(tx) || ZERO;
+                const N = rowN.get(tx) || ZERO, S = rowS.get(tx) || ZERO;
+                const Wt = rowC.get(tx - 1) || ZERO, Et = rowC.get(tx + 1) || ZERO;
+                const NW = rowN.get(tx - 1) || ZERO, NE = rowN.get(tx + 1) || ZERO;
+                const SW = rowS.get(tx - 1) || ZERO, SE = rowS.get(tx + 1) || ZERO;
 
-            // Zeile i (= r + 1, r von -1 bis 32): mitte, Wert der Zelle links (WEST), rechts (EAST)
-            for (let i = 0; i < 34; i++) {
-                const r = i - 1;
-                let m, wl, er;
-                if (r < 0) { m = N[31]; wl = NW[31]; er = NE[31]; }
-                else if (r > 31) { m = S[0]; wl = SW[0]; er = SE[0]; }
-                else { m = C[r]; wl = Wt[r]; er = Et[r]; }
-                MID[i] = m;
-                WEST[i] = (m << 1) | (wl >>> 31);
-                EAST[i] = (m >>> 1) | ((er & 1) << 31);
-            }
-
-            const out = new Uint32Array(32);
-            let any = 0;
-            if (needSp) randomMask(SP_MASK, pSp, rng);
-            if (needDie) randomMask(DIE_MASK, pDie, rng);
-            for (let r = 0; r < 32; r++) {
-                const u = r, m = r + 1, d = r + 2;
-                // Zeilensumme oben (3 Bits), unten (3 Bits), mitte (2 Bits)
-                const a = WEST[u], b = MID[u], c = EAST[u];
-                const s1 = a ^ b ^ c, c1 = (a & b) | (c & (a ^ b));
-                const e = WEST[d], f = MID[d], g = EAST[d];
-                const s2 = e ^ f ^ g, c2 = (e & f) | (g & (e ^ f));
-                const h = WEST[m], i2 = EAST[m];
-                const s3 = h ^ i2, c3 = h & i2;
-                const n0 = s1 ^ s2 ^ s3;
-                const k1 = (s1 & s2) | (s3 & (s1 ^ s2));
-                const uu = c1 ^ c2, vv = c3 ^ k1;
-                const n1 = uu ^ vv;
-                const x1 = c1 & c2, x2 = c3 & k1, x3 = uu & vv;
-                const n2 = x1 ^ x2 ^ x3;
-                const n3 = x1 & x2;
-                const alive = MID[m];
-                const any1 = n0 | n1 | n2 | n3;
-                const nn0 = ~n0, nn1 = ~n1, nn2 = ~n2, nn3 = ~n3;
-                let born = 0, surv = 0;
-                for (let q = 0; q <= 8; q++) {
-                    const eq = ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
-                    if (q === birthEq) born = eq;
-                    if (q >= survLo && q <= survHi) surv |= eq;
+                // Zeile i (= r + 1, r von -1 bis 32): mitte, Wert der Zelle links (WEST), rechts (EAST)
+                for (let i = 0; i < 34; i++) {
+                    const r = i - 1;
+                    let m, wl, er;
+                    if (r < 0) { m = N[31]; wl = NW[31]; er = NE[31]; }
+                    else if (r > 31) { m = S[0]; wl = SW[0]; er = SE[0]; }
+                    else { m = C[r]; wl = Wt[r]; er = Et[r]; }
+                    MID[i] = m;
+                    WEST[i] = (m << 1) | (wl >>> 31);
+                    EAST[i] = (m >>> 1) | ((er & 1) << 31);
                 }
-                let will = (alive & surv) | (~alive & born);
-                if (needSp) will |= SP_MASK[r] & (alive | any1);
-                if (needDie) will &= ~(DIE_MASK[r] & (any1 | alive));
-                out[r] = will;
-                any |= will;
-            }
-            if (any !== 0) {
-                result.set(k, out);
-                for (let r = 0; r < 32; r++) count += popcount(out[r]);
+
+                const out = new Uint32Array(32);
+                let any = 0;
+                if (needSp) randomMask(SP_MASK, pSp, rng);
+                if (needDie) randomMask(DIE_MASK, pDie, rng);
+                for (let r = 0; r < 32; r++) {
+                    const u = r, m = r + 1, d = r + 2;
+                    // Zeilensumme oben (3 Bits), unten (3 Bits), mitte (2 Bits)
+                    const a = WEST[u], b = MID[u], c = EAST[u];
+                    const s1 = a ^ b ^ c, c1 = (a & b) | (c & (a ^ b));
+                    const e = WEST[d], f = MID[d], g = EAST[d];
+                    const s2 = e ^ f ^ g, c2 = (e & f) | (g & (e ^ f));
+                    const h = WEST[m], i2 = EAST[m];
+                    const s3 = h ^ i2, c3 = h & i2;
+                    const n0 = s1 ^ s2 ^ s3;
+                    const k1 = (s1 & s2) | (s3 & (s1 ^ s2));
+                    const uu = c1 ^ c2, vv = c3 ^ k1;
+                    const n1 = uu ^ vv;
+                    const x1 = c1 & c2, x2 = c3 & k1, x3 = uu & vv;
+                    const n2 = x1 ^ x2 ^ x3;
+                    const n3 = x1 & x2;
+                    const alive = MID[m];
+                    const any1 = n0 | n1 | n2 | n3;
+                    const nn0 = ~n0, nn1 = ~n1, nn2 = ~n2, nn3 = ~n3;
+                    let born = 0, surv = 0;
+                    for (let q = 0; q <= 8; q++) {
+                        const eq = ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
+                        if (q === birthEq) born = eq;
+                        if (q >= survLo && q <= survHi) surv |= eq;
+                    }
+                    let will = (alive & surv) | (~alive & born);
+                    if (needSp) will |= SP_MASK[r] & (alive | any1);
+                    if (needDie) will &= ~(DIE_MASK[r] & (any1 | alive));
+                    out[r] = will;
+                    any |= will;
+                }
+                if (any !== 0) {
+                    result.push([ty, tx, out]);
+                    for (let r = 0; r < 32; r++) count += popcount(out[r]);
+                }
             }
         }
 
@@ -94043,25 +94054,26 @@ tools/life-core.js
         const total = viewport.cols * viewport.rows;
         const expected = Math.min(total * pSp, 1000);
         const actual = Math.floor(expected) + (rng() < (expected % 1) ? 1 : 0);
+        let born = null;            // nur angelegt, wenn wirklich spontan etwas entsteht
         for (let i = 0; i < actual; i++) {
             const col = Math.floor(rng() * viewport.cols);
             const row = Math.floor(rng() * viewport.rows);
-            const px = wrap(Math.floor(viewport.x + col)), py = wrap(Math.floor(viewport.y + row));
-            const k = tileKey(px >> 5, py >> 5);
-            let t = result.get(k);
-            if (t === undefined) { t = new Uint32Array(32); result.set(k, t); }
-            const bit = 1 << (px & 31), r = py & 31;
+            const x = Math.floor(viewport.x + col), y = Math.floor(viewport.y + row);
+            checkCell(x, y);
+            if (born === null) {
+                born = new Map();
+                for (const e of result) mapSet(born, e[1], e[0], e[2]);
+            }
+            const tx = Math.floor(x / 32), ty = Math.floor(y / 32);
+            let t = mapGet(born, tx, ty);
+            if (t === undefined) { t = new Uint32Array(32); mapSet(born, tx, ty, t); result.push([ty, tx, t]); }
+            const bit = 1 << (x - tx * 32), r = y - ty * 32;
             if ((t[r] & bit) === 0) { t[r] |= bit; count++; }
         }
-        const next = new CellStore();
-        const list = Array.from(result.keys()).sort((a, b) => a - b);
-        const keys = new Uint32Array(list.length), data = new Uint32Array(list.length * 32);
-        for (let i = 0; i < list.length; i++) { keys[i] = list[i]; data.set(result.get(list[i]), i * 32); }
-        next.snapKeys = keys; next.snapData = data; next.size = count;
-        return next;
+        return CellStore.fromSnapshot(pack(result, count));
     }
 
-    const api = { CellStore, step, cellKey, parseKey, wrap, COORD_OFFSET, WORLD, TILE_COLS };
+    const api = { CellStore, step, TILE_LIMIT };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.LifeCore = api;
 })(typeof self !== 'undefined' ? self : this);
