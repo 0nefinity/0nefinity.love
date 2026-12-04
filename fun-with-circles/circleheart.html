@@ -17,6 +17,11 @@
     canvas {
       display: block;
     }
+
+    /* Pinch gehoert dem Herz, nicht dem Browser (sonst zoomt der Browser die Seite, die Seite gleicht es aus, und rein zoomen bleibt unsichtbar) */
+    ._018-canvas {
+      touch-action: none;
+    }
   </style>
 </head>
 
@@ -289,12 +294,24 @@
     });
 
     // Drag → Deformation (Touch, nur 1 Finger)
+    // Kommt der zweite Finger dazu, war es ein Pinch: was der erste Finger bis dahin verformt hat, wird zurückgenommen.
+    // Rausgezoomt wirkt jeder Pixel 1/scale-fach, ohne das würde jeder Pinch-Versuch das Herz zur Nadel ziehen.
+    let touchStartShape = null;
     canvas.addEventListener('touchstart', (e) => {
       if (e.touches.length === 1) {
         isDragging = true;
         lastX = e.touches[0].clientX;
         lastY = e.touches[0].clientY;
         dragMode = detectDragMode(e.touches[0].clientX, e.touches[0].clientY);
+        touchStartShape = { top: deformationTop, bottom: deformationBottom, offX: fractalOffsetX, offY: fractalOffsetY };
+      } else if (isDragging && touchStartShape) {
+        deformationTop = touchStartShape.top;
+        deformationBottom = touchStartShape.bottom;
+        fractalOffsetX = touchStartShape.offX;
+        fractalOffsetY = touchStartShape.offY;
+        isDragging = false;
+        touchStartShape = null;
+        draw();
       }
     }, { passive: true });
 
@@ -553,16 +570,42 @@
       requestAnimationFrame(animate);
     }
 
+    function fillHistory() {
+      historyTop.fill(deformationTop);
+      historyBottom.fill(deformationBottom);
+      historyOffX.fill(fractalOffsetX);
+      historyOffY.fill(fractalOffsetY);
+    }
+
     // Fill arrays initially
-    historyTop.fill(deformationTop);
-    historyBottom.fill(deformationBottom);
-    historyOffX.fill(fractalOffsetX);
-    historyOffY.fill(fractalOffsetY);
+    fillHistory();
 
     animate();
 
     // Controls Panel
     const panel = Controls.createPanel({ position: 'left' });
+
+    // ↺ setzt auch zurück, was kein Regler ist: Verformung, Fraktal-Zentrum, Verzögerungs-Gedächtnis, Zoom.
+    // Die zurückgegebene Funktion ist das Rückgängig.
+    panel.addResetButton({
+      onClick: () => {
+        const was = { top: deformationTop, bottom: deformationBottom, offX: fractalOffsetX, offY: fractalOffsetY, scale: zoomState.scale };
+        deformationTop = deformationBottom = fractalOffsetX = fractalOffsetY = 0;
+        isDragging = false;
+        fillHistory();
+        zoomInstance.reset();
+        draw();
+        return () => {
+          deformationTop = was.top;
+          deformationBottom = was.bottom;
+          fractalOffsetX = was.offX;
+          fractalOffsetY = was.offY;
+          fillHistory();
+          zoomInstance.setView({ scale: was.scale, offsetX: 0, offsetY: 0 }, false);
+          draw();
+        };
+      }
+    });
 
     // --- BASIS SEKTION ---
     panel.beginSection('base');

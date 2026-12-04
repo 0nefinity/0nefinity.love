@@ -42523,6 +42523,11 @@ fun-with-circles/circleheart.html
     canvas {
       display: block;
     }
+
+    /* Pinch gehoert dem Herz, nicht dem Browser (sonst zoomt der Browser die Seite, die Seite gleicht es aus, und rein zoomen bleibt unsichtbar) */
+    ._018-canvas {
+      touch-action: none;
+    }
   </style>
 </head>
 
@@ -42795,12 +42800,24 @@ fun-with-circles/circleheart.html
     });
 
     // Drag → Deformation (Touch, nur 1 Finger)
+    // Kommt der zweite Finger dazu, war es ein Pinch: was der erste Finger bis dahin verformt hat, wird zurückgenommen.
+    // Rausgezoomt wirkt jeder Pixel 1/scale-fach, ohne das würde jeder Pinch-Versuch das Herz zur Nadel ziehen.
+    let touchStartShape = null;
     canvas.addEventListener('touchstart', (e) => {
       if (e.touches.length === 1) {
         isDragging = true;
         lastX = e.touches[0].clientX;
         lastY = e.touches[0].clientY;
         dragMode = detectDragMode(e.touches[0].clientX, e.touches[0].clientY);
+        touchStartShape = { top: deformationTop, bottom: deformationBottom, offX: fractalOffsetX, offY: fractalOffsetY };
+      } else if (isDragging && touchStartShape) {
+        deformationTop = touchStartShape.top;
+        deformationBottom = touchStartShape.bottom;
+        fractalOffsetX = touchStartShape.offX;
+        fractalOffsetY = touchStartShape.offY;
+        isDragging = false;
+        touchStartShape = null;
+        draw();
       }
     }, { passive: true });
 
@@ -43059,16 +43076,42 @@ fun-with-circles/circleheart.html
       requestAnimationFrame(animate);
     }
 
+    function fillHistory() {
+      historyTop.fill(deformationTop);
+      historyBottom.fill(deformationBottom);
+      historyOffX.fill(fractalOffsetX);
+      historyOffY.fill(fractalOffsetY);
+    }
+
     // Fill arrays initially
-    historyTop.fill(deformationTop);
-    historyBottom.fill(deformationBottom);
-    historyOffX.fill(fractalOffsetX);
-    historyOffY.fill(fractalOffsetY);
+    fillHistory();
 
     animate();
 
     // Controls Panel
     const panel = Controls.createPanel({ position: 'left' });
+
+    // ↺ setzt auch zurück, was kein Regler ist: Verformung, Fraktal-Zentrum, Verzögerungs-Gedächtnis, Zoom.
+    // Die zurückgegebene Funktion ist das Rückgängig.
+    panel.addResetButton({
+      onClick: () => {
+        const was = { top: deformationTop, bottom: deformationBottom, offX: fractalOffsetX, offY: fractalOffsetY, scale: zoomState.scale };
+        deformationTop = deformationBottom = fractalOffsetX = fractalOffsetY = 0;
+        isDragging = false;
+        fillHistory();
+        zoomInstance.reset();
+        draw();
+        return () => {
+          deformationTop = was.top;
+          deformationBottom = was.bottom;
+          fractalOffsetX = was.offX;
+          fractalOffsetY = was.offY;
+          fillHistory();
+          zoomInstance.setView({ scale: was.scale, offsetX: 0, offsetY: 0 }, false);
+          draw();
+        };
+      }
+    });
 
     // --- BASIS SEKTION ---
     panel.beginSection('base');
@@ -78825,7 +78868,18 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      ro = new ResizeObserver(resize);
+      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
+      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
+      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
+      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
+      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
+      ro = new ResizeObserver(function () {
+        var pw = canvasEl.width, ph = canvasEl.height;
+        resize();
+        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
+          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
+        }
+      });
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -82877,7 +82931,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '', letzterStand = '', diagBis = {};
+  let letzterDiag = '';
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -82905,25 +82959,8 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
-    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
-    if (typeof d === 'object' && typeof d.text === 'string') {
-      const neu = (liste, feld) => {
-        if (!Array.isArray(liste)) return;
-        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
-        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
-      };
-      neu(d.rahmen, 'rahmen');
-      neu(d.ereignisse, 'ereignisse');
-      const stand = {};
-      if (d.fahrt) stand.fahrt = d.fahrt;
-      if (d.turm) stand.turm = d.turm;
-      if (Object.keys(stand).length) {
-        const st = JSON.stringify(stand);
-        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
-      }
-      d = { text: d.text };
-    }
+    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
+    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -82948,7 +82985,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);
