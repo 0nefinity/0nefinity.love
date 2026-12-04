@@ -41774,7 +41774,7 @@ fun-with-circles/ein Kreis ist Rund
 
 1: ja wirklich?
 
-0: ja wirklich.
+0: ja wirklich. 
 
 1: wie rund denn?
 
@@ -41793,6 +41793,8 @@ fun-with-circles/ein Kreis ist Rund
 0: hier in Zahlen: 3,1415...
 
 1: lol
+
+0: 101
 --------------------
 
 fun-with-circles/einst-rannte-ein-punkt-im-kreis-niceglitch.html
