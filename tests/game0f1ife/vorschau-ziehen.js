@@ -1,12 +1,13 @@
 // game0f1ife: Mustervorschau am Handy verschieben und drehen (Playwright). Aufruf:
 //   node tests/game0f1ife/vorschau-ziehen.js [baseUrl]   (Standard http://127.0.0.1:9137, z. B. tests/lib/serve.js)
 // Handy (Touch, 412 px):
-// 1. Erstes Tippen zeigt die Vorschau und den Drehknopf.
+// 1. Erstes Tippen zeigt die Vorschau.
 // 2. Ziehen, das auf der Vorschau beginnt, schiebt die Vorschau; die Welt (Viewport) bleibt stehen, nichts wird gesetzt.
 // 3. Ziehen neben der Vorschau verschiebt weiter die Welt.
-// 4. Drehknopf dreht um 90 Grad, setzt nichts; erneutes Antippen des Musterknopfs dreht weiter.
-// 5. Tippen auf die Vorschau setzt das Muster an der verschobenen Stelle; danach ist der Drehknopf weg.
-// Desktop: die Vorschau folgt der Maus, der Drehknopf erscheint dort nicht.
+// 4. Erneutes Antippen des Musterknopfs dreht um 90 Grad, setzt nichts, und das Bild im Knopf dreht sich mit
+//    (immer vorwaerts); ein anderes Muster waehlen stellt den alten Knopf wieder gerade. Kein eigener Drehknopf.
+// 5. Tippen auf die Vorschau setzt das Muster an der verschobenen Stelle.
+// Desktop: die Vorschau folgt der Maus; R dreht und der Knopf dreht mit; kuratierte Knoepfe drehen ebenso.
 // OUT_DIR: Screenshots je Schritt.
 const path = require('path');
 const { chromium, devices } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
@@ -44,12 +45,14 @@ async function drag(p, cdp, x0, y0, x1, y1, steps = 8) {
 const view = (p) => g(p, () => ({ ...window.game0f1ife.state.viewport }));
 const anchor = (p) => g(p, () => window.game0f1ife.state.touchAnchor);
 const count = (p) => g(p, () => window.game0f1ife.state.cells.size);
-const btn = (p) => g(p, () => {
-    const b = document.querySelector('.life-rotate-btn');
-    if (!b || b.hidden) return null;
-    const r = b.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width };
-});
+const rotBtn = (p) => g(p, () => document.querySelector('.life-rotate-btn') !== null);
+// Drehung des Bildes im Knopf mit diesem Titel, in Grad (nach dem Ende der Animation)
+const spin = (p, title) => g(p, (title) => {
+    const b = [...document.querySelectorAll('.ctrl-pattern-btn')].find(b => b.title === title);
+    const m = /rotate\((-?\d+)deg\)/.exec(b.firstElementChild.style.transform || '');
+    return m ? Number(m[1]) : 0;
+}, title);
+const tapBtn = (p, title) => g(p, (title) => [...document.querySelectorAll('.ctrl-pattern-btn')].find(b => b.title === title).click(), title);
 
 (async () => {
     const browser = await chromium.launch();
@@ -59,13 +62,11 @@ const btn = (p) => g(p, () => {
     const p = await open(mctx);
     const cdp = await mctx.newCDPSession(p);
     await g(p, () => [...document.querySelectorAll('.ctrl-pattern-btn')].find(b => b.title === 'Glider').click());
-    check('vor dem ersten Tippen kein Drehknopf', (await btn(p)) === null);
     await p.touchscreen.tap(150, 200);
     await settle(p);
     const a0 = await anchor(p);
     check('erstes Tippen: Vorschau steht', a0 !== null, JSON.stringify(a0));
-    const b0 = await btn(p);
-    check('Drehknopf sichtbar', b0 !== null && b0.w >= 36, JSON.stringify(b0));
+    check('kein eigener Drehknopf', !(await rotBtn(p)));
     await shot(p, 'vorschau-1-tippen');
 
     // 2. Vorschau ziehen
@@ -76,8 +77,6 @@ const btn = (p) => g(p, () => {
     check('Ziehen auf der Vorschau verschiebt die Vorschau', a1 && a1.x === a0.x + 4 && a1.y === a0.y + 3, `${JSON.stringify(a0)} -> ${JSON.stringify(a1)}`);
     check('dabei bleibt die Welt stehen', v1.x === v0.x && v1.y === v0.y, `${JSON.stringify(v0)} -> ${JSON.stringify(v1)}`);
     check('dabei wird nichts gesetzt', (await count(p)) === n0);
-    const b1 = await btn(p);
-    check('Drehknopf wandert mit', b1 && Math.round(b1.x - b0.x) === Math.round(4 * cs) && Math.round(b1.y - b0.y) === Math.round(3 * cs), `${JSON.stringify(b0)} -> ${JSON.stringify(b1)}`);
     await shot(p, 'vorschau-2-gezogen');
 
     // 3. Ziehen neben der Vorschau verschiebt die Welt
@@ -86,15 +85,22 @@ const btn = (p) => g(p, () => {
     check('Ziehen daneben verschiebt die Welt', v2.x !== v1.x || v2.y !== v1.y, `${JSON.stringify(v1)} -> ${JSON.stringify(v2)}`);
     check('Vorschau bleibt an ihrer Weltzelle', a2.x === a1.x && a2.y === a1.y);
 
-    // 4. Drehen per Knopf und per Musterknopf
-    const b2 = await btn(p);
-    await p.touchscreen.tap(b2.x, b2.y);
+    // 4. Drehen per erneutem Antippen des Musterknopfs, das Bild im Knopf dreht mit
+    check('Knopfbild vorher gerade', (await spin(p, 'Glider')) === 0);
+    await tapBtn(p, 'Glider');
     await settle(p);
-    check('Drehknopf dreht um 90 Grad', (await g(p, () => window.game0f1ife.state.placementMode.rotation)) === 1);
-    check('Drehknopf setzt nichts', (await count(p)) === n0);
+    check('Musterknopf dreht um 90 Grad', (await g(p, () => window.game0f1ife.state.placementMode.rotation)) === 1);
+    check('Bild im Knopf steht auf 90 Grad', (await spin(p, 'Glider')) === 90, String(await spin(p, 'Glider')));
+    check('Drehen setzt nichts', (await count(p)) === n0);
+    check('Vorschau bleibt beim Drehen stehen', JSON.stringify(await anchor(p)) === JSON.stringify(a2));
     await shot(p, 'vorschau-3-gedreht');
-    await g(p, () => [...document.querySelectorAll('.ctrl-pattern-btn')].find(b => b.title === 'Glider').click());
-    check('Musterknopf dreht weiter', (await g(p, () => window.game0f1ife.state.placementMode.rotation)) === 2);
+    for (let i = 0; i < 3; i++) await tapBtn(p, 'Glider');
+    await settle(p);
+    check('viermal gedreht: Muster wieder auf 0', (await g(p, () => window.game0f1ife.state.placementMode.rotation)) === 0);
+    check('Knopf dreht immer vorwaerts (360, nicht zurueck auf 0)', (await spin(p, 'Glider')) === 360, String(await spin(p, 'Glider')));
+    await tapBtn(p, 'Glider');
+    await settle(p);
+    check('Musterknopf dreht weiter', (await g(p, () => window.game0f1ife.state.placementMode.rotation)) === 1);
 
     // 5. Tippen auf die Vorschau setzt dort
     const scr = await g(p, () => {
@@ -110,7 +116,6 @@ const btn = (p) => g(p, () => {
         return n;
     }, { a: a2 });
     check('an der verschobenen Stelle', at === 5, String(at));
-    check('danach kein Drehknopf', (await btn(p)) === null);
     await shot(p, 'vorschau-4-gesetzt');
     await mctx.close();
 
@@ -120,12 +125,34 @@ const btn = (p) => g(p, () => {
     await g(d, () => [...document.querySelectorAll('.ctrl-pattern-btn')].find(b => b.title === 'Glider').click());
     await d.mouse.move(700, 300);
     await settle(d);
-    check('Desktop: kein Drehknopf', (await btn(d)) === null);
+    check('Desktop: kein Drehknopf', !(await rotBtn(d)));
     const before = await g(d, () => window.game0f1ife.ghostAnchor && window.game0f1ife.ghostAnchor());
     await d.mouse.move(800, 400);
     await settle(d);
     const after = await g(d, () => window.game0f1ife.ghostAnchor && window.game0f1ife.ghostAnchor());
     check('Desktop: Vorschau folgt der Maus', before && after && (after.x !== before.x || after.y !== before.y), `${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
+    await d.keyboard.press('r');
+    await settle(d);
+    check('Desktop: R dreht', (await g(d, () => window.game0f1ife.state.placementMode.rotation)) === 1);
+    check('Desktop: R dreht das Bild im Knopf', (await spin(d, 'Glider')) === 90, String(await spin(d, 'Glider')));
+    // anderes Muster: alter Knopf wieder gerade, neuer gerade
+    const other = await g(d, () => [...document.querySelectorAll('.ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn')].map(b => b.title).find(t => t && t !== 'Glider' && t !== 'Zeichnen' && !document.querySelector('.ctrl-life-curated[title="' + t + '"]')));
+    await tapBtn(d, other);
+    await settle(d);
+    check('anderes Muster: alter Knopf wieder gerade', (await spin(d, 'Glider')) === 0, String(await spin(d, 'Glider')));
+    check('anderes Muster: Drehung 0', (await g(d, () => window.game0f1ife.state.placementMode.rotation)) === 0);
+    // kuratierter LifeWiki-Knopf: zweimal antippen dreht auch dort das Bild
+    await tapBtn(d, 'Herschel');
+    await d.waitForFunction(() => window.game0f1ife.state.placementMode && window.game0f1ife.state.placementMode.pattern.name === 'Herschel', null, { timeout: 10000 });
+    await tapBtn(d, 'Herschel');
+    await d.waitForFunction(() => window.game0f1ife.state.placementMode.rotation === 1, null, { timeout: 10000 });
+    await settle(d);
+    check('kuratierter Knopf dreht mit', (await spin(d, 'Herschel')) === 90, String(await spin(d, 'Herschel')));
+    check('kuratierter Knopf ist aktiv', await g(d, () => document.querySelector('.ctrl-life-curated[title="Herschel"]').classList.contains('active')));
+    if (OUT) await d.screenshot({ path: path.join(OUT, 'desktop-kuratiert-gedreht.png') });
+    await g(d, () => document.querySelector('.ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn').click());
+    await settle(d);
+    check('Abwaehlen: alle Knoepfe gerade', await g(d, () => [...document.querySelectorAll('.ctrl-pattern-btn canvas')].every(c => !c.style.transform)));
     await dctx.close();
 
     await browser.close();

@@ -48097,24 +48097,13 @@ game0f1ife.html
             cursor: none;
             touch-action: none;
         }
-        .life-rotate-btn {
-            position: fixed;
-            left: 0;
-            top: 0;
-            width: 40px;
-            height: 40px;
-            padding: 0;
-            display: grid;
-            place-items: center;
-            color: #fff;
-            background: rgba(0, 0, 0, 0.7);
-            border: 1px solid rgba(255, 255, 255, 0.5);
-            border-radius: 50%;
-            cursor: pointer;
-            touch-action: manipulation;
-            -webkit-tap-highlight-color: transparent;
+        /* Drehung des gewaehlten Musters zeigt sich im Knopf selbst */
+        .ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn canvas {
+            transition: transform 0.18s ease-out;
         }
-        .life-rotate-btn[hidden] { display: none; }
+        @media (prefers-reduced-motion: reduce) {
+            .ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn canvas { transition: none; }
+        }
     </style>
 </head>
 <body>
@@ -48504,7 +48493,7 @@ game0f1ife.html
             return (byRotation[mode.rotation] = cells.map(([dx, dy]) => [dx - offsetX, dy - offsetY]));
         }
 
-        // Umriss der Vorschau relativ zum Anker (fuer Greifen am Handy und den Drehknopf)
+        // Umriss der Vorschau relativ zum Anker (fuer Greifen am Handy)
         const boundsCache = new WeakMap();
         function patternBounds(mode) {
             let byRotation = boundsCache.get(mode.pattern);
@@ -48521,7 +48510,31 @@ game0f1ife.html
         function rotateSelection() {
             if (!state.placementMode) return;
             state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
+            // turns zaehlt ohne Modulo weiter: der Knopf dreht immer vorwaerts, nie 270° zurueck
+            state.placementMode.turns = (state.placementMode.turns || 0) + 1;
+            spinPatternButtons();
             touch();
+        }
+
+        // Das Bild im aktiven Musterknopf steht so, wie das Muster gleich gesetzt wird; alle anderen gerade.
+        // Erst nach dem laufenden Klick: Picker und Bibliothek setzen "active" um den Rueckruf herum neu.
+        function spinPatternButtons() { queueMicrotask(spinNow); }
+        function spinNow() {
+            const mode = state.placementMode;
+            for (const c of document.querySelectorAll('.ctrl-pattern-picker[data-key="pattern"] .ctrl-pattern-btn canvas')) {
+                const on = mode && c.parentElement.classList.contains('active');
+                const t = on ? `rotate(${(mode.turns || 0) * 90}deg)` : '';
+                if (c.style.transform === t) continue;
+                if (!on) {
+                    // zurueck auf gerade ohne Rueckwaerts-Wirbel
+                    c.style.transition = 'none';
+                    c.style.transform = t;
+                    void c.offsetWidth;
+                    c.style.transition = '';
+                } else {
+                    c.style.transform = t;
+                }
+            }
         }
 
         // Vorschau-Pfad: Zellen relativ zum Anker, waagrechte Laeufe zu einem Rechteck zusammengefasst
@@ -48762,40 +48775,6 @@ game0f1ife.html
                 drawCells(x0, y0, x1, y1, vpX, vpY, cellPx);
             }
             renderGhost(vpX, vpY, cellPx);
-            placeRotateButton();
-        }
-
-        // Drehknopf am Handy: sitzt oben rechts an der Vorschau, solange sie per Finger steht
-        const rotateBtn = document.createElement('button');
-        rotateBtn.type = 'button';
-        rotateBtn.className = 'life-rotate-btn';
-        rotateBtn.title = 'rotate';
-        rotateBtn.setAttribute('aria-label', 'rotate');
-        rotateBtn.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" ' +
-            'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-            '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>';
-        rotateBtn.hidden = true;
-        rotateBtn.addEventListener('click', (e) => { e.stopPropagation(); rotateSelection(); });
-        document.body.appendChild(rotateBtn);
-        let rotateBtnPos = '';
-        function placeRotateButton() {
-            const a = state.touchAnchor;
-            if (!state.placementMode || !a || mouseScreenPos) {
-                if (!rotateBtn.hidden) { rotateBtn.hidden = true; rotateBtnPos = ''; }
-                return;
-            }
-            const b = patternBounds(state.placementMode);
-            const size = 40, gap = 8;
-            const right = (a.x + b.maxX + 1 - state.viewport.x) * config.cellSize;
-            const top = (a.y + b.minY - state.viewport.y) * config.cellSize;
-            const x = Math.round(Math.min(Math.max(right + gap, gap), cssW - size - gap));
-            const y = Math.round(Math.min(Math.max(top - size - gap, gap), cssH - size - gap));
-            const pos = x + ',' + y;
-            if (pos !== rotateBtnPos) {
-                rotateBtn.style.transform = `translate(${x}px, ${y}px)`;
-                rotateBtnPos = pos;
-            }
-            if (rotateBtn.hidden) rotateBtn.hidden = false;
         }
 
         // Zellen einzeln als Symbol (ab 2 Geraetepixeln je Zelle)
@@ -49193,11 +49172,12 @@ game0f1ife.html
         function choosePattern(pattern) {
             // dasselbe Muster noch einmal antippen dreht es (am Handy gibt es kein R)
             if (pattern && state.placementMode && state.placementMode.pattern.id === pattern.id) {
-                state.placementMode.rotation = (state.placementMode.rotation + 1) % 4;
-            } else {
-                state.placementMode = pattern ? { pattern, rotation: 0 } : null;
-                state.touchAnchor = null;
+                rotateSelection();
+                return;
             }
+            state.placementMode = pattern ? { pattern, rotation: 0, turns: 0 } : null;
+            state.touchAnchor = null;
+            spinPatternButtons();
             touch();
         }
 
