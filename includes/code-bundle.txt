@@ -12416,6 +12416,9 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 ### Jedes Element unendlich wiederholen
 `B1bli0thek/kern.js` (`InfElement`): Web-Component-Basis, die Kopien eines beliebigen Elements auf einen gekrümmten, skalierten Pfad legt (Fluchtpunkt, Bogen, Spirale), mit Gesten (ziehen, zwei Finger krümmen/spreizen, Rad, Tasten), Zustand als Attribute und Ereignis `inf-change`; neues Element = eine Datei mit `baueKopie(i)`, Liste in `B1bli0thek/alle.js`; ab der zweiten Periode nur noch gespiegelt: ein Schnappschuss der echten Kopie (SVG-`foreignObject` als Textur-Array mit Mipmaps), per WebGL2-Instancing an Zehntausende Orte gezeichnet (`B1bli0thek/faltung.js`), Kopienzahl geregelt nach gemessenem Bildtakt statt Pauschale; periodische Pfade in geschlossener Form im Vertex-Shader (Ort aus Instanz-Nummer, nur das sichtbare Fenster, Kreis mod 360°), deckungsgleicher Stapel per Fragment-Shader als 1−(1−a)ᵐ bis m = ∞. Brauchbar.
 
+### Life-GPU: Subgruppen-Kern und Aktivitätsmaske
+`tools/life-gpu.js`: Standardkern mit `subgroupShuffle` (Randzellen zwischen Nachbarn ohne Workgroup-Speicher, laute Warnung und Rückfall ohne Subgruppen), dazu Aktivitätsmaske: eine Kachel wird übersprungen, wenn sie und ihre 8 Nachbarn im vorigen Durchgang mit derselben Regelfolge unverändert waren (doppelt gepufferte Flags, bei Eingriff/Laden/Wachsen/Regelwechsel ungültig; bei dichten Feldern, über 97 % berechnete Kacheln, schaltet sie sich selbst ab und prüft nach 600 Läufen neu). Roh (Zellupdates/s) und wirksam (Zellgenerationen/s) werden getrennt gemessen, nie vermischt; Fuzz gegen die Referenz in `tests/life-gpu/run.js` (`runMask`). Gemessen auf RTX 3070 (Netzbetrieb): dicht roh 2,7e12, dünn wirksam ca. 8-9e12. Brauchbar.
+
 1c0de.html
 <!DOCTYPE html>
 <html lang="de">
@@ -97267,7 +97270,7 @@ tools/life-gpu.js
     const WGSL_COMMON = `
 struct P {
   wd: u32, hd: u32, oxLo: u32, oyLo: u32,
-  bm: i32, sm: i32, unused: i32, flags: u32,
+  bm: i32, sm: i32, mk: u32, flags: u32,
   thrSp: u32, thrDie: u32, keySp: u32, keyDie: u32,
   winX0: i32, winX1: i32, winY0: i32, winY1: i32,
   actual: u32, cx0: i32, cy0: i32, cols: u32,
@@ -97469,20 +97472,45 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3
         const orOf = (mask) => { const t = []; for (let q = 0; q < 9; q++) if ((mask >> q) & 1) t.push(eq(q)); return t.length ? t.join(' | ') : '0u'; };
         return { need3: true, code: `let born = ${orOf(bm & ~1)}; let surv = ${orOf(sm)}; let nx = (m & surv) | (~m & born);` };
     }
-    function fastWgsl(seq, R, WX) {
+    // mask: Aktivitaetsmaske je Kachel (Workgroup); nur mit Subgroups (Workgroup = ein Subgroup). Kachel ueberspringen, wenn sie und alle 8
+    // Nachbarkacheln im Durchgang davor unveraendert blieben (Ergebnis nach K Generationen gleich Eingabe; bei geradem K auch Blinker). Beide
+    // Puffer sind auf so einer Kachel gleich, also muss nichts kopiert werden. fl[0] zaehlt gerechnete Kacheln, ab fl[2] zwei Haelften je NT Flags.
+    function fastWgsl(seq, R, WX, sg, G, mask) {
+        G = sg ? (G || 1) : 1;
+        mask = !!(mask && sg && G === 1);
         const K = seq.length, H = R + 2 * K, SW = WX + 2;
         const L = [];
         L.push('@group(0) @binding(1) var<storage, read> src: array<u32>;');
         L.push('@group(0) @binding(2) var<storage, read_write> dst: array<u32>;');
-        L.push(`var<workgroup> sh: array<u32, ${2 * H * SW}>;`);
-        L.push(`@compute @workgroup_size(${WX})`);
-        L.push('fn main(@builtin(local_invocation_index) tx: u32, @builtin(workgroup_id) wg: vec3<u32>) {');
+        if (!sg) L.push(`var<workgroup> sh: array<u32, ${2 * H * SW}>;`);
+        if (mask) { L.push('@group(0) @binding(3) var<storage, read_write> fl: array<atomic<u32>>;'); L.push('var<workgroup> wact: u32;'); }
+        L.push(`@compute @workgroup_size(${WX * G})`);
+        L.push('fn main(@builtin(local_invocation_index) ti: u32, @builtin(workgroup_id) wg: vec3<u32>) {');
+        if (mask) {
+            L.push(`  let nwx = (p.wd + ${WX - 3}u) / ${WX - 2}u;`);
+            L.push(`  let nwy = (p.hd + ${R - 1}u) / ${R}u;`);
+            L.push('  let hc = (p.mk >> 2u) & 1u; let fb = 2u + hc * nwx * nwy; let fp = 2u + (1u - hc) * nwx * nwy; let tid = wg.y * nwx + wg.x;');
+            L.push('  if (ti == 0u) {');
+            L.push('    var act = 1u;');
+            L.push('    if ((p.mk & 2u) != 0u) {');
+            L.push('      act = 0u;');
+            L.push('      for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {');
+            L.push('        let ny = i32(wg.y) + dy; let nx = i32(wg.x) + dx;');
+            L.push('        if (ny >= 0 && nx >= 0 && ny < i32(nwy) && nx < i32(nwx)) { act |= atomicLoad(&fl[fp + u32(ny) * nwx + u32(nx)]); }');
+            L.push('      } }');
+            L.push('    }');
+            L.push('    wact = act;');
+            L.push('  }');
+            L.push('  if (workgroupUniformLoad(&wact) == 0u) { if (ti == 0u) { atomicStore(&fl[fb + tid], 0u); } return; }');
+            L.push('  if (ti == 0u) { atomicAdd(&fl[0], 1u); }');
+        }
         L.push(`  let X0 = i32(wg.x) * ${WX - 2} - 1;`);
-        L.push(`  let Y0 = i32(wg.y) * ${R} - ${K};`);
+        L.push(`  let tx = ti & ${WX - 1}u;`);
+        L.push(`  let Y0 = i32(wg.y * ${G}u + (ti >> ${Math.log2(WX)}u)) * ${R} - ${K};`);
         L.push('  let gx = X0 + i32(tx);');
         L.push('  let colok = gx >= 0 && gx < i32(p.wd);');
         L.push(`  let edge = X0 < 0 || X0 + ${WX} > i32(p.wd) || Y0 < 0 || Y0 + ${H} > i32(p.hd);`);
-        L.push(`  for (var q = tx; q < ${2 * H}u; q += ${WX}u) { sh[q * ${SW}u] = 0u; sh[q * ${SW}u + ${WX + 1}u] = 0u; }`);
+        if (!sg) L.push(`  for (var q = tx; q < ${2 * H}u; q += ${WX}u) { sh[q * ${SW}u] = 0u; sh[q * ${SW}u + ${WX + 1}u] = 0u; }`);
         for (let j = 0; j < H; j++) L.push(`  var a${j}: u32 = 0u;`);
         L.push('  if (colok) {');
         L.push('    let gu = u32(gx);');
@@ -97492,10 +97520,10 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3
             const lo = s - 1, hi = H - s, base = (s & 1) * H;
             const ex = fastRuleExpr(seq[s - 1].bm, seq[s - 1].sm);
             L.push(`  { // Generation ${s}`);
-            for (let i = lo; i <= hi; i++) L.push(`    sh[${(base + i) * SW}u + tx + 1u] = a${i};`);
-            L.push('    workgroupBarrier();');
+            if (!sg) { for (let i = lo; i <= hi; i++) L.push(`    sh[${(base + i) * SW}u + tx + 1u] = a${i};`); L.push('    workgroupBarrier();'); }
             for (let i = lo; i <= hi; i++) {
-                L.push(`    let l${i} = sh[${(base + i) * SW}u + tx]; let r${i} = sh[${(base + i) * SW}u + tx + 2u];`);
+                if (sg) L.push(`    let l${i} = subgroupShuffleUp(a${i}, 1u); let r${i} = subgroupShuffleDown(a${i}, 1u);`);
+                else L.push(`    let l${i} = sh[${(base + i) * SW}u + tx]; let r${i} = sh[${(base + i) * SW}u + tx + 2u];`);
                 L.push(`    let sl${i} = (a${i} << 1u) | (l${i} >> 31u); let sr${i} = (a${i} >> 1u) | (r${i} << 31u);`);
                 L.push(`    let x${i} = sl${i} ^ sr${i}; let p${i} = sl${i} & sr${i}; let s${i} = x${i} ^ a${i}; let c${i} = p${i} | (a${i} & x${i});`);
             }
@@ -97516,13 +97544,16 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3
             L.push('    }');
             L.push('  }');
         }
+        if (mask) L.push('  var dif = 0u;');
         L.push(`  if (colok && tx >= 1u && tx <= ${WX - 2}u) {`);
         L.push('    let gu = u32(gx);');
-        for (let j = K; j < K + R; j++) L.push(`    { let y = Y0 + ${j}; if (y >= 0 && y < i32(p.hd)) { dst[u32(y) * p.wd + gu] = a${j}; } }`);
+        for (let j = K; j < K + R; j++) L.push(`    { let y = Y0 + ${j}; if (y >= 0 && y < i32(p.hd)) { dst[u32(y) * p.wd + gu] = a${j};${mask ? ` dif |= a${j} ^ src[u32(y) * p.wd + gu];` : ''} } }`);
         L.push('  }');
+        if (mask) L.push('  if (tx == 0u) { atomicStore(&fl[fb + tid], 0u); }\n  if (subgroupAny(dif != 0u) && tx == 0u) { atomicStore(&fl[fb + tid], 1u); }');
         L.push('}');
-        return WGSL_COMMON + L.join('\n');
+        return (sg ? 'enable subgroups;\n' : '') + WGSL_COMMON + L.join('\n');
     }
+
     const WGSL_SPRINKLE = WGSL_COMMON + `
 @group(0) @binding(2) var<storage, read_write> dst: array<atomic<u32>>;
 @compute @workgroup_size(64)
@@ -97647,10 +97678,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             if (!adapter) throw new Error('kein WebGPU-Adapter');
             const al = adapter.limits;
             const want = Math.min(MAX_WORDS * 4, al.maxStorageBufferBindingSize, al.maxBufferSize);
+            const ai = adapter.info || {};
+            const sgOk = adapter.features.has('subgroups') && ai.subgroupMinSize === 32 && ai.subgroupMaxSize === 32;
+            if (!sgOk) console.warn('life-gpu: Subgroups nicht nutzbar (Feature/Groesse 32 fehlt); schneller Kernel laeuft ueber den Workgroup-Speicher, langsamer');
             const device = await adapter.requestDevice({
                 requiredLimits: { maxStorageBufferBindingSize: want, maxBufferSize: want },
+                requiredFeatures: sgOk ? ['subgroups'] : [],
             });
-            return new LifeGpu(device, adapter, want / 4, onError || ((m) => { throw new Error(m); }));
+            const g = new LifeGpu(device, adapter, want / 4, onError || ((m) => { throw new Error(m); }));
+            g.subgroups = sgOk;
+            if (sgOk) g.fastCfg.sg = true;
+            return g;
         }
 
         constructor(device, adapter, capWords, onError) {
@@ -97665,6 +97703,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } },
                 { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
                 { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+                { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
             ] });
             this.bgl = bgl;
             const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
@@ -97676,7 +97715,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             this.fast = true;          // regelspezifischer Schnellweg (abschaltbar zum Vergleichen)
             this.pipe = { depth: 2, m: 48 };
             this.fastCfg = { K: 8, R: 32, WX: 32 };
+            this.subgroups = false;
             this.fastPipes = new Map();
+            this.mask = true;          // Aktivitaetsmaske (abschaltbar zum Vergleichen); wirkt nur mit Subgroups
+            this.flagBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+            this.flagCap = 64;          // Woerter
+            this.maskValid = false; this.maskKey = ''; this.maskPar = 0;
+            this.maskAutoOff = false; this.maskWin = { c: 0, t: 0 }; this.maskProbe = 0;   // Selbstabschaltung auf dichten Feldern, wo die Maske nur Kosten hat
+            this.maskStats = { computed: 0, total: 0 };   // gerechnete / mögliche Kacheln der schnellen Durchgaenge
             this.fastDispatches = 0;
             this.pSprinkle = mk(WGSL_SPRINKLE);
             this.pStats = mk(WGSL_STATS);
@@ -97689,7 +97735,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             this.i32 = new Int32Array(this.uniData);
             this.f32 = new Float32Array(this.uniData);
             this.statBuf = device.createBuffer({ size: 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
-            this.statReads = [0, 1, 2, 3].map(() => device.createBuffer({ size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
+            this.statReads = [0, 1, 2, 3].map(() => device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
             this.statRead = this.statReads[0]; this.statIdx = 0;
             this.bufs = null;       // [A, B]
             this.cur = 0;
@@ -97699,11 +97745,33 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             this.stepWords = 0;
         }
 
+        // Dispatch-Groesse des schnellen Kernels (passend zu fastWgsl)
+        fastGrid() {
+            const c = this.fastCfg, sg = !!c.sg && this.subgroups;
+            const cw = c.WX - 2;
+            return [Math.ceil(this.wd / cw), Math.ceil(this.hd / (c.R * (sg ? (c.G || 1) : 1)))];
+        }
+
+        _maskOn() { const c = this.fastCfg; return this.mask && !this.maskAutoOff && !!c.sg && this.subgroups && (c.G || 1) === 1; }
+        _fastKey(seq) {
+            const c = this.fastCfg, sg = !!c.sg && this.subgroups;
+            return seq.map(t => t.bm + ':' + t.sm).join(',') + '|' + c.R + '|' + c.WX + '|' + (sg ? 1 : 0) + '|' + (c.G || 1) + '|' + (this._maskOn() ? 1 : 0);
+        }
+        // Flag-Puffer fuer das aktuelle Raster (2 Haelften + Zaehler); Neuanlage macht die Maske ungueltig
+        _ensureFlags() {
+            const fg = this.fastGrid(), need = 2 + 2 * fg[0] * fg[1];
+            if (need <= this.flagCap) return;
+            this.flagBuf.destroy();
+            this.flagCap = Math.ceil(need * 1.5);
+            this.flagBuf = this.device.createBuffer({ size: this.flagCap * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+            if (this.bufs) this._groups();
+            this.maskValid = false;
+        }
         _fastPipe(seq) {
-            const c = this.fastCfg, key = seq.map(t => t.bm + ':' + t.sm).join(',') + '|' + c.R + '|' + c.WX;
+            const c = this.fastCfg, sg = !!c.sg && this.subgroups, key = this._fastKey(seq);
             let pl = this.fastPipes.get(key);
             if (!pl) {
-                const module = this.device.createShaderModule({ code: fastWgsl(seq, c.R, c.WX) });
+                const module = this.device.createShaderModule({ code: fastWgsl(seq, c.R, c.WX, sg, c.G, this._maskOn()) });
                 pl = this.device.createComputePipeline({ layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.bgl] }), compute: { module, entryPoint: 'main' } });
                 this.fastPipes.set(key, pl);
             }
@@ -97733,10 +97801,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 { binding: 0, resource: { buffer: this.uni, size: SLOT } },
                 { binding: 1, resource: { buffer: src } },
                 { binding: 2, resource: { buffer: dst } },
+                { binding: 3, resource: { buffer: this.flagBuf } },
             ] });
             const [A, B] = this.bufs;
             this.bgAB = mk(A, B); this.bgBA = mk(B, A);       // Schritt
             this.bgAstat = mk(A, this.statBuf); this.bgBstat = mk(B, this.statBuf);   // Statistik (src, st)
+            this.maskValid = false; this.maskAutoOff = false; this.maskWin.c = 0; this.maskWin.t = 0;
         }
 
         _alloc(wd, hd) {
@@ -97751,7 +97821,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
         unload() {
             if (this.bufs) { this.bufs[0].destroy(); this.bufs[1].destroy(); }
-            this.bufs = null; this.population = 0;
+            this.bufs = null; this.population = 0; this.maskValid = false;
         }
 
         // Feldgroesse fuer Kachel-Bounds + Zusatzrechteck (Zellen, einschliesslich) mit Reserve; null wenn es nicht passt
@@ -97818,6 +97888,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 { binding: 0, resource: { buffer: this.uni, size: SLOT } },
                 { binding: 1, resource: { buffer: this.bufs[this.cur] } },
                 { binding: 2, resource: { buffer: nb[0] } },
+                { binding: 3, resource: { buffer: this.flagBuf } },
             ] });
             const pass = cmd.beginComputePass();
             pass.setPipeline(this.pExtract);
@@ -97848,7 +97919,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             await rb.mapAsync(GPUMapMode.READ);
             const v = new Uint32Array(rb.getMappedRange().slice(0));
             rb.unmap();
-            return { flags: v[0], count: v[1] };
+            return { flags: v[0], count: v[1], tiles: v[2] };
         }
 
         /**
@@ -97899,12 +97970,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 done += f.m;
                 count = st.count;
                 this.population = count;
+                if (f.tt) {
+                    this.maskStats.computed += st.tiles; this.maskStats.total += f.tt;
+                    const w = this.maskWin; w.c += st.tiles; w.t += f.tt;
+                    // dichtes Feld: kaum etwas wird uebersprungen, die Maske kostet dann ein paar Prozent. Nach genug Kacheln abschalten, spaeter neu pruefen.
+                    if (w.t >= 20000) { if (w.c > 0.97 * w.t) { this.maskAutoOff = true; this.maskProbe = 0; } w.c = 0; w.t = 0; }
+                }
                 this.stepMs = (now - Math.max(f.tb, lastT)) / f.m;
                 lastT = now;
                 this.stepWords = this.wd * this.hd;
                 return st.flags;
             };
             while (sub < n) {
+                if (this.maskAutoOff && ++this.maskProbe >= 600) { this.maskAutoOff = false; this.maskWin.c = 0; this.maskWin.t = 0; }
+                if (piped) this._ensureFlags();
                 let m = Math.min(batch, n - sub, maxM);
                 // volle Mehrschritt-Durchgaenge, damit kein Rest einzeln laeuft (Rest nur am Ende des Auftrags)
                 if (this.fast && m > this.fastCfg.K && m < n - sub) m -= m % this.fastCfg.K;
@@ -97931,16 +98010,28 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 for (let g = 0; g < m;) {
                     if (this.fast && opts.noFast !== true && !rnd && !win && g + fk <= m) {
                         const seq = gens.slice(g, g + fk);
-                        if (seq.every(t => (t.bm & 1) === 0)) { plan.push([g, 2, this._fastPipe(seq)]); g += fk; this.fastDispatches++; this.fusedDispatches++; continue; }
+                        if (seq.every(t => (t.bm & 1) === 0)) { plan.push([g, 2, this._fastPipe(seq), this._fastKey(seq)]); g += fk; this.fastDispatches++; this.fusedDispatches++; continue; }
                     }
                     let ok = this.fuse && opts.noFuse !== true && g + FUSE_K <= m;
                     for (let k = 0; ok && k < FUSE_K; k++) if (sprinkles[g + k] > 0) ok = false;
                     if (ok) { this._slot(g, { ...gens[g], steps: gens.slice(g, g + FUSE_K) }); plan.push([g, 1]); g += FUSE_K; this.fusedDispatches++; }
                     else { plan.push([g, 0]); g++; }
                 }
+                // Maske je schnellem Durchgang: Bit0 an, Bit1 Vorgaenger-Flags gueltig (gleiche Regelfolge, nichts dazwischen), Bit2 Haelfte
+                const mOn = this._maskOn();
+                let mv = this.maskValid, mkey = this.maskKey, par = this.maskPar, tiles = 0;
+                for (const [g, fused, , key] of plan) {
+                    if (fused === 2) {
+                        this.u32[g * (SLOT / 4) + 6] = mOn ? (1 | (mv && mkey === key ? 2 : 0) | (par << 2)) : 0;
+                        par ^= 1; mv = true; mkey = key; tiles++;
+                    } else mv = false;
+                }
+                if (mOn) { this.maskValid = mv; this.maskKey = mkey; this.maskPar = par; } else this.maskValid = false;
+                const fgrid = this.fastGrid();
                 this._slot(BATCH_MAX, { ...base, cols: 0, rows: 0 });
                 d.queue.writeBuffer(this.uni, 0, this.uniData, 0, (BATCH_MAX + 1) * SLOT);
                 d.queue.writeBuffer(this.statBuf, 0, new Uint32Array(2));
+                if (mOn) d.queue.writeBuffer(this.flagBuf, 0, new Uint32Array(1));
                 const cmd = d.createCommandEncoder();
                 const pass = cmd.beginComputePass();
                 let cur = this.cur;
@@ -97948,7 +98039,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     if (fused === 2) {
                         pass.setPipeline(fpipe);
                         pass.setBindGroup(0, cur === 0 ? this.bgAB : this.bgBA, [g * SLOT]);
-                        pass.dispatchWorkgroups(Math.ceil(this.wd / (this.fastCfg.WX - 2)), Math.ceil(this.hd / this.fastCfg.R));
+                        const fg = this.fastGrid(); pass.dispatchWorkgroups(fg[0], fg[1]);
                         cur = 1 - cur;
                         continue;
                     }
@@ -97977,10 +98068,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 pass.end();
                 const rb = this.statReads[ri = (ri + 1) % this.statReads.length];
                 cmd.copyBufferToBuffer(this.statBuf, 0, rb, 0, 8);
+                if (mOn) cmd.copyBufferToBuffer(this.flagBuf, 0, rb, 8, 4);
                 const tb = performance.now();
                 d.queue.submit([cmd.finish()]);
                 this.cur = cur;
-                inflight.push({ m, tb, p: this._readStats(rb) });
+                inflight.push({ m, tb, p: this._readStats(rb), tt: mOn ? tiles * fgrid[0] * fgrid[1] : 0 });
                 sub += m;
                 if (inflight.length < depth) continue;
                 let flags = await harvest();
@@ -98030,6 +98122,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 { binding: 0, resource: { buffer: this.uni, size: SLOT } },
                 { binding: 1, resource: { buffer: this.bufs[this.cur] } },
                 { binding: 2, resource: { buffer: out } },
+                { binding: 3, resource: { buffer: this.flagBuf } },
             ] });
             const cmd = d.createCommandEncoder();
             const pass = cmd.beginComputePass();
@@ -98061,6 +98154,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 { binding: 0, resource: { buffer: this.uni, size: SLOT } },
                 { binding: 1, resource: { buffer: this.bufs[this.cur] } },
                 { binding: 2, resource: { buffer: out } },
+                { binding: 3, resource: { buffer: this.flagBuf } },
             ] });
             const cmd = d.createCommandEncoder();
             const pass = cmd.beginComputePass();
@@ -98096,6 +98190,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 if (y < y0) y0 = y; if (y > y1) y1 = y;
             }
             if (!Number.isFinite(x0) || !this.ensureCovers({ x0, y0, x1, y1 })) return false;
+            this.maskValid = false;
             const words = new Map();
             for (let i = 0; i < n; i++) {
                 const x = xy[2 * i], y = xy[2 * i + 1];
@@ -98121,6 +98216,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 { binding: 0, resource: { buffer: this.uni, size: SLOT } },
                 { binding: 1, resource: { buffer: eb } },
                 { binding: 2, resource: { buffer: this.bufs[this.cur] } },
+                { binding: 3, resource: { buffer: this.flagBuf } },
             ] });
             const cmd = d.createCommandEncoder();
             const pass = cmd.beginComputePass();

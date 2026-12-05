@@ -38,6 +38,10 @@ const check = (name, ok, info) => { console.log(`  ${ok ? 'ok' : 'x '} ${name}${
         for (const x of ed.results) check('Bearbeiten auf der GPU: ' + x.name, x.ok, x.ok ? '' : (x.why || JSON.stringify(x)));
         check('Bearbeiten auf der GPU: alle gruen', ed.ok && ed.results.length >= 12, String(ed.results.length) + ' Pruefungen');
 
+        const mk = await p.evaluate(() => window.runMask(24, 12345));
+        for (const x of mk.results) check('Aktivitaetsmaske: ' + x.name, x.ok, x.ok ? '' : (x.why || JSON.stringify(x)));
+        check('Aktivitaetsmaske: alle gruen, Kacheln wurden uebersprungen', mk.ok, JSON.stringify({ stats: mk.stats, fast: mk.fastD, sg: mk.subgroups }));
+
         const sp = await p.evaluate(() => window.runSpeed(4096, 400));
         console.log('Durchsatz Suppe 4096^2:', JSON.stringify(sp));
         check('Durchsatz Suppe 4096^2 gemessen', sp.genPerSec > 0, JSON.stringify(sp));

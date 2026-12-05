@@ -143,7 +143,7 @@ window.runSpeed = async function (size, gens, fuse, fast) {
     const gpu = await G.LifeGpu.create((m) => { throw new Error(m); });
     if (fuse === false) gpu.fuse = false;
     if (fast === false) gpu.fast = false;
-    else if (fast && typeof fast === 'object') { const { depth, m, ...c } = fast; Object.assign(gpu.fastCfg, c); if (depth) gpu.pipe = { depth, m }; }
+    else if (fast && typeof fast === 'object') { const { depth, m, mask, ...c } = fast; if (mask !== undefined) gpu.mask = !!mask; Object.assign(gpu.fastCfg, c); if (depth) gpu.pipe = { depth, m }; }
     const st = soup(size, size, 0, 0, 0.35, 42);
     gpu.load(st.snapshot(), null);
     const cfg = { ...BASE };
@@ -156,6 +156,25 @@ window.runSpeed = async function (size, gens, fuse, fast) {
     return { size, fuse: gpu.fuse, fast: gpu.fast, cfg: gpu.fastCfg, fused: gpu.fusedDispatches, fastD: gpu.fastDispatches, gens: done, ms: Math.round(ms), genPerSec: Math.round(done * 1000 / ms), cellUpdPerSec: Math.round(size * size * done * 1000 / ms), adapter: gpu.adapterInfo && gpu.adapterInfo.vendor };
 };
 
+
+// Duenne Welt (verstreute Flecken, Gleiter, Bloecke): "roh" = wirklich gerechnete Zellen, "effektiv" = alle Zellen x Generationen inkl. uebersprungener.
+// Beides getrennt ausweisen, nie das eine als das andere.
+window.runSparse = async function (size, gens, mask, nPatches) {
+    const gpu = await G.LifeGpu.create((m) => { throw new Error(m); });
+    gpu.mask = !!mask;
+    const st = new LC.CellStore();
+    let s = 7; const rnd = (k) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return Math.floor((s / 4294967296) * k); };
+    for (let j = 0; j < (nPatches || 400); j++) { const bx = rnd(size - 20) + 5, by = rnd(size - 20) + 5; for (let q = 0; q < 12; q++) st.add(bx + rnd(5), by + rnd(5)); }
+    gpu.load(st.snapshot(), null);
+    const cfg = { ...BASE }, vp = { x: 0, y: 0, cols: 64, rows: 64 };
+    await gpu.run(cfg, 1, 0, 64, vp);
+    gpu.maskStats.computed = 0; gpu.maskStats.total = 0;
+    const t0 = performance.now(); let done = 0;
+    while (done < gens) { const r = await gpu.run(cfg, 1, 64 + done, gens - done, vp); done += r.done; }
+    const ms = performance.now() - t0, ms_ = gpu.maskStats;
+    const eff = size * size * done * 1000 / ms, frac = ms_.total ? ms_.computed / ms_.total : 1;
+    return { size, mask: gpu.mask, gens: done, ms: Math.round(ms), effektivZellgenProSek: Math.round(eff), rohZellupdatesProSek: Math.round(eff * frac), gerechneteKachelnAnteil: +frac.toFixed(4) };
+};
 
 // Fuzz: zufaellige Regeln (Geburtszahl 0..8, Ueberleben min..max) und Suppen, erzeugter Shader bitgleich gegen life-core.
 // Jede Regel bekommt eigenen Shader (Cache nach Maskenfolge); fastDispatches muss > 0 sein, sonst prueft der Lauf nichts.
@@ -175,6 +194,69 @@ window.runFuzz = async function (n, seed) {
     out.fastD = gpu.fastDispatches;
     out.pipes = gpu.fastPipes.size;
     out.ok = out.results.length === n && out.results.every(r => r.ok) && gpu.fastDispatches > 0;
+    return out;
+};
+
+// Aktivitaetsmaske: duenne Welten (Gleiter ueber Kachelgrenzen, Blinker an Ecken, Bloecke, kleine Flecken) mit zufaelliger Regel,
+// in Stuecken gerechnet und zwischendurch bearbeitet (gpu.edit weckt Kacheln); jede Stufe bitgleich gegen life-core.
+// maskStats.computed < total muss gelten, sonst prueft der Lauf das Ueberspringen nicht.
+window.runMask = async function (n, seed, ruleOnly) {
+    const out = { results: [], ok: false };
+    const gpu = await G.LifeGpu.create((m) => out.results.push({ name: 'FEHLER', ok: false, why: m }));
+    out.subgroups = gpu.subgroups;
+    let s = (seed >>> 0) || 1;
+    const rnd = (k) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return Math.floor((s / 4294967296) * k); };
+    const put = (st, cells, x, y) => { for (const [a, b] of cells) st.add(x + a, y + b); };
+    const GL = [[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]], BL = [[0, 0], [1, 0], [2, 0]], BK = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    for (let i = 0; i < n; i++) {
+        const conway = i % 3 === 0;
+        const cfg = conway ? { ...BASE } : { ...BASE, birthCount: rnd(9), survivalMin: 0, survivalMax: 0 };
+        if (!conway) { cfg.survivalMin = rnd(9); cfg.survivalMax = cfg.survivalMin + rnd(9 - cfg.survivalMin); }
+        const vp = cfg.birthCount === 0 ? { x: -50, y: -40, cols: 3200, rows: 600 } : { x: 0, y: 0, cols: 64, rows: 64 };
+        const seedR = 99 + i;
+        const st = new LC.CellStore();
+        const k = 5 + rnd(8);
+        for (let j = 0; j < k; j++) {
+            const kind = rnd(4);
+            const bx = (1 + rnd(3)) * 960 + rnd(7) - 3, by = rnd(14) * 32 + rnd(5) - 2;
+            if (kind === 0) put(st, GL, bx, by);
+            else if (kind === 1) put(st, BL, bx, by);
+            else if (kind === 2) put(st, BK, bx, by);
+            else for (let q = 0; q < 14; q++) st.add(bx + rnd(6), by + rnd(6));
+        }
+        let cpu = st;
+        const name = 'maske ' + i + ' B' + cfg.birthCount + '/S' + cfg.survivalMin + '-' + cfg.survivalMax;
+        if (ruleOnly && !name.includes(ruleOnly)) continue;
+        try {
+            if (!gpu.load(cpu.snapshot(), null)) { out.results.push({ name, ok: false, why: 'load passt nicht' }); continue; }
+            let gen = 0, ginv = 0, ok = true, why = '';
+            const chunks = 3 + rnd(4);
+            for (let c = 0; c < chunks && ok; c++) {
+                const gens = 8 * (1 + rnd(6)) + (rnd(3) === 0 ? rnd(8) : 0);
+                for (let g = 0; g < gens; g++) cpu = LC.step(cpu, { ...cfg, bgInv: cpu.inv || 0 }, vp, LC.hashRng(seedR, gen + g));
+                let done = 0;
+                while (done < gens) {
+                    const r = await gpu.run({ ...cfg, bgInv: ginv }, seedR, gen + done, gens - done, vp);
+                    if (r.failed) { ok = false; why = r.failed; break; }
+                    done += r.done; ginv = r.inv ? 1 : 0;
+                }
+                gen += gens;
+                if (ok) { const a = sig(cpu.snapshot()), b = sig(await gpu.download()); ok = a.h === b.h && a.count === b.count && a.tiles === b.tiles; if (!ok) why = 'chunk ' + c + ' ' + JSON.stringify({ a, b }); }
+                if (ok && cfg.birthCount !== 0 && rnd(2) === 0) {
+                    const ex = (1 + rnd(3)) * 960 + rnd(9) - 4, ey = rnd(14) * 32 + rnd(7) - 3;
+                    const cells = Array.from({ length: 3 + rnd(6) }, () => [ex + rnd(5), ey + rnd(5)]);
+                    const alive = rnd(4) !== 0;
+                    for (const [x, y] of cells) { if (alive) cpu.add(x, y); else cpu.delete(x, y); }
+                    if (!(await gpu.edit(cells.flat(), alive))) { ok = false; why = 'edit abgelehnt'; }
+                }
+            }
+            out.results.push({ name, ok, why, gens: gen });
+        } catch (e) { out.results.push({ name, ok: false, why: String(e && e.stack || e) }); }
+    }
+    out.stats = { ...gpu.maskStats };
+    out.fastD = gpu.fastDispatches;
+    out.skipped = gpu.maskStats.total > 0 && gpu.maskStats.computed < gpu.maskStats.total;
+    out.ok = out.results.length > 0 && out.results.every(r => r.ok) && out.fastD > 0 && (!gpu.subgroups || out.skipped);
     return out;
 };
 
@@ -210,7 +292,7 @@ window.runKernel = async function (size, kind, passes, reps) {
     } else {
         Object.assign(gpu.fastCfg, kind); K = gpu.fastCfg.K;
         pipe = gpu._fastPipe(Array.from({ length: K }, () => ({ bm: dr.bm, sm: dr.sm })));
-        gx = Math.ceil(gpu.wd / (gpu.fastCfg.WX - 2)); gy = Math.ceil(gpu.hd / gpu.fastCfg.R);
+        [gx, gy] = gpu.fastGrid();
     }
     gpu._slot(0, o);
     d.queue.writeBuffer(gpu.uni, 0, gpu.uniData, 0, 256);
