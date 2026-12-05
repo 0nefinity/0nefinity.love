@@ -43892,8 +43892,16 @@ void main() {
         const FRAG = `#version 300 es
 precision highp float;
 uniform vec2 u_res;
-uniform vec2 u_center;
-uniform float u_step;      // Abstand der Ringe (radius / anzahl), darf negativ oder 0 sein
+uniform vec4 u_center;     // Mittelpunkt als Doppelzahl: x hoch, x tief, y hoch, y tief
+uniform float u_sign;      // Vorzeichen des Ringabstands (radius / anzahl): 1, 0 oder -1
+uniform vec2 u_step;       // Betrag des Ringabstands, Doppelzahl
+uniform vec2 u_K;          // 8en je Ring = floor(i * K), K = 2 pi * Abstand / (1,5 Schriftgrößen), Doppelzahl
+uniform vec2 u_rStride;    // Abstand von einem befragten Ring zum nächsten, Doppelzahl
+uniform vec2 u_kStride;    // dasselbe für i * K
+uniform float u_reachU;    // Reichweite in Ringen
+uniform vec2 u_invTau;
+uniform vec4 u_cs[64];     // cos und sin der 64 Grundwinkel, je als Doppelzahl
+uniform float u_one;       // 1, aber das weiß der Übersetzer nicht: so darf er die Doppelzahl-Rechnung nicht wegkürzen
 uniform float u_font;      // Schriftgröße in Pixeln
 uniform float u_ext;       // halbe Kantenlänge der 8 in Pixeln (+ Rand für die Kantenglättung)
 uniform float u_reach;     // wie weit ein Ring entfernt sein darf, um diesen Punkt zu treffen
@@ -43906,64 +43914,137 @@ uniform sampler2D u_glyph;
 out vec4 outColor;
 
 const float TAU = 6.283185307179586;
-const float HALF_PI = 1.5707963267948966;
 float keep;                // Anteil, den noch keine 8 bedeckt (weiß über weiß bleibt weiß)
 
-void eight(vec2 d, float r, float a) {
-    vec2 dir = vec2(cos(a), sin(a));
-    vec2 q = d - r * dir;
-    // canvas: translate(x, y); rotate(a + PI/2)
-    vec2 local = vec2(dot(q, vec2(-dir.y, dir.x)), -dot(q, dir));
+// ---- Doppelzahlen: zwei float32 als eine Zahl mit doppelt so vielen Stellen (hoch + tief) ----
+// Jeder Zwischenwert geht durch opaque: ein Wert, dem der Übersetzer seine Herkunft nicht mehr ansieht.
+// Sonst ordnet er um ((a + b) - a wird b, b * (a / b) wird a, a * b verschmilzt mit der nächsten Summe),
+// und genau der Rest, um den es geht, ist weg. u_one ist 1, aber das weiß er nicht.
+float opaque(float x) { return uintBitsToFloat(floatBitsToUint(x) ^ (floatBitsToUint(u_one) ^ 0x3F800000u)); }
+vec2 qts(float a, float b) { float s = opaque(a + b); return vec2(s, b - opaque(s - a)); }
+vec2 ts(float a, float b) {
+    float s = opaque(a + b); float bb = opaque(s - a); float aa = opaque(s - bb);
+    return vec2(s, opaque(a - aa) + opaque(b - bb));
+}
+vec2 spl(float a) { float t = opaque(a * 4097.0); float hi = opaque(t - opaque(t - a)); return vec2(hi, opaque(a - hi)); }
+vec2 tp(float a, float b) {
+    float p = opaque(a * b); vec2 A = spl(a), B = spl(b);
+    float e = opaque(A.x * B.x - p);
+    e = opaque(e + A.x * B.y);
+    e = opaque(e + A.y * B.x);
+    return vec2(p, e + A.y * B.y);
+}
+vec2 dsAdd(vec2 a, vec2 b) {
+    vec2 s = ts(a.x, b.x); vec2 t = ts(a.y, b.y);
+    s.y += t.x; s = qts(s.x, s.y); s.y += t.y; return qts(s.x, s.y);
+}
+vec2 dsAddF(vec2 a, float b) { vec2 s = ts(a.x, b); s.y += a.y; return qts(s.x, s.y); }
+vec2 dsMul(vec2 a, vec2 b) { vec2 p = tp(a.x, b.x); p.y += a.x * b.y + a.y * b.x; return qts(p.x, p.y); }
+vec2 dsMulF(vec2 a, float b) { vec2 p = tp(a.x, b); p.y += a.y * b; return qts(p.x, p.y); }
+vec2 dsDiv(vec2 a, vec2 b) {
+    float q1 = opaque(a.x / b.x); vec2 r = dsAdd(a, -dsMulF(b, q1));
+    float q2 = opaque(r.x / b.x); r = dsAdd(r, -dsMulF(b, q2));
+    return dsAddF(qts(q1, q2), r.x / b.x);
+}
+vec2 dsDivF(vec2 a, float b) { float q1 = opaque(a.x / b); vec2 r = dsAdd(a, -tp(q1, b)); return qts(q1, r.x / b); }
+vec2 dsSqrt(vec2 a) {
+    if (a.x <= 0.0) return vec2(0.0);
+    float x = opaque(sqrt(a.x)); vec2 r = dsAdd(a, -tp(x, x));
+    vec2 y = qts(x, r.x / (2.0 * x));
+    // zweiter Schritt: manche Grafikkarten ziehen die float-Wurzel nur grob
+    r = dsAdd(a, -dsMul(y, y));
+    return dsAddF(y, opaque(r.x / (2.0 * y.x)));
+}
+vec2 dsFloor(vec2 a) { float h = floor(a.x); return h == a.x ? qts(h, floor(a.y)) : vec2(h, 0.0); }
+vec2 dsCeil(vec2 a) { return -dsFloor(-a); }
+float dsF(vec2 a) { return a.x + a.y; }
+
+// Winkel als Bruchteil einer Umdrehung, ab 12 Uhr, doppelt genau:
+// nächster der 64 Grundwinkel, Rest per Drehung und kurzer Reihe (der Rest ist höchstens 1/128 Umdrehung)
+vec2 turns(vec2 x, vec2 y) {
+    if (x.x == 0.0 && y.x == 0.0) return vec2(0.0);
+    float kf = mod(floor(atan(y.x, x.x) / TAU * 64.0 + 0.5), 64.0);
+    vec4 cs = u_cs[int(kf)];
+    vec2 xr = dsAdd(dsMul(x, cs.xy), dsMul(y, cs.zw));
+    vec2 yr = dsAdd(dsMul(y, cs.xy), -dsMul(x, cs.zw));
+    vec2 z = dsDiv(yr, xr);
+    float z2 = z.x * z.x;
+    vec2 delta = dsAddF(z, -z.x * z2 * (1.0 / 3.0 - z2 * (1.0 / 5.0 - z2 / 7.0)));
+    return dsAddF(dsMul(delta, u_invTau), kf / 64.0 + 0.25);
+}
+
+void glyphAt(vec2 local) {
     if (abs(local.x) > u_ext || abs(local.y) > u_ext) return;
     float a8 = textureLod(u_glyph, local / u_font * u_uvScale + 0.5, u_lod).a;
     keep *= pow(1.0 - a8, u_stride);
 }
 
-void ring(vec2 d, float ang, float r) {
-    float n = max(1.0, floor(TAU * r / (u_font * 1.5)));
-    if (n <= 8.0) {
-        for (int j = 0; j < 8; j++) {
-            if (float(j) >= n) break;
-            eight(d, r, float(j) / n * TAU - HALF_PI);
-        }
-    } else {
-        float jc = floor((ang + HALF_PI) / TAU * n + 0.5);
-        for (int k = -1; k <= 1; k++) {
-            eight(d, r, (jc + float(k)) / n * TAU - HALF_PI);
-        }
-    }
+// Eine 8, die um da (Bogenmaß) neben dem Punkt auf ihrem Ring steht; rad = Abstand Punkt - Ring (radial).
+// canvas: translate auf den Ring, rotate(Winkel + PI/2)
+void eightAt(float da, float rad, float t) {
+    float h = sin(0.5 * da);
+    glyphAt(vec2(t * sin(da), -(rad - 2.0 * t * h * h)));
 }
 
-float coverage(vec2 p) {
-    vec2 d = p - u_center;
+float coverage(vec2 dx, vec2 dy) {
     keep = 1.0;
-    float ang = atan(d.y, d.x);
-    if (u_step == 0.0) {
+    if (u_sign == 0.0) {
         // Radius 0: alle unendlich vielen Ringe liegen auf einem Punkt. Unendlich viele 8en = eine 8.
-        ring(d, ang, 0.0);
-    } else {
-        float s = abs(u_step);
-        // negativer Abstand: jeder Ring hat nur eine 8, sie stehen als Säule unter der Mitte
-        float t = u_step > 0.0 ? length(d) : d.y;
-        float i0 = max(0.0, ceil((t - u_reach) / s));
-        float i1 = (t + u_reach) / s;
-        i0 = ceil(i0 / u_stride) * u_stride;
-        for (int k = 0; k < u_maxIter; k++) {
-            float i = i0 + float(k) * u_stride;
-            if (i > i1 || keep < 0.002) break;
-            ring(d, ang, i * u_step);
+        glyphAt(vec2(dsF(dx), dsF(dy)));
+        return 1.0 - keep;
+    }
+    // negativer Abstand: jeder Ring hat nur eine 8, sie stehen als Säule unter der Mitte
+    bool column = u_sign < 0.0;
+    vec2 t = column ? dy : dsSqrt(dsAdd(dsMul(dx, dx), dsMul(dy, dy)));
+    float tf = dsF(t);
+    vec2 A = column ? vec2(0.0) : turns(dx, dy);
+    float Af = dsF(A);
+
+    vec2 i0 = dsCeil(dsAddF(dsDiv(t, u_step), -u_reachU));
+    if (i0.x < 0.0) i0 = vec2(0.0);
+    i0 = dsMulF(dsCeil(dsDivF(i0, u_stride)), u_stride);
+    vec2 r = dsMul(i0, u_step);
+    vec2 iK = dsMul(i0, u_K);
+    for (int k = 0; k < u_maxIter; k++) {
+        float rad = dsF(dsAdd(t, -r));
+        if (rad < -u_reach || keep < 0.002) break;
+        if (rad <= u_reach) {
+            if (column) {
+                glyphAt(vec2(dsF(dx), rad));
+            } else {
+                vec2 n = dsFloor(iK);
+                float nf = max(1.0, dsF(n));
+                if (nf <= 8.0) {
+                    for (int j = 0; j < 8; j++) {
+                        if (float(j) >= nf) break;
+                        float fw = Af - float(j) / nf;
+                        eightAt((fw - floor(fw + 0.5)) * TAU, rad, tf);
+                    }
+                } else {
+                    vec2 w = dsMul(A, n);
+                    float fw = dsF(dsAdd(w, -dsFloor(dsAddF(w, 0.5))));
+                    for (int j = -1; j <= 1; j++) {
+                        eightAt((fw - float(j)) * TAU / nf, rad, tf);
+                    }
+                }
+            }
         }
+        r = dsAdd(r, u_rStride);
+        iK = dsAdd(iK, u_kStride);
     }
     return 1.0 - keep;
 }
 
 void main() {
-    vec2 px = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y);
+    // Bildpunkt minus Mittelpunkt, doppelt genau: so bleibt die Rechnung scharf, egal wie weit gezogen oder hinausgezoomt
+    vec2 dx0 = dsAdd(vec2(gl_FragCoord.x, 0.0), -u_center.xy);
+    vec2 dy0 = dsAdd(vec2(u_res.y - gl_FragCoord.y, 0.0), -u_center.zw);
     int S = int(u_ss);
     float sum = 0.0;
     for (int sy = 0; sy < S; sy++) {
         for (int sx = 0; sx < S; sx++) {
-            sum += coverage(px + (vec2(float(sx), float(sy)) + 0.5) / u_ss - 0.5);
+            vec2 o = (vec2(float(sx), float(sy)) + 0.5) / u_ss - 0.5;
+            sum += coverage(dsAddF(dx0, o.x), dsAddF(dy0, o.y));
         }
     }
     float c = sum / (u_ss * u_ss);
@@ -43997,9 +44078,18 @@ void main() {
                 gl.linkProgram(glProg);
                 if (!gl.getProgramParameter(glProg, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(glProg));
                 glU = {};
-                for (const n of ['u_res', 'u_center', 'u_step', 'u_font', 'u_ext', 'u_reach', 'u_uvScale', 'u_lod', 'u_ss', 'u_stride', 'u_maxIter', 'u_glyph']) {
+                for (const n of ['u_res', 'u_center', 'u_sign', 'u_step', 'u_K', 'u_rStride', 'u_kStride', 'u_reachU', 'u_invTau', 'u_cs', 'u_one', 'u_font', 'u_ext', 'u_reach', 'u_uvScale', 'u_lod', 'u_ss', 'u_stride', 'u_maxIter', 'u_glyph']) {
                     glU[n] = gl.getUniformLocation(glProg, n);
                 }
+                // 64 Grundwinkel, in JavaScript doppelt genau gerechnet und als hoch + tief an den Shader
+                const cs = new Float32Array(64 * 4);
+                for (let k = 0; k < 64; k++) {
+                    cs.set([...split(Math.cos(k * TAU / 64)), ...split(Math.sin(k * TAU / 64))], k * 4);
+                }
+                gl.useProgram(glProg);
+                gl.uniform4fv(glU.u_cs, cs);
+                gl.uniform2f(glU.u_invTau, ...split(1 / TAU));
+                gl.uniform1f(glU.u_one, 1);
                 glMaxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
                 glGlyphTex = gl.createTexture();
                 glTexFont = 0;
@@ -44020,6 +44110,12 @@ void main() {
             initGL();
             draw();
         });
+
+        // Eine JavaScript-Zahl (64 bit) als zwei float32: hoch + tief
+        function split(x) {
+            const hi = Math.fround(x);
+            return [hi, Math.fround(x - hi)];
+        }
 
         function nextPow2(x) {
             return Math.pow(2, Math.ceil(Math.log2(Math.max(1, x))));
@@ -44099,8 +44195,15 @@ void main() {
             gl.bindTexture(gl.TEXTURE_2D, glGlyphTex);
             gl.uniform1i(glU.u_glyph, 0);
             gl.uniform2f(glU.u_res, glcanvas.width, glcanvas.height);
-            gl.uniform2f(glU.u_center, centerX, centerY);
-            gl.uniform1f(glU.u_step, step);
+            const s = Math.abs(step);
+            const K = step > 0 ? TAU * s / (SPACING * fontSize) : 0;
+            gl.uniform4f(glU.u_center, ...split(centerX), ...split(centerY));
+            gl.uniform1f(glU.u_sign, Math.sign(step));
+            gl.uniform2f(glU.u_step, ...split(s));
+            gl.uniform2f(glU.u_K, ...split(K));
+            gl.uniform2f(glU.u_rStride, ...split(stride * s));
+            gl.uniform2f(glU.u_kStride, ...split(stride * K));
+            gl.uniform1f(glU.u_reachU, s > 0 ? ext * Math.SQRT2 / s : 0);
             gl.uniform1f(glU.u_font, fontSize);
             gl.uniform1f(glU.u_ext, ext);
             gl.uniform1f(glU.u_reach, ext * Math.SQRT2);
