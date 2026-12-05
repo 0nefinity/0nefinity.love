@@ -139,9 +139,11 @@ window.runEdit = async function () {
 };
 
 // Durchsatz auf einer Suppe size x size (Generationen/s auf der GPU, gemessen mit Rueckkopplung); Software-Adapter erkennt man am Wert
-window.runSpeed = async function (size, gens, fuse) {
+window.runSpeed = async function (size, gens, fuse, fast) {
     const gpu = await G.LifeGpu.create((m) => { throw new Error(m); });
     if (fuse === false) gpu.fuse = false;
+    if (fast === false) gpu.fast = false;
+    else if (fast && typeof fast === 'object') { const { depth, m, ...c } = fast; Object.assign(gpu.fastCfg, c); if (depth) gpu.pipe = { depth, m }; }
     const st = soup(size, size, 0, 0, 0.35, 42);
     gpu.load(st.snapshot(), null);
     const cfg = { ...BASE };
@@ -151,7 +153,82 @@ window.runSpeed = async function (size, gens, fuse) {
     let done = 0;
     while (done < gens) { const r = await gpu.run(cfg, 1, 8 + done, gens - done, vp); done += r.done; }
     const ms = performance.now() - t0;
-    return { size, fuse: gpu.fuse, fused: gpu.fusedDispatches, gens: done, ms: Math.round(ms), genPerSec: Math.round(done * 1000 / ms), cellUpdPerSec: Math.round(size * size * done * 1000 / ms), adapter: gpu.adapterInfo && gpu.adapterInfo.vendor };
+    return { size, fuse: gpu.fuse, fast: gpu.fast, cfg: gpu.fastCfg, fused: gpu.fusedDispatches, fastD: gpu.fastDispatches, gens: done, ms: Math.round(ms), genPerSec: Math.round(done * 1000 / ms), cellUpdPerSec: Math.round(size * size * done * 1000 / ms), adapter: gpu.adapterInfo && gpu.adapterInfo.vendor };
+};
+
+
+// Fuzz: zufaellige Regeln (Geburtszahl 0..8, Ueberleben min..max) und Suppen, erzeugter Shader bitgleich gegen life-core.
+// Jede Regel bekommt eigenen Shader (Cache nach Maskenfolge); fastDispatches muss > 0 sein, sonst prueft der Lauf nichts.
+window.runFuzz = async function (n, seed) {
+    const out = { results: [], ok: false };
+    const gpu = await G.LifeGpu.create((m) => out.results.push({ name: 'FEHLER', ok: false, why: m }));
+    let s = (seed >>> 0) || 1;
+    const rnd = (k) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return Math.floor((s / 4294967296) * k); };
+    for (let i = 0; i < n; i++) {
+        const sMin = rnd(9), sMax = sMin + rnd(9 - sMin);
+        const sc = { name: 'fuzz ' + i + ' B' + 0 + '/S' + sMin + '-' + sMax, cfg: { birthCount: 0, survivalMin: sMin, survivalMax: sMax }, w: 60 + rnd(140), h: 40 + rnd(120), d: 0.1 + rnd(40) / 100, gens: 17 + rnd(30) };
+        sc.cfg.birthCount = rnd(9);
+        sc.name = 'fuzz ' + i + ' B' + sc.cfg.birthCount + '/S' + sMin + '-' + sMax + ' ' + sc.w + 'x' + sc.h + ' d' + sc.d + ' g' + sc.gens;
+        if (sc.cfg.birthCount === 0) sc.vp = { x: -50, y: -40, cols: 300, rows: 250 };
+        try { out.results.push(await runOne(gpu, sc)); } catch (e) { out.results.push({ name: sc.name, ok: false, why: String(e && e.stack || e) }); }
+    }
+    out.fastD = gpu.fastDispatches;
+    out.pipes = gpu.fastPipes.size;
+    out.ok = out.results.length === n && out.results.every(r => r.ok) && gpu.fastDispatches > 0;
+    return out;
+};
+
+// Latenz: n Aufrufe run(8 Generationen) hintereinander, mittlere Wanduhr je Aufruf (Kern + Statistik + Auslesen)
+window.runLatency = async function (size, n) {
+    const gpu = await G.LifeGpu.create((m) => { throw new Error(m); });
+    const st = soup(size, size, 0, 0, 0.35, 42);
+    gpu.load(st.snapshot(), null);
+    const cfg = { ...BASE }, vp = { x: 0, y: 0, cols: 64, rows: 64 };
+    await gpu.run(cfg, 1, 0, 8, vp);
+    const t0 = performance.now();
+    for (let i = 0; i < n; i++) await gpu.run(cfg, 1, 8 + i * 8, 8, vp);
+    const ms = (performance.now() - t0) / n;
+    const t1 = performance.now();
+    for (let i = 0; i < n; i++) await gpu.device.queue.onSubmittedWorkDone();
+    return { size, perRunMs: +ms.toFixed(2), emptyDoneMs: +((performance.now() - t1) / n).toFixed(2) };
+};
+
+// Reiner Kernel-Durchsatz ohne Plan/Statistik/Auslesen je Batch: ein Submit mit n Durchgaengen, Wanduhr bis onSubmittedWorkDone.
+// kind 'base' = WGSL_STEP8 (acht Schritte), sonst fastCfg-Objekt {K,R,WX}. Gibt den besten von reps Laeufen zurueck.
+window.runKernel = async function (size, kind, passes, reps) {
+    const gpu = await G.LifeGpu.create((m) => { throw new Error(m); });
+    const st = soup(size, size, 0, 0, 0.35, 42);
+    gpu.load(st.snapshot(), null);
+    const rule = LC.ruleOf({ ...BASE });
+    const dr = LC.derive(rule, 0);
+    const d = gpu.device;
+    const o = { bm: dr.bm, sm: dr.sm, flags: 0, thrSp: 0, thrDie: 0, keySp: 0, keyDie: 0, actual: 0, cx0: 0, cy0: 0, cols: 0, rows: 0, ks: 0, winX0: 0, winX1: 0, winY0: 0, winY1: 0 };
+    let K, pipe, gx, gy;
+    if (kind === 'base') {
+        K = 8; o.steps = Array.from({ length: 8 }, () => ({ bm: dr.bm, sm: dr.sm, keyDie: 0, keySp: 0 }));
+        pipe = gpu.pStep8; gx = Math.ceil(gpu.wd / 30); gy = Math.ceil(gpu.hd / 48);
+    } else {
+        Object.assign(gpu.fastCfg, kind); K = gpu.fastCfg.K;
+        pipe = gpu._fastPipe(Array.from({ length: K }, () => ({ bm: dr.bm, sm: dr.sm })));
+        gx = Math.ceil(gpu.wd / (gpu.fastCfg.WX - 2)); gy = Math.ceil(gpu.hd / gpu.fastCfg.R);
+    }
+    gpu._slot(0, o);
+    d.queue.writeBuffer(gpu.uni, 0, gpu.uniData, 0, 256);
+    const go = async (n) => {
+        const cmd = d.createCommandEncoder(); const pass = cmd.beginComputePass();
+        let cur = gpu.cur;
+        for (let i = 0; i < n; i++) { pass.setPipeline(pipe); pass.setBindGroup(0, cur === 0 ? gpu.bgAB : gpu.bgBA, [0]); pass.dispatchWorkgroups(gx, gy); cur = 1 - cur; }
+        pass.end(); d.queue.submit([cmd.finish()]); gpu.cur = cur;
+        const t0 = performance.now(); await d.queue.onSubmittedWorkDone(); return performance.now() - t0;
+    };
+    const tc = performance.now();
+    await go(2);
+    const compileMs = performance.now() - tc;
+    let best = Infinity;
+    for (let r = 0; r < (reps || 3); r++) {
+        const t0 = performance.now(); await go(passes); const ms = performance.now() - t0; best = Math.min(best, ms);
+    }
+    return { size, kind, K, passes, bestMs: +best.toFixed(1), compileMs: Math.round(compileMs), cellUpdPerSec: size * size * K * passes * 1000 / best, err: null };
 };
 
 // Dichtebild von der GPU gegen life-core (densitySnap): gleiche Summe; die CPU zaehlt in Zweierbloecken, die GPU im genauen Kasten, einzelne Pixel weichen daher ab

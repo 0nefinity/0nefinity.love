@@ -11976,7 +11976,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `normales-mandelbrot.html` (`pass()`, `render()`, `preview()`, `keepSnap()`, `zoomAt()`) und `tools/workers/normales-mandelbrot-worker.js` (`self.onmessage`, Nachricht `{id,w,row0,row1,x0,y0,s,k,maxit}`). hardwareConcurrency-1 (max. 8) Worker rechnen z <- k z² + c in 16-Zeilen-Bändern, Mitte zuerst, grober Durchgang (step 4) dann voll; Generationszähler, Snapshot-Canvas als Vorschau, Distanzschätzung `|z| ln|z| / |dz/dc|`, Kardioiden-/Bulb-Test, adaptive maxit nach Zoomtiefe. Ausgefeilt; Worker direkt kopierbar, für andere Pixelfunktionen nur den Rechenkern tauschen.
 
 ### Game of Life unbegrenzt im Worker
-`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn rechnet das unendliche Feld exakt: gespeichert wird nur die Abweichung vom einheitlichen Hintergrund, der je Generation kippt oder bei S8 ab Generation 1 dauerhaft lebt; nur Zufallsregeln mit Geburt 0 bleiben im Sichtfeld), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`). Kachel-Schritt zusätzlich als WASM-SIMD-Kern (`tools/wasm/life-kernel.wat` von Hand geschrieben, `life-kernel.wasm` eingecheckt, same-origin; `node tools/wasm/build.js` baut ihn mit dem npm-Paket wabt, nur zum Bauen; je Schritt 4 Zeilen à 32 Bit in einem 128-Bit-Register, Hash-Zufall im Kern; `LifeCore.useWasm(bytes)` / `noWasm()`, Worker laden ihn beim Start, fehlt er: `console.warn` und die JS-Schleife; Fuzz-Test bitgleich zu JS über alle Regeln inkl. Birth 0, Zufallsleben/-tod, Hash und Math.random-Pfad: `node tests/life-core/wasm.js [Läufe]`, Mutationsprobe schlägt an). Bearbeiten auf der GPU schreibt direkt in den Puffer (`gpu.edit()`, bitgleich getestet auf der echten RTX 3070: `tests/life-gpu/run.js` mit `WIN_CHROME=1`). Eine CPU-Welt über `HASH_PROBE_MAX_CELLS` (150k Zellen) betritt HashLife nicht neu: das Laden in den Baum ist nicht unterbrechbar (dichte Suppe am Handy 4x: 2 s Stille), Test `tests/game0f1ife/suppe-sonde.js` (auf dem Stand davor rot). Panel-Scroll: `_updateBodyHeight()` in `tools/controls.js` stellt scrollTop nach dem Zurücksetzen der Höhe wieder her. Gemessen am Blade (Chromium, ohne WebGPU): Suppe Desktop 364 auf 462 Gen/s, Asche 551 auf 617, Handy 4x Suppe 267 auf 318, Asche 494 auf 479 (Rauschen), Brüter und Birth 0 unverändert (HashLife bzw. Speicher begrenzt).
+`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn rechnet das unendliche Feld exakt: gespeichert wird nur die Abweichung vom einheitlichen Hintergrund, der je Generation kippt oder bei S8 ab Generation 1 dauerhaft lebt; nur Zufallsregeln mit Geburt 0 bleiben im Sichtfeld), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`; je Regel ein erzeugter Kern mit 8 Generationen in Registern und 2 Durchgängen in Flug, gemessen bis ca. 1,4e12 Zellupdates/s auf RTX 3070). Kachel-Schritt zusätzlich als WASM-SIMD-Kern (`tools/wasm/life-kernel.wat` von Hand geschrieben, `life-kernel.wasm` eingecheckt, same-origin; `node tools/wasm/build.js` baut ihn mit dem npm-Paket wabt, nur zum Bauen; je Schritt 4 Zeilen à 32 Bit in einem 128-Bit-Register, Hash-Zufall im Kern; `LifeCore.useWasm(bytes)` / `noWasm()`, Worker laden ihn beim Start, fehlt er: `console.warn` und die JS-Schleife; Fuzz-Test bitgleich zu JS über alle Regeln inkl. Birth 0, Zufallsleben/-tod, Hash und Math.random-Pfad: `node tests/life-core/wasm.js [Läufe]`, Mutationsprobe schlägt an). Bearbeiten auf der GPU schreibt direkt in den Puffer (`gpu.edit()`, bitgleich getestet auf der echten RTX 3070: `tests/life-gpu/run.js` mit `WIN_CHROME=1`). Eine CPU-Welt über `HASH_PROBE_MAX_CELLS` (150k Zellen) betritt HashLife nicht neu: das Laden in den Baum ist nicht unterbrechbar (dichte Suppe am Handy 4x: 2 s Stille), Test `tests/game0f1ife/suppe-sonde.js` (auf dem Stand davor rot). Panel-Scroll: `_updateBodyHeight()` in `tools/controls.js` stellt scrollTop nach dem Zurücksetzen der Höhe wieder her. Gemessen am Blade (Chromium, ohne WebGPU): Suppe Desktop 364 auf 462 Gen/s, Asche 551 auf 617, Handy 4x Suppe 267 auf 318, Asche 494 auf 479 (Rauschen), Brüter und Birth 0 unverändert (HashLife bzw. Speicher begrenzt).
 
 ### Life-Musterbibliothek (RLE, gestückelt, faul geladen)
 `tools/life-rle.js` (`parseRLE()`, `decodeBody()`, `encodeBody()`, `isLifeRule()`; Browser und Node, Test `tests/life-rle/run.js`), `tools/life-library.js` (`LifeLibrary.attach({grid, pickerEl, curated, onSelect})`: kuratierte Auswahl als vorab angelegte Knöpfe im Picker-Raster, gefüllt aus `curated.json` (kleine Muster mit Körper, große mit vorgerechnetem Alpha-Icon), dazu `<dialog>`-Modal mit Suche und virtualisierter Liste: feste Zeilenhöhe, wiederverwendete absolut positionierte Zeilen, Icons erst wenn das Scrollen ruht, Icon-Cache; große Muster als Dichtebild) und `tools/import-life-patterns.py` (ZIP mit RLE-Dateien, nur Life, nur typisierte Felder, neu kodiert, dedupliziert, Stücke à ~160 KB nach `assets/life-patterns/`). Browser-Tests `tests/game0f1ife/library.js` und `tests/game0f1ife/stabil.js` (Nullen, Panel-Scroll).
@@ -95969,7 +95969,7 @@ tools/life-gpu.js
     const LC = root.LifeCore || (typeof require === 'function' ? require('./life-core.js') : null);
     if (!LC) throw new Error('life-gpu: LifeCore fehlt (life-core.js zuerst laden)');
 
-    const BAND_W = 4, BAND_H = 128, BATCH_MAX = 100, SLOT = 256, SLOTS = BATCH_MAX + 4;
+    const BAND_W = 4, BAND_H = 128, BATCH_MAX = 100, PIPE_M = 48, SLOT = 256, SLOTS = BATCH_MAX + 4;
     // Mehrschritt (temporal blocking): FUSE_K Generationen je Durchgang im Workgroup-Speicher, Kachel FUSE_TW x FUSE_TH Woerter
     // plus je 1 Wort links/rechts und FUSE_K Zeilen oben/unten als Rand (32 Woerter x 64 Zeilen, zwei Puffer = 16 KiB)
     const FUSE_K = 8, FUSE_TW = 30, FUSE_TH = 48;
@@ -96170,6 +96170,71 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3
   }
 }
 `;
+    // ---- Schneller Weg: regelspezifischer Kernel (Laufzeit erzeugt, je Regelfolge im Cache) ----
+    // Jeder Thread haelt eine Wortspalte mit H = R + 2K Zeilen in Registern (Zeilen-Schieben statt Workgroup-Kachel); je Generation wird
+    // die Zeilensumme (links+mitte+rechts) einmal je Zeile gebildet und fuer drei Ausgabezeilen wiederverwendet. Nur die Randbits der
+    // Nachbarspalten gehen ueber den Workgroup-Speicher (1 Schreiben + 2 Lesen je Zeile und Generation, eine Barriere je Generation).
+    // Gleiche Randregel wie WGSL_STEP8: Woerter ausserhalb des Feldes sind 0, Fehler vom Rand wandern je Generation 1 Bit nach innen.
+    function fastRuleExpr(bm, sm) {
+        if (bm === 8 && sm === 12) return { need3: false, code: 'let nx = n1 & ~n2 & (n0 | m);' };
+        const eq = (q) => '(' + [0, 1, 2, 3].map(b => (((q >> b) & 1) ? '' : '~') + 'n' + b).join(' & ') + ')';
+        const orOf = (mask) => { const t = []; for (let q = 0; q < 9; q++) if ((mask >> q) & 1) t.push(eq(q)); return t.length ? t.join(' | ') : '0u'; };
+        return { need3: true, code: `let born = ${orOf(bm & ~1)}; let surv = ${orOf(sm)}; let nx = (m & surv) | (~m & born);` };
+    }
+    function fastWgsl(seq, R, WX) {
+        const K = seq.length, H = R + 2 * K, SW = WX + 2;
+        const L = [];
+        L.push('@group(0) @binding(1) var<storage, read> src: array<u32>;');
+        L.push('@group(0) @binding(2) var<storage, read_write> dst: array<u32>;');
+        L.push(`var<workgroup> sh: array<u32, ${2 * H * SW}>;`);
+        L.push(`@compute @workgroup_size(${WX})`);
+        L.push('fn main(@builtin(local_invocation_index) tx: u32, @builtin(workgroup_id) wg: vec3<u32>) {');
+        L.push(`  let X0 = i32(wg.x) * ${WX - 2} - 1;`);
+        L.push(`  let Y0 = i32(wg.y) * ${R} - ${K};`);
+        L.push('  let gx = X0 + i32(tx);');
+        L.push('  let colok = gx >= 0 && gx < i32(p.wd);');
+        L.push(`  let edge = X0 < 0 || X0 + ${WX} > i32(p.wd) || Y0 < 0 || Y0 + ${H} > i32(p.hd);`);
+        L.push(`  for (var q = tx; q < ${2 * H}u; q += ${WX}u) { sh[q * ${SW}u] = 0u; sh[q * ${SW}u + ${WX + 1}u] = 0u; }`);
+        for (let j = 0; j < H; j++) L.push(`  var a${j}: u32 = 0u;`);
+        L.push('  if (colok) {');
+        L.push('    let gu = u32(gx);');
+        for (let j = 0; j < H; j++) L.push(`    { let y = Y0 + ${j}; if (y >= 0 && y < i32(p.hd)) { a${j} = src[u32(y) * p.wd + gu]; } }`);
+        L.push('  }');
+        for (let s = 1; s <= K; s++) {
+            const lo = s - 1, hi = H - s, base = (s & 1) * H;
+            const ex = fastRuleExpr(seq[s - 1].bm, seq[s - 1].sm);
+            L.push(`  { // Generation ${s}`);
+            for (let i = lo; i <= hi; i++) L.push(`    sh[${(base + i) * SW}u + tx + 1u] = a${i};`);
+            L.push('    workgroupBarrier();');
+            for (let i = lo; i <= hi; i++) {
+                L.push(`    let l${i} = sh[${(base + i) * SW}u + tx]; let r${i} = sh[${(base + i) * SW}u + tx + 2u];`);
+                L.push(`    let sl${i} = (a${i} << 1u) | (l${i} >> 31u); let sr${i} = (a${i} >> 1u) | (r${i} << 31u);`);
+                L.push(`    let x${i} = sl${i} ^ sr${i}; let p${i} = sl${i} & sr${i}; let s${i} = x${i} ^ a${i}; let c${i} = p${i} | (a${i} & x${i});`);
+            }
+            for (let j = lo + 1; j <= hi - 1; j++) {
+                const u = j - 1, d = j + 1;
+                L.push(`    {`);
+                L.push(`      let m = a${j};`);
+                L.push(`      let t = s${u} ^ s${d}; let n0 = t ^ x${j}; let k1 = (s${u} & s${d}) | (x${j} & t);`);
+                L.push(`      let uu = c${u} ^ c${d}; let vv = p${j} ^ k1; let n1 = uu ^ vv;`);
+                L.push(`      let x1 = c${u} & c${d}; let x2 = p${j} & k1; let n2 = x1 ^ x2 ^ (uu & vv);`);
+                if (ex.need3) L.push('      let n3 = x1 & x2;');
+                L.push(`      ${ex.code}`);
+                L.push(`      a${j} = nx;`);
+                L.push('    }');
+            }
+            L.push('    if (edge) {');
+            for (let j = lo + 1; j <= hi - 1; j++) L.push(`      if (!(colok && u32(Y0 + ${j}) < p.hd)) { a${j} = 0u; }`);
+            L.push('    }');
+            L.push('  }');
+        }
+        L.push(`  if (colok && tx >= 1u && tx <= ${WX - 2}u) {`);
+        L.push('    let gu = u32(gx);');
+        for (let j = K; j < K + R; j++) L.push(`    { let y = Y0 + ${j}; if (y >= 0 && y < i32(p.hd)) { dst[u32(y) * p.wd + gu] = a${j}; } }`);
+        L.push('  }');
+        L.push('}');
+        return WGSL_COMMON + L.join('\n');
+    }
     const WGSL_SPRINKLE = WGSL_COMMON + `
 @group(0) @binding(2) var<storage, read_write> dst: array<atomic<u32>>;
 @compute @workgroup_size(64)
@@ -96320,6 +96385,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             this.pStep8 = mk(WGSL_STEP8);
             this.fuse = true;          // Mehrschritt-Durchgang (zum Vergleichen abschaltbar)
             this.fusedDispatches = 0;
+            this.fast = true;          // regelspezifischer Schnellweg (abschaltbar zum Vergleichen)
+            this.pipe = { depth: 2, m: 48 };
+            this.fastCfg = { K: 8, R: 32, WX: 32 };
+            this.fastPipes = new Map();
+            this.fastDispatches = 0;
             this.pSprinkle = mk(WGSL_SPRINKLE);
             this.pStats = mk(WGSL_STATS);
             this.pExtract = mk(WGSL_EXTRACT);
@@ -96331,13 +96401,25 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             this.i32 = new Int32Array(this.uniData);
             this.f32 = new Float32Array(this.uniData);
             this.statBuf = device.createBuffer({ size: 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
-            this.statRead = device.createBuffer({ size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+            this.statReads = [0, 1, 2, 3].map(() => device.createBuffer({ size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
+            this.statRead = this.statReads[0]; this.statIdx = 0;
             this.bufs = null;       // [A, B]
             this.cur = 0;
             this.ox = 0; this.oy = 0; this.wd = 0; this.hd = 0;
             this.population = 0;
             this.stepMs = 0;        // gemessen: ms je Generation
             this.stepWords = 0;
+        }
+
+        _fastPipe(seq) {
+            const c = this.fastCfg, key = seq.map(t => t.bm + ':' + t.sm).join(',') + '|' + c.R + '|' + c.WX;
+            let pl = this.fastPipes.get(key);
+            if (!pl) {
+                const module = this.device.createShaderModule({ code: fastWgsl(seq, c.R, c.WX) });
+                pl = this.device.createComputePipeline({ layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.bgl] }), compute: { module, entryPoint: 'main' } });
+                this.fastPipes.set(key, pl);
+            }
+            return pl;
         }
 
         get loaded() { return this.bufs !== null; }
@@ -96473,11 +96555,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             return this._grow(rect);
         }
 
-        async _readStats() {
-            const d = this.device;
-            await this.statRead.mapAsync(GPUMapMode.READ);
-            const v = new Uint32Array(this.statRead.getMappedRange().slice(0));
-            this.statRead.unmap();
+        async _readStats(rb) {
+            rb = rb || this.statRead;
+            await rb.mapAsync(GPUMapMode.READ);
+            const v = new Uint32Array(rb.getMappedRange().slice(0));
+            rb.unmap();
             return { flags: v[0], count: v[1] };
         }
 
@@ -96507,7 +96589,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             if (need && !this.ensureCovers(need)) return { done: 0, inv, failed: 'platz' };
             let capped = win !== null && win.capped;
             const t0 = performance.now();
-            let done = 0, batch = Math.min(n, 4), count = this.population;
+            let done = 0, batch = Math.min(n, this.fast ? this.fastCfg.K : 4), count = this.population;
             const base = {
                 bm: rule.bm, sm: rule.sm,
                 flags: (pSp > 0 ? 1 : 0) | (pDie > 0 ? 2 : 0) | (win ? 4 : 0),
@@ -96516,12 +96598,32 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 winX0: win ? win.x0 - this.ox : 0, winX1: win ? win.x1 - this.ox : 0,
                 winY0: win ? win.y0 - (this.oy >> 5) : 0, winY1: win ? win.y1 - (this.oy >> 5) : 0,
             };
-            while (done < n) {
-                const m = Math.min(batch, n - done, BATCH_MAX);
+            // Zwei Durchgaenge gleichzeitig in der Warteschlange (nur schneller Pfad): die Grafikkarte wartet nicht auf das Auslesen.
+            // Zwei Durchgaenge zu je <= PIPE_M Generationen bleiben unter BAND_H, ein Randkontakt geht also nie verloren.
+            const piped = this.fast && opts.noFast !== true && !rnd && !win;
+            const maxM = piped ? this.pipe.m : BATCH_MAX, depth = piped ? this.pipe.depth : 1;
+            const inflight = [];
+            let sub = 0, lastT = 0, ri = 0;
+            const harvest = async () => {
+                const f = inflight.shift();
+                const st = await f.p;
+                const now = performance.now();
+                done += f.m;
+                count = st.count;
+                this.population = count;
+                this.stepMs = (now - Math.max(f.tb, lastT)) / f.m;
+                lastT = now;
+                this.stepWords = this.wd * this.hd;
+                return st.flags;
+            };
+            while (sub < n) {
+                let m = Math.min(batch, n - sub, maxM);
+                // volle Mehrschritt-Durchgaenge, damit kein Rest einzeln laeuft (Rest nur am Ende des Auftrags)
+                if (this.fast && m > this.fastCfg.K && m < n - sub) m -= m % this.fastCfg.K;
                 // Parameter je Generation
                 const sprinkles = [], gens = [];
                 for (let g = 0; g < m; g++) {
-                    const h = LC.hashRng(seed, gen + done + g);
+                    const h = LC.hashRng(seed, gen + sub + g);
                     const o = { ...base, keySp: LC.hashKey(h, 1), keyDie: LC.hashKey(h, 2) };
                     if (!rnd) { const dr = LC.derive(rule, inv); o.bm = dr.bm; o.sm = dr.sm; inv = dr.next; }
                     if (pSp > 0) {
@@ -96537,7 +96639,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 }
                 // Plan: je Eintrag 1 = ein Mehrschritt-Durchgang (FUSE_K Generationen), 0 = eine Generation einzeln
                 const plan = [];
+                const fk = this.fastCfg.K;
                 for (let g = 0; g < m;) {
+                    if (this.fast && opts.noFast !== true && !rnd && !win && g + fk <= m) {
+                        const seq = gens.slice(g, g + fk);
+                        if (seq.every(t => (t.bm & 1) === 0)) { plan.push([g, 2, this._fastPipe(seq)]); g += fk; this.fastDispatches++; this.fusedDispatches++; continue; }
+                    }
                     let ok = this.fuse && opts.noFuse !== true && g + FUSE_K <= m;
                     for (let k = 0; ok && k < FUSE_K; k++) if (sprinkles[g + k] > 0) ok = false;
                     if (ok) { this._slot(g, { ...gens[g], steps: gens.slice(g, g + FUSE_K) }); plan.push([g, 1]); g += FUSE_K; this.fusedDispatches++; }
@@ -96549,7 +96656,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 const cmd = d.createCommandEncoder();
                 const pass = cmd.beginComputePass();
                 let cur = this.cur;
-                for (const [g, fused] of plan) {
+                for (const [g, fused, fpipe] of plan) {
+                    if (fused === 2) {
+                        pass.setPipeline(fpipe);
+                        pass.setBindGroup(0, cur === 0 ? this.bgAB : this.bgBA, [g * SLOT]);
+                        pass.dispatchWorkgroups(Math.ceil(this.wd / (this.fastCfg.WX - 2)), Math.ceil(this.hd / this.fastCfg.R));
+                        cur = 1 - cur;
+                        continue;
+                    }
                     if (fused) {
                         pass.setPipeline(this.pStep8);
                         pass.setBindGroup(0, cur === 0 ? this.bgAB : this.bgBA, [g * SLOT]);
@@ -96573,26 +96687,28 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 pass.setBindGroup(0, cur === 0 ? this.bgAstat : this.bgBstat, [BATCH_MAX * SLOT]);
                 pass.dispatchWorkgroups(Math.ceil(this.wd / 8), Math.ceil(this.hd / 8));
                 pass.end();
-                cmd.copyBufferToBuffer(this.statBuf, 0, this.statRead, 0, 8);
+                const rb = this.statReads[ri = (ri + 1) % this.statReads.length];
+                cmd.copyBufferToBuffer(this.statBuf, 0, rb, 0, 8);
                 const tb = performance.now();
                 d.queue.submit([cmd.finish()]);
                 this.cur = cur;
-                const st = await this._readStats();
-                const ms = performance.now() - tb;
-                done += m;
-                count = st.count;
-                this.population = count;
-                this.stepMs = ms / m;
-                this.stepWords = this.wd * this.hd;
+                inflight.push({ m, tb, p: this._readStats(rb) });
+                sub += m;
+                if (inflight.length < depth) continue;
+                let flags = await harvest();
                 // Wer ins Band gewachsen ist, bekommt Feld (bei Birth 0 waechst nichts ueber das Fenster hinaus)
-                if (st.flags !== 0 && win === null) {
-                    if (!this._growEdges(st.flags)) return { done, count, capped, inv, failed: 'platz' };
+                if (flags !== 0 && win === null) {
+                    while (inflight.length) flags |= await harvest();
+                    if (!this._growEdges(flags)) return { done, count, capped, inv, failed: 'platz' };
                     if (win) { base.winX0 = win.x0 - this.ox; base.winX1 = win.x1 - this.ox; base.winY0 = win.y0 - (this.oy >> 5); base.winY1 = win.y1 - (this.oy >> 5); }
                 }
                 const left = budgetMs - (performance.now() - t0);
                 if (left <= 0) break;
                 batch = Math.max(1, Math.min(BATCH_MAX, Math.floor(left / Math.max(this.stepMs, 0.01) * 0.9)));
             }
+            let lateFlags = 0;
+            while (inflight.length) lateFlags |= await harvest();
+            if (lateFlags !== 0 && win === null && !this._growEdges(lateFlags)) return { done, count, capped, inv, failed: 'platz' };
             return { done, count, capped, inv };
         }
 
