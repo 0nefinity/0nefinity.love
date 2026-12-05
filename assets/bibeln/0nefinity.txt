@@ -95970,6 +95970,9 @@ tools/life-gpu.js
     if (!LC) throw new Error('life-gpu: LifeCore fehlt (life-core.js zuerst laden)');
 
     const BAND_W = 4, BAND_H = 128, BATCH_MAX = 100, SLOT = 256, SLOTS = BATCH_MAX + 4;
+    // Mehrschritt (temporal blocking): FUSE_K Generationen je Durchgang im Workgroup-Speicher, Kachel FUSE_TW x FUSE_TH Woerter
+    // plus je 1 Wort links/rechts und FUSE_K Zeilen oben/unten als Rand (32 Woerter x 64 Zeilen, zwei Puffer = 16 KiB)
+    const FUSE_K = 8, FUSE_TW = 30, FUSE_TH = 48;
     const MAX_WORDS = 2 ** 26;          // 256 MiB je Puffer
     const SPRINKLE_MAX = 1 << 22;
 
@@ -95982,7 +95985,8 @@ struct P {
   actual: u32, cx0: i32, cy0: i32, cols: u32,
   rows: u32, ks: u32, p0: u32, p1: u32,
   fx: f32, fy: f32, cpp: f32, bx: i32,
-  by: i32,
+  by: i32, q0: u32, q1: u32, q2: u32,
+  st: array<vec4<u32>, 8>,
 }
 struct S { flags: atomic<u32>, count: atomic<u32>, }
 @group(0) @binding(0) var<uniform> p: P;
@@ -96064,6 +96068,106 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   if ((p.flags & 1u) != 0u) { will |= hword(p.thrSp, p.keySp, tx, ya) & (alive | any1); }
   if ((p.flags & 2u) != 0u) { will &= ~(hword(p.thrDie, p.keyDie, tx, ya) & (any1 | alive)); }
   dst[u32(y) * p.wd + u32(x)] = will;
+}
+`;
+    // FUSE_K Generationen in einem Durchgang. Gleiche Bitlogik wie WGSL_STEP. Rand: Woerter ausserhalb des Feldes bleiben 0
+    // (wie rd), Fehler aus dem Rand wandern je Schritt um 1 Bit/Zeile nach innen und erreichen den Kern nicht.
+    const WGSL_STEP8 = WGSL_COMMON + `
+@group(0) @binding(1) var<storage, read> src: array<u32>;
+@group(0) @binding(2) var<storage, read_write> dst: array<u32>;
+var<workgroup> sh: array<u32, 4096>;
+fn rd(x: i32, y: i32) -> u32 {
+  if (x < 0 || y < 0 || x >= i32(p.wd) || y >= i32(p.hd)) { return 0u; }
+  return src[u32(y) * p.wd + u32(x)];
+}
+fn hword(thr: u32, key: u32, tx: u32, y: u32) -> u32 {
+  if (thr == 0u) { return 0u; }
+  if (thr == 0xFFFFFFFFu) { return 0xFFFFFFFFu; }
+  let cw = mix(mix(key ^ tx) ^ y);
+  var w = 0u;
+  for (var c = 0u; c < 32u; c++) {
+    if (mix(cw + (c + 1u) * 0x9E3779B9u) < thr) { w |= 1u << c; }
+  }
+  return w;
+}
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3<u32>) {
+  let X0 = i32(wg.x) * ${FUSE_TW} - 1;
+  let Y0 = i32(wg.y) * ${FUSE_TH} - ${FUSE_K};
+  for (var j = 0u; j < 8u; j++) {
+    let e = t + j * 256u;
+    sh[e] = rd(X0 + i32(e & 31u), Y0 + i32(e >> 5u));
+  }
+  workgroupBarrier();
+  for (var s = 0u; s < ${FUSE_K}u; s++) {
+    let sb = (s & 1u) * 2048u;
+    let db = 2048u - sb;
+    let prm = p.st[s];
+    for (var j = 0u; j < 8u; j++) {
+      let e = t + j * 256u;
+      let c = e & 31u; let r = e >> 5u;
+      let gx = X0 + i32(c); let gy = Y0 + i32(r);
+      var will = 0u;
+      if (gx >= 0 && gy >= 0 && gx < i32(p.wd) && gy < i32(p.hd)) {
+        if (r == 0u || r == 63u) {
+          will = sh[sb + e];
+        } else {
+          var ws: array<u32, 3>; var ms: array<u32, 3>; var es: array<u32, 3>;
+          for (var i = 0u; i < 3u; i++) {
+            let b = sb + e + (i - 1u) * 32u;
+            let m = sh[b];
+            var wl = 0u; var er = 0u;
+            if (c > 0u) { wl = sh[b - 1u]; }
+            if (c < 31u) { er = sh[b + 1u]; }
+            ms[i] = m;
+            ws[i] = (m << 1u) | (wl >> 31u);
+            es[i] = (m >> 1u) | ((er & 1u) << 31u);
+          }
+          let a = ws[0]; let b0 = ms[0]; let c3 = es[0];
+          let s1 = a ^ b0 ^ c3; let c1 = (a & b0) | (c3 & (a ^ b0));
+          let ee = ws[2]; let f = ms[2]; let g = es[2];
+          let s2 = ee ^ f ^ g; let c2 = (ee & f) | (g & (ee ^ f));
+          let h = ws[1]; let i2 = es[1];
+          let s3 = h ^ i2; let cm = h & i2;
+          let n0 = s1 ^ s2 ^ s3;
+          let k1 = (s1 & s2) | (s3 & (s1 ^ s2));
+          let uu = c1 ^ c2; let vv = cm ^ k1;
+          let n1 = uu ^ vv;
+          let x1 = c1 & c2; let x2 = cm & k1; let x3 = uu & vv;
+          let n2 = x1 ^ x2 ^ x3;
+          let n3 = x1 & x2;
+          let alive = ms[1];
+          let any1 = n0 | n1 | n2 | n3;
+          let nn0 = ~n0; let nn1 = ~n1; let nn2 = ~n2; let nn3 = ~n3;
+          var bmHere = prm.x;
+          if ((bmHere & 1u) != 0u && !((p.flags & 4u) != 0u && gx >= p.winX0 && gx <= p.winX1 && (gy >> 5) >= p.winY0 && (gy >> 5) <= p.winY1)) { bmHere = bmHere & ~1u; }
+          let smHere = prm.y;
+          var born = 0u;
+          var surv = 0u;
+          for (var q = 0u; q < 9u; q++) {
+            if ((((bmHere | smHere) >> q) & 1u) == 0u) { continue; }
+            let eq = select(nn0, n0, (q & 1u) != 0u) & select(nn1, n1, (q & 2u) != 0u) & select(nn2, n2, (q & 4u) != 0u) & select(nn3, n3, (q & 8u) != 0u);
+            if (((bmHere >> q) & 1u) != 0u) { born |= eq; }
+            if (((smHere >> q) & 1u) != 0u) { surv |= eq; }
+          }
+          will = (alive & surv) | (~alive & born);
+          let tx = p.oxLo + u32(gx); let ya = p.oyLo + u32(gy);
+          if ((p.flags & 1u) != 0u) { will |= hword(p.thrSp, prm.w, tx, ya) & (alive | any1); }
+          if ((p.flags & 2u) != 0u) { will &= ~(hword(p.thrDie, prm.z, tx, ya) & (any1 | alive)); }
+        }
+      }
+      sh[db + e] = will;
+    }
+    workgroupBarrier();
+  }
+  for (var j = 0u; j < 8u; j++) {
+    let e = t + j * 256u;
+    let c = e & 31u; let r = e >> 5u;
+    let gx = X0 + i32(c); let gy = Y0 + i32(r);
+    if (c >= 1u && c <= ${FUSE_TW}u && r >= ${FUSE_K}u && r < ${FUSE_K + FUSE_TH}u && gx >= 0 && gy >= 0 && gx < i32(p.wd) && gy < i32(p.hd)) {
+      dst[u32(gy) * p.wd + u32(gx)] = sh[e];
+    }
+  }
 }
 `;
     const WGSL_SPRINKLE = WGSL_COMMON + `
@@ -96213,6 +96317,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
             const mk = (code) => device.createComputePipeline({ layout, compute: { module: device.createShaderModule({ code }), entryPoint: 'main' } });
             this.pStep = mk(WGSL_STEP);
+            this.pStep8 = mk(WGSL_STEP8);
+            this.fuse = true;          // Mehrschritt-Durchgang (zum Vergleichen abschaltbar)
+            this.fusedDispatches = 0;
             this.pSprinkle = mk(WGSL_SPRINKLE);
             this.pStats = mk(WGSL_STATS);
             this.pExtract = mk(WGSL_EXTRACT);
@@ -96245,6 +96352,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             s[b + 12] = o.winX0 | 0; s[b + 13] = o.winX1 | 0; s[b + 14] = o.winY0 | 0; s[b + 15] = o.winY1 | 0;
             u[b + 16] = o.actual >>> 0; s[b + 17] = o.cx0 | 0; s[b + 18] = o.cy0 | 0; u[b + 19] = o.cols >>> 0;
             u[b + 20] = o.rows >>> 0; u[b + 21] = o.ks >>> 0;
+            if (o.steps) for (let k = 0; k < FUSE_K; k++) {
+                const t = o.steps[k], q = b + 32 + 4 * k;
+                u[q] = t.bm >>> 0; u[q + 1] = t.sm >>> 0; u[q + 2] = t.keyDie >>> 0; u[q + 3] = t.keySp >>> 0;
+            }
         }
 
         _groups() {
@@ -96408,7 +96519,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             while (done < n) {
                 const m = Math.min(batch, n - done, BATCH_MAX);
                 // Parameter je Generation
-                const sprinkles = [];
+                const sprinkles = [], gens = [];
                 for (let g = 0; g < m; g++) {
                     const h = LC.hashRng(seed, gen + done + g);
                     const o = { ...base, keySp: LC.hashKey(h, 1), keyDie: LC.hashKey(h, 2) };
@@ -96422,7 +96533,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                         o.cols = viewport.cols; o.rows = viewport.rows;
                     }
                     this._slot(g, o);
-                    sprinkles.push(o.actual);
+                    sprinkles.push(o.actual); gens.push(o);
+                }
+                // Plan: je Eintrag 1 = ein Mehrschritt-Durchgang (FUSE_K Generationen), 0 = eine Generation einzeln
+                const plan = [];
+                for (let g = 0; g < m;) {
+                    let ok = this.fuse && opts.noFuse !== true && g + FUSE_K <= m;
+                    for (let k = 0; ok && k < FUSE_K; k++) if (sprinkles[g + k] > 0) ok = false;
+                    if (ok) { this._slot(g, { ...gens[g], steps: gens.slice(g, g + FUSE_K) }); plan.push([g, 1]); g += FUSE_K; this.fusedDispatches++; }
+                    else { plan.push([g, 0]); g++; }
                 }
                 this._slot(BATCH_MAX, { ...base, cols: 0, rows: 0 });
                 d.queue.writeBuffer(this.uni, 0, this.uniData, 0, (BATCH_MAX + 1) * SLOT);
@@ -96430,7 +96549,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 const cmd = d.createCommandEncoder();
                 const pass = cmd.beginComputePass();
                 let cur = this.cur;
-                for (let g = 0; g < m; g++) {
+                for (const [g, fused] of plan) {
+                    if (fused) {
+                        pass.setPipeline(this.pStep8);
+                        pass.setBindGroup(0, cur === 0 ? this.bgAB : this.bgBA, [g * SLOT]);
+                        pass.dispatchWorkgroups(Math.ceil(this.wd / FUSE_TW), Math.ceil(this.hd / FUSE_TH));
+                        cur = 1 - cur;
+                        continue;
+                    }
                     pass.setPipeline(this.pStep);
                     pass.setBindGroup(0, cur === 0 ? this.bgAB : this.bgBA, [g * SLOT]);
                     pass.dispatchWorkgroups(Math.ceil(this.wd / 8), Math.ceil(this.hd / 8));

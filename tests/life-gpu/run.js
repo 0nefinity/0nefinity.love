@@ -30,6 +30,7 @@ const check = (name, ok, info) => { console.log(`  ${ok ? 'ok' : 'x '} ${name}${
         const r = await p.evaluate(() => window.runAll());
         for (const x of r.results) check('bitgleich: ' + x.name, x.ok, x.ok ? `${x.msCpu} ms CPU, ${x.msGpu} ms GPU` : (x.why || JSON.stringify(x)));
         check('alle Faelle gruen', r.ok && r.results.length >= 16, String(r.results.length) + ' Faelle');
+        check('Mehrschritt-Durchgaenge liefen (fusedDispatches > 0)', r.fused > 0, String(r.fused));
         const d = await p.evaluate(() => window.runDensity());
         check('Dichtebild GPU gleich CPU', d.ok, JSON.stringify(d.res));
 
@@ -40,6 +41,11 @@ const check = (name, ok, info) => { console.log(`  ${ok ? 'ok' : 'x '} ${name}${
         const sp = await p.evaluate(() => window.runSpeed(4096, 400));
         console.log('Durchsatz Suppe 4096^2:', JSON.stringify(sp));
         check('Durchsatz Suppe 4096^2 gemessen', sp.genPerSec > 0, JSON.stringify(sp));
+        const sizes = (process.env.SPEED_SIZES || '4096,8192,16384').split(',').map(Number);
+        for (const sz of sizes) for (const fuse of [false, true, false, true]) {
+            const r2 = await p.evaluate(([a, b, c]) => window.runSpeed(a, b, c), [sz, sz > 8192 ? 256 : 800, fuse]);
+            console.log('Speed ' + sz + '^2 fuse=' + fuse + ':', JSON.stringify(r2));
+        }
 
         // Rechenweg im Spiel: die dichte Suppe laeuft im Worker auf 'gpu'
         const g = await ctx.newPage();

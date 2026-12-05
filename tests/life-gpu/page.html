@@ -84,6 +84,7 @@ window.runAll = async function (only) {
             if (only && !sc.name.includes(only)) continue;
             try { out.results.push(await runOne(gpu, sc)); } catch (e) { out.results.push({ name: sc.name, ok: false, why: String(e && e.stack || e) }); }
         }
+        out.fused = gpu.fusedDispatches;
         // Wiedergabe in Stuecken (mehrere run()-Aufrufe mit wachsender Generation) ist oben schon abgedeckt (Gleiter)
     } catch (e) { out.fatal = String(e && e.stack || e); }
     out.ok = !out.fatal && out.results.length > 0 && out.results.every(r => r.ok);
@@ -138,8 +139,9 @@ window.runEdit = async function () {
 };
 
 // Durchsatz auf einer Suppe size x size (Generationen/s auf der GPU, gemessen mit Rueckkopplung); Software-Adapter erkennt man am Wert
-window.runSpeed = async function (size, gens) {
+window.runSpeed = async function (size, gens, fuse) {
     const gpu = await G.LifeGpu.create((m) => { throw new Error(m); });
+    if (fuse === false) gpu.fuse = false;
     const st = soup(size, size, 0, 0, 0.35, 42);
     gpu.load(st.snapshot(), null);
     const cfg = { ...BASE };
@@ -149,7 +151,7 @@ window.runSpeed = async function (size, gens) {
     let done = 0;
     while (done < gens) { const r = await gpu.run(cfg, 1, 8 + done, gens - done, vp); done += r.done; }
     const ms = performance.now() - t0;
-    return { size, gens: done, ms: Math.round(ms), genPerSec: Math.round(done * 1000 / ms), adapter: gpu.adapterInfo && gpu.adapterInfo.vendor };
+    return { size, fuse: gpu.fuse, fused: gpu.fusedDispatches, gens: done, ms: Math.round(ms), genPerSec: Math.round(done * 1000 / ms), cellUpdPerSec: Math.round(size * size * done * 1000 / ms), adapter: gpu.adapterInfo && gpu.adapterInfo.vendor };
 };
 
 // Dichtebild von der GPU gegen life-core (densitySnap): gleiche Summe; die CPU zaehlt in Zweierbloecken, die GPU im genauen Kasten, einzelne Pixel weichen daher ab
