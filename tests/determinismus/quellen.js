@@ -20,7 +20,7 @@ for (const [n, l] of code('tools/life-core.js')) {
 }
 // Kein Aufruf im Worker ohne hashRng: stepRows und sprinkle bekommen die Zufallsquelle der Generation
 const w = code('tools/workers/game0f1ife-worker.js').map(([, l]) => l).join('\n');
-assert(/LC\.stepRows\([^)]*rng/.test(w) && !/LC\.stepRows\([^)]*undefined/.test(w), 'Worker: stepRows ohne Zufallsquelle der Generation');
+assert(/LC\.stepRows\((?:[^()]|\(\))*rng/.test(w) && !/LC\.stepRows\((?:[^()]|\(\))*undefined/.test(w), 'Worker: stepRows ohne Zufallsquelle der Generation');
 assert(/LC\.sprinkle\([^)]*hashStream/.test(w), 'Worker: sprinkle ohne hashStream');
 const h = code('tools/workers/game0f1ife-helper.js').map(([, l]) => l).join('\n');
 assert(/stepRows\([^)]*rng/.test(h) && !/stepRows\([^)]*undefined/.test(h), 'Helfer: stepRows ohne Zufallsquelle der Generation');
@@ -35,6 +35,6 @@ assert(/TEST_SEED && data\.seed !== undefined \? data\.seed >>> 0 : drawSeed\(\)
 for (const t of ["case 'clear':", "case 'restore':", "case 'setCells':"]) {
     const i = w.indexOf(t); assert(i >= 0 && /seed = drawSeed\(\)/.test(w.slice(i, i + 220)), 'Worker: ' + t + ' zieht keinen neuen Startwert');
 }
-assert(/!wasOn && randomOn\(config\)\) seed = drawSeed\(\)/.test(w), 'Worker: Einschalten der Zufallsregel zieht keinen neuen Startwert');
+assert(/!wasOn && randomOn\(config\)\) \{\s*seed = drawSeed\(\)/.test(w), 'Worker: Einschalten der Zufallsregel zieht keinen neuen Startwert');
 assert(!/seed:/.test(fs.readFileSync(path.join(root, 'game0f1ife.html'), 'utf8').replace(/\/\/.*$/gm, '')), 'Seite schickt einen Startwert');
 console.log('Startwertprobe ok');

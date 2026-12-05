@@ -98,30 +98,32 @@ async function farOut(ctx, label, minFps) {
     check(`${label}: Reset weit draussen`, rs.gen < 30 && rs.scale <= 1.0001e-12 && rpx.lit > 50, JSON.stringify({ ...rs, lit: rpx.lit }));
     await p.close();
 
-    // Birth 0 ganz weit draussen: Leere wird nur um die Bildmitte gerechnet, das sieht man als helles Feld
-    // Surv 0-8: was einmal lebt, bleibt (sonst blinkt Birth 0 zwischen voll und leer)
+    // Birth 0 ganz weit draussen: das unendliche Feld rechnet exakt, ohne Fenster; der Hintergrund lebt dauerhaft
+    // Surv 0-8: was einmal lebt, bleibt (Hintergrund ab Generation 1 immer 1)
     p = await open(ctx, '?birthCount=0&survivalMin=0&survivalMax=8&spontaneousLife=0');
     await viewAt(p, 1e-12);
     await p.waitForTimeout(2000);
-    const b0 = await g(p, () => ({ capped: window.game0f1ife.state.capped, population: window.game0f1ife.state.population }));
-    check(`${label}: Birth 0 weit draussen: Ausschnitt nach Rechenkraft`, b0.capped === true && b0.population > 0, JSON.stringify(b0));
+    const b0 = await g(p, () => ({ capped: window.game0f1ife.state.capped, inv: window.game0f1ife.state.inv, cells: window.game0f1ife.state.cells.size }));
+    check(`${label}: Birth 0 weit draussen: unendliches Feld ohne Fenster`, b0.capped === false && b0.inv === 1, JSON.stringify(b0));
     res.b0Fps = await fps(p);
     check(`${label}: Birth 0 weit draussen fluessig`, res.b0Fps >= minFps, res.b0Fps.toFixed(1) + ' fps');
     const bpx = await pixels(p);
-    check(`${label}: Birth 0 weit draussen: Bildmitte hell`, bpx.center > 0, JSON.stringify(bpx));
+    check(`${label}: Birth 0 weit draussen: ganzes Bild hell, nur Graustufen`, bpx.center > 0 && bpx.colored === 0 && bpx.lit > 0.9 * bpx.w * bpx.h, JSON.stringify(bpx));
     await shot(p, `${label}-birth0-weit-draussen`);
 
-    // Viele Lebende knapp unter einem Pixel je Zelle: Birth 0 fuellt Millionen Zellen ins Bild
+    // Birth 0 mit Surv 2-3 blinkt: der Hintergrund lebt und stirbt im Wechsel (gewollt), auch bei einem halben Pixel je Zelle
+    await p.close();
+    p = await open(ctx, '?birthCount=0&survivalMin=2&survivalMax=3&spontaneousLife=0');
     const dpr = await g(p, () => devicePixelRatio);
     await viewAt(p, 0.5 / (16 * dpr));
     await p.waitForTimeout(2500);
-    // Birth 0 mit Surv 2-3 blinkt: alles lebt, alles stirbt; also das Maximum ueber einige Proben
-    const big = await g(p, () => new Promise(res => {
-        let m = 0, k = 0;
-        const t = setInterval(() => { m = Math.max(m, window.game0f1ife.state.population); if (++k >= 15) { clearInterval(t); res(m); } }, 100);
+    const seen = await g(p, () => new Promise(res => {
+        const s = new Set();
+        let k = 0;
+        const t = setInterval(() => { s.add(window.game0f1ife.state.inv); if (++k >= 30) { clearInterval(t); res([...s].sort()); } }, 100);
     }));
     res.bigFps = await fps(p);
-    check(`${label}: ${big} Lebende bei halbem Pixel je Zelle fluessig`, big > 1e6 && res.bigFps >= minFps, res.bigFps.toFixed(1) + ' fps');
+    check(`${label}: Birth 0 S2-3 blinkt (Hintergrund 0 und 1) und bleibt fluessig`, seen.length === 2 && res.bigFps >= minFps, JSON.stringify(seen) + ' ' + res.bigFps.toFixed(1) + ' fps');
     await shot(p, `${label}-birth0-halbes-pixel`);
     await p.close();
     return res;

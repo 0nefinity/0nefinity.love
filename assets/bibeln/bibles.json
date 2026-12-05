@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-05T01:46:09.466184Z",
+  "generatedAt": "2026-12-05T10:48:35.042890Z",
   "items": [
     {
       "file": "0nefinity.txt",
       "name": "0nefinity",
-      "rawCharCount": 4903787,
-      "charCount": 4213302,
+      "rawCharCount": 4913734,
+      "charCount": 4221616,
       "uniqueCharCount": 309,
       "uniqueChars": "\u0001 !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~£¤©°±²³´µ¶·¹¼½¿ÃÄÎÖ×Üßàâäéðö÷üŠŸɪʌˈː˙˸͚̀ͯΠαβεθλπρφᮊᮑᮔ᮲᮳᮴᮵᮷ᴾᵐᵠẞ‒–—‖‘’‚“”„•…‧‹›※⁂⁡₀₁€←↑→↓↔↗↵↺↻∅∆∈∏∑−∓∙√∞∮∴∿≈≙≠≡≣≤≥⊗⊘⊚⊡⋅⋔⋮⋯⋰⋱⌂⌈⌉⌊⌋⌘⏸⑂─═▁▂▃▄▅▆▇█▚▤▦▩▲△▶▼◆◉○◌◎◐◬◻★♡♫⚠⛶✌✎✓✕✗✡✥✦✧✨✳✶✺✻❂❋❌➕⠿⤓⧉⬠⬡⭳⸱・꞉️𝄆𝄇𝄈𝑐𝑖𝑟𝑧🌀🌈🌙🎲🎵🎶🎺💡💾📊📡🔄🔗🚀🤣🥁🧪",
       "layoutPresets": {
@@ -14,16 +14,16 @@
           "fontSize": 12,
           "charWidth": 7.2246,
           "lineHeight": 14.4,
-          "radius": 11814,
+          "radius": 11825,
           "bounds": {
-            "minX": -11814,
-            "maxX": 11814,
-            "minY": -11814,
-            "maxY": 11814,
-            "width": 23628,
-            "height": 23628
+            "minX": -11825,
+            "maxX": 11825,
+            "minY": -11825,
+            "maxY": 11825,
+            "width": 23650,
+            "height": 23650
           },
-          "worldSpan": 23628
+          "worldSpan": 23650
         }
       }
     },

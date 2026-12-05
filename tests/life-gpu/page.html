@@ -36,8 +36,10 @@ const SCEN = [
     { name: 'survival 0 B2', cfg: { birthCount: 2, survivalMin: 0, survivalMax: 0 }, w: 120, h: 120, d: 0.3, gens: 30 },
     { name: 'birth 8', cfg: { birthCount: 8, survivalMin: 1, survivalMax: 8 }, w: 150, h: 150, d: 0.5, gens: 30 },
     { name: 'birth 1 (waechst)', cfg: { birthCount: 1, survivalMin: 1, survivalMax: 1 }, w: 40, h: 40, d: 0.2, gens: 40 },
-    { name: 'birth 0 (Fenster)', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 0 }, w: 60, h: 60, d: 0.1, gens: 12, vp: { x: -50, y: -40, cols: 200, rows: 150 } },
+    { name: 'birth 0 (unendlich, Hintergrund wechselt)', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 0 }, w: 60, h: 60, d: 0.1, gens: 12, vp: { x: -50, y: -40, cols: 200, rows: 150 } },
     { name: 'birth 0 survival 2-3', cfg: { birthCount: 0, survivalMin: 2, survivalMax: 3 }, w: 80, h: 80, d: 0.3, gens: 10, vp: { x: -30, y: -30, cols: 160, rows: 160 } },
+    { name: 'birth 0 S8 (Hintergrund bleibt 1)', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 8 }, w: 60, h: 60, d: 0.3, gens: 9 },
+    { name: 'birth 0 B0+S0..7', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 7 }, w: 70, h: 70, d: 0.3, gens: 11 },
     { name: 'random death', cfg: { randomDeath: 0.02 }, w: 250, h: 250, d: 0.4, gens: 60 },
     { name: 'random life', cfg: { spontaneousLife: 0.0005 }, w: 200, h: 200, d: 0.3, gens: 60, vp: { x: 0, y: 0, cols: 200, rows: 200 } },
     { name: 'random life+death', cfg: { spontaneousLife: 0.001, randomDeath: 0.05 }, w: 180, h: 180, d: 0.35, gens: 50, vp: { x: -20, y: -20, cols: 220, rows: 220 } },
@@ -54,22 +56,24 @@ async function runOne(gpu, sc) {
     let cpu = sc.glider ? glider(0, 0) : soup(sc.w, sc.h, sc.x0 || 0, sc.y0 || 0, sc.d, 42);
     const start = cpu.snapshot();
     const t0 = performance.now();
-    for (let g = 0; g < sc.gens; g++) cpu = LC.step(cpu, cfg, vp, LC.hashRng(seed, g));
+    const rndRule = cfg.spontaneousLife > 0 || cfg.randomDeath > 0;
+    for (let g = 0; g < sc.gens; g++) cpu = LC.step(cpu, { ...cfg, bgInv: cpu.inv || 0 }, vp, LC.hashRng(seed, g));
     const tc = performance.now() - t0;
     const csig = sig(cpu.snapshot());
     const need = null;
     if (!gpu.load(start, need)) return { name: sc.name, ok: false, why: 'load passt nicht' };
     const t1 = performance.now();
-    let done = 0, res;
+    let done = 0, res, ginv = 0;
     while (done < sc.gens) {
-        res = await gpu.run(cfg, seed, done, sc.gens - done, vp);
+        res = await gpu.run({ ...cfg, bgInv: ginv }, seed, done, sc.gens - done, vp);
         if (res.failed) return { name: sc.name, ok: false, why: res.failed, done };
         done += res.done;
+        ginv = res.inv ? 1 : 0;
     }
     const tg = performance.now() - t1;
     const gsig = sig(await gpu.download());
-    const ok = csig.h === gsig.h && csig.count === gsig.count && csig.tiles === gsig.tiles && gpu.population === csig.count;
-    return { name: sc.name, ok, cpu: csig, gpu: gsig, pop: gpu.population, msCpu: Math.round(tc), msGpu: Math.round(tg), field: gpu.wd + 'x' + gpu.hd };
+    const ok = csig.h === gsig.h && csig.count === gsig.count && csig.tiles === gsig.tiles && gpu.population === csig.count && ginv === (cpu.inv ? 1 : 0);
+    return { name: sc.name, ok, inv: ginv, cpu: csig, gpu: gsig, pop: gpu.population, msCpu: Math.round(tc), msGpu: Math.round(tg), field: gpu.wd + 'x' + gpu.hd };
 }
 window.runAll = async function (only) {
     const out = { adapter: null, results: [] };

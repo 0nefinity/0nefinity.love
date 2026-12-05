@@ -282,12 +282,34 @@
     // Regel aus der Konfiguration: Nachbarzahl 0..8; nicht ganzzahlige Geburt trifft nie (count === 2.5 gibt es nicht)
     function ruleOf(cfg) {
         const birth = cfg.birthCount, smin = cfg.survivalMin, smax = cfg.survivalMax;
-        return {
-            birthEq: Number.isInteger(birth) && birth >= 0 && birth <= 8 ? birth : -1,
-            survLo: Math.max(0, Math.ceil(smin)),
-            survHi: Math.min(8, Math.floor(smax)),
-        };
+        const birthEq = Number.isInteger(birth) && birth >= 0 && birth <= 8 ? birth : -1;
+        const survLo = Math.max(0, Math.ceil(smin)), survHi = Math.min(8, Math.floor(smax));
+        let sm = 0;
+        for (let q = survLo; q <= survHi; q++) sm |= 1 << q;
+        return { birthEq, survLo, survHi, bm: birthEq >= 0 ? 1 << birthEq : 0, sm };
     }
+
+    /**
+     * Birth 0 auf dem unendlichen Feld (Golly-Verfahren): der Hintergrund ist immer einheitlich, gespeichert wird nur
+     * die endliche Abweichung s = real XOR inv (Hintergrund 0 im Speicher). inv = Hintergrundbit der echten Welt.
+     * derive(rule, inv) gibt die Regel (9-Bit-Masken bm/sm, ohne Birth 0) fuer den Speicherzustand und das neue inv:
+     * Nachbarzahl k im Speicher ist echt inv ? 8-k : k; bm[k] = naechster echter Wert einer Hintergrundzelle, sm[k] einer
+     * Abweichungszelle, jeweils XOR neues inv. bm[0] ist damit immer 0: die Leere bleibt leer, nichts entsteht aus dem Nichts.
+     */
+    function derive(rule, inv) {
+        inv = inv ? 1 : 0;
+        const next = inv ? ((rule.sm >> 8) & 1) : (rule.bm & 1);
+        let bm = 0, sm = 0;
+        for (let k = 0; k < 9; k++) {
+            const n = inv ? 8 - k : k;
+            const fb = inv ? (rule.sm >> n) & 1 : (rule.bm >> n) & 1;     // Zelle real = inv
+            const fs = inv ? (rule.bm >> n) & 1 : (rule.sm >> n) & 1;     // Zelle real = !inv
+            bm |= (fb ^ next) << k; sm |= (fs ^ next) << k;
+        }
+        return { bm, sm, next };
+    }
+    // Ruhe (Quiet) und HashLife brauchen eine gleichbleibende Regel: das Hintergrundbit aendert sich nicht mehr
+    function steadyInv(rule, inv) { return derive(rule, inv).next === (inv ? 1 : 0); }
 
     /**
      * Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht.
@@ -312,6 +334,11 @@
             nx = cnx; ny = cny;
         }
         return { x0, y0, x1: x0 + nx - 1, y1: y0 + ny - 1, capped };
+    }
+
+    // Fenster nur fuer Zufallsregeln mit Birth 0 (dort ist die Welt nicht als endliche Abweichung darstellbar); sonst null
+    function windowFor(cfg, viewport, maxTiles) {
+        return cfg.spontaneousLife > 0 || cfg.randomDeath > 0 ? voidWindow(viewport, ruleOf(cfg).birthEq, maxTiles) : null;
     }
 
     // Arbeitszeilen einer Kachel (je eine Zeile Rand oben/unten), einmal angelegt und wiederverwendet
@@ -366,13 +393,19 @@
     function stepRows(keys, data, cfg, win, tyA, tyB, rng, quiet) {
         rng = rng || Math.random;
         const hashed = rng.hashed === true;
-        const { birthEq, survLo, survHi } = ruleOf(cfg);
+        const rule = ruleOf(cfg);
         const pSp = cfg.spontaneousLife, pDie = cfg.randomDeath;
+        const inv = cfg.bgInv ? 1 : 0;
+        const rnd = pSp > 0 || pDie > 0;
+        if (rnd && inv) throw new Error('Zufallsregel braucht Hintergrund 0 (Abweichungsdarstellung gilt nur ohne Zufall)');
+        // Zufall: Birth 0 nur im Fenster (Altweg); sonst die abgeleitete Regel auf der Abweichung
+        const dr = rnd ? { bm: rule.bm, sm: rule.sm } : derive(rule, inv);
+        const smask = dr.sm;
         const thrSp = hashed ? hashThreshold(pSp) : 0, thrDie = hashed ? hashThreshold(pDie) : 0;
         const keySp = hashed ? hashKey(rng, 1) : 0, keyDie = hashed ? hashKey(rng, 2) : 0;
         const needSp = pSp > 0, needDie = pDie > 0;
         quiet = quiet || null;
-        if (quiet !== null && (needSp || needDie || birthEq === 0)) throw new Error('Ruhige Kacheln nur bei deterministischer Regel ohne Birth 0');
+        if (quiet !== null && (needSp || needDie || !steadyInv(rule, inv))) throw new Error('Ruhige Kacheln nur bei deterministischer Regel mit gleichbleibendem Hintergrund');
         const ch1 = quiet !== null ? quiet.ch1 : null, ch2 = quiet !== null ? quiet.ch2 : null;
         const dirty1 = quiet !== null ? dilate(quiet.gone1) : null, dirty2 = quiet !== null ? dilate(quiet.gone2) : null;
         const prevK = quiet !== null ? quiet.prevKeys : null, prevD = quiet !== null ? quiet.prevData : null;
@@ -520,13 +553,13 @@
                     EAST[i] = (m >>> 1) | ((er & 1) << 31);
                 }
 
-                const birthHere = birthEq === 0 && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? -1 : birthEq;
+                const bmHere = (dr.bm & 1) && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? dr.bm & ~1 : dr.bm;
                 let any = 0, diff = 0;
                 if (WK !== null) {
                     const ty32 = (ty * 32) | 0;
                     if (needSp) { if (hashed) WK.hashmask(WK.sp, thrSp, keySp, tx, ty32); else randomMask(SP_MASK, pSp, rng); }
                     if (needDie) { if (hashed) WK.hashmask(WK.die, thrDie, keyDie, tx, ty32); else randomMask(DIE_MASK, pDie, rng); }
-                    const res = WK.tile(birthHere, survLo, survHi, (needSp ? 1 : 0) | (needDie ? 2 : 0));
+                    const res = WK.tile(bmHere, smask, (needSp ? 1 : 0) | (needDie ? 2 : 0));
                     any = res & 1; diff = res >> 1;
                     outData.set(WOUT, o);
                 } else {
@@ -552,9 +585,13 @@
                     const any1 = n0 | n1 | n2 | n3;
                     const nn0 = ~n0, nn1 = ~n1, nn2 = ~n2, nn3 = ~n3;
                     // Bitmaske "genau q Nachbarn" nur fuer die Zahlen, die die Regel braucht
-                    const born = birthHere < 0 ? 0 : ((birthHere & 1) ? n0 : nn0) & ((birthHere & 2) ? n1 : nn1) & ((birthHere & 4) ? n2 : nn2) & ((birthHere & 8) ? n3 : nn3);
-                    let surv = 0;
-                    for (let q = survLo; q <= survHi; q++) surv |= ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
+                    let born = 0, surv = 0;
+                    for (let q = 0; q < 9; q++) {
+                        if (((bmHere | smask) >> q & 1) === 0) continue;
+                        const eq = ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
+                        if (bmHere >> q & 1) born |= eq;
+                        if (smask >> q & 1) surv |= eq;
+                    }
                     let will = (alive & surv) | (~alive & born);
                     if (needSp) will |= SP_MASK[r] & (alive | any1);
                     if (needDie) will &= ~(DIE_MASK[r] & (any1 | alive));
@@ -636,9 +673,9 @@
             this.prevKeys = null; this.prevData = null; this.prevPrevKeys = null;
         }
         prepare(snap, cfg) {
-            const { birthEq, survLo, survHi } = ruleOf(cfg);
-            if (cfg.spontaneousLife > 0 || cfg.randomDeath > 0 || birthEq === 0) { this.reset(); return null; }
-            const rule = birthEq + ',' + survLo + ',' + survHi;
+            const r = ruleOf(cfg), inv = cfg.bgInv ? 1 : 0;
+            if (cfg.spontaneousLife > 0 || cfg.randomDeath > 0 || !steadyInv(r, inv)) { this.reset(); return null; }
+            const rule = r.birthEq + ',' + r.survLo + ',' + r.survHi + ',' + inv;
             if (snap.keys !== this.lastKeys || snap.data !== this.lastData || rule !== this.rule) {
                 this.reset();
                 this.rule = rule;
@@ -764,10 +801,12 @@
         rng = rng || Math.random;
         opts = opts || {};
         const snap = store.normalized ? store.snapshot() : store;
-        const win = voidWindow(viewport, ruleOf(cfg).birthEq, opts.maxVoidTiles || VOID_TILE_LIMIT);
+        const win = windowFor(cfg, viewport, opts.maxVoidTiles || VOID_TILE_LIMIT);
         const res = stepRows(snap.keys, snap.data, cfg, win, -Infinity, Infinity, rng);
         const sp = sprinkle(res, viewport, cfg.spontaneousLife, opts.maxSprinkle || SPRINKLE_LIMIT, rng.hashed ? hashStream(rng) : rng);
         const next = CellStore.fromSnapshot(sp.snap);
+        const rnd = cfg.spontaneousLife > 0 || cfg.randomDeath > 0;
+        next.inv = rnd ? 0 : derive(ruleOf(cfg), cfg.bgInv ? 1 : 0).next;
         next.voidCapped = win !== null && win.capped;
         next.sprinkleCapped = sp.capped;
         return next;
@@ -801,7 +840,7 @@
     // === AUS DER FERNE: Dichtebild ===
     // acc: {vpX, vpY, cellPx (Zelle in Dichtepixeln), W, H, counts Float32Array(W*H), lit Int32Array(W*H), n}
     function densityAcc(vpX, vpY, cellPx, W, H) {
-        return { vpX, vpY, cellPx, W, H, counts: new Float32Array(W * H), lit: new Int32Array(W * H), n: 0 };
+        return { vpX, vpY, cellPx, W, H, counts: new Float32Array(W * H), lit: new Int32Array(W * H), n: 0, inv: 0 };
     }
     function densityLit(acc, px, py, n) {
         if (px < 0 || py < 0 || px >= acc.W || py >= acc.H) return;
@@ -859,9 +898,20 @@
     }
     // Leuchten nach Belegung: was lebt, bleibt sichtbar (mindestens floor), ein volles Pixel leuchtet ganz.
     // out32: RGBA (little endian), unbelegte Pixel bleiben durchsichtig.
+    // acc.inv = 1: der Speicher hat Hintergrund 0, die echte Welt ist s XOR 1. Dann zaehlt jedes Pixel die echten
+    // Lebenden (Pixelflaeche minus gespeicherte), ein ganz volles Pixel leuchtet ganz; ohne Lebende bleibt es durchsichtig.
     function densityColor(acc, rgb, floor, out32) {
         const cellsPerPixel = 1 / (acc.cellPx * acc.cellPx);
         const R = rgb[0], G = rgb[1], B = rgb[2];
+        if (acc.inv) {
+            for (let i = 0; i < acc.W * acc.H; i++) {
+                const real = cellsPerPixel - acc.counts[i];
+                if (real < 1e-6) continue;
+                const v = floor + (1 - floor) * Math.min(1, Math.sqrt(real / cellsPerPixel));
+                out32[i] = 0xFF000000 | (Math.round(B * v) << 16) | (Math.round(G * v) << 8) | Math.round(R * v);
+            }
+            return;
+        }
         for (let j = 0; j < acc.n; j++) {
             const i = acc.lit[j];
             const v = floor + (1 - floor) * Math.min(1, Math.sqrt(acc.counts[i] / cellsPerPixel));
@@ -870,7 +920,7 @@
     }
 
     const api = {
-        CellStore, step, stepRows, useWasm, noWasm, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
+        CellStore, step, stepRows, useWasm, noWasm, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, windowFor, ruleOf, derive, steadyInv, tilesInRect, lowerBound, popcount,
         densityAcc, densityLit, densityTile, densitySnap, densityColor,
         TILE_LIMIT, VOID_TILE_LIMIT, SPRINKLE_LIMIT, checkCell
     };

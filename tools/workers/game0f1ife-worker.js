@@ -7,7 +7,7 @@
  * und nimmt sich so viel, wie in das Zeitbudget passt, das die Seite schickt (ein Bild lang).
  * Drei Rechenwege, gewaehlt wird nach Messung (kommt der Worker nicht hinterher, probiert er den anderen):
  *  - HashLife (tools/hashlife.js) fuer deterministische Regeln: springt 2^k Generationen auf einmal.
- *  - Kachel-Bitgrid (tools/life-core.js) fuer Zufall und Birth 0, bei grosser Last verteilt auf Hilfs-Worker,
+ *  - Kachel-Bitgrid (tools/life-core.js) fuer Zufall und als Rueckfall, bei grosser Last verteilt auf Hilfs-Worker,
  *    einen je Kern (navigator.hardwareConcurrency).
  *  - WebGPU (tools/life-gpu.js) fuer dichte, wilde Gebiete: die Welt bleibt als Bitfeld auf der Grafikkarte,
  *    bitgenau wie life-core (Zufall per Hash statt Math.random). Ohne WebGPU laut gemeldet, dann nur CPU.
@@ -52,6 +52,11 @@ let cells = new LC.CellStore();      // Welt im Kachel-Weg
 let hl = null;                       // Welt im HashLife-Weg
 let stash = null;                    // Welt vor dem Zuruecksetzen (Rueckgaengig)
 let capped = false;                  // Leere oder spontanes Leben nur ausschnittweise gerechnet
+// Echtes Hintergrundbit der Welt: die gespeicherten Kacheln sind die Abweichung davon (echt = gespeichert XOR bgInv).
+// Birth 0 ohne S8 wechselt es jede Generation, mit S8 bleibt es ab Generation 1 auf 1: die unendliche Leere ist dann
+// Teil der Welt (alle Wege rechnen auf der Abweichung, siehe LC.derive). Zufallsregeln bleiben bei 0 (Fenster-Altweg).
+let bgInv = 0;
+const rcfg = () => ({ ...config, bgInv });
 
 const DENSITY_PX = 2, DENSITY_FLOOR = 0.3, DENSITY_MAX_PIXELS = 1 << 20;
 const nav = self.navigator || {};
@@ -86,7 +91,13 @@ const quiet = new LC.Quiet();
 let quietSkipped = 0;
 
 function deterministic() {
-    return !(config.spontaneousLife > 0) && !(config.randomDeath > 0) && LC.ruleOf(config).birthEq !== 0;
+    return !(config.spontaneousLife > 0) && !(config.randomDeath > 0);
+}
+// HashLife rechnet nur mit wechselndem (alt) oder gleichbleibendem Hintergrund, nicht im Uebergang (Birth 0 mit S8, Generation 0)
+function hashOk() {
+    if (!deterministic()) return false;
+    const r = LC.ruleOf(config);
+    return (LC.derive(r, 0).next === 1 && LC.derive(r, 1).next === 0) || LC.steadyInv(r, bgInv);
 }
 
 // HashLife glaenzt bei Ordnung (Guns, Raumschiffe, Stillleben), Kacheln bei Chaos (Suppe).
@@ -137,7 +148,7 @@ function wantEngine() {
     // HashLife laedt die Welt zuerst in seinen Baum; das ist nicht unterbrechbar und kostet bei einer dichten Suppe
     // (Handy, 4x gedrosselt: ca. 700k Zellen, 2 s Stille, am Anfang 0 Gen/s). Ab HASH_PROBE_MAX_CELLS betritt eine
     // CPU-Welt HashLife nicht neu; wer schon dort ist, bleibt.
-    const det = deterministic() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS);
+    const det = hashOk() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS);
     const cands = ['tile'];
     if (det) cands.push('hash');
     if (gpuEligible()) cands.push('gpu');
@@ -171,7 +182,7 @@ async function leaveGpu() {
 async function ensureEngine() {
     const want = wantEngine();
     if (want === engine) {
-        if (engine === 'hash') hl.setRule(config);
+        if (engine === 'hash') hl.setRule(rcfg());
         return;
     }
     if (engine === 'gpu') await leaveGpu();
@@ -189,8 +200,8 @@ async function ensureEngine() {
     }
     if (want === 'hash') {
         const snap = cells.normalized();
-        if (!hl) { hl = new HashLife(config); hl.maxNodes = MAX_NODES; }
-        hl.setRule(config);
+        if (!hl) { hl = new HashLife(rcfg()); hl.maxNodes = MAX_NODES; }
+        hl.setRule(rcfg());
         hl.loadTiles(snap.keys, snap.data);
         cells = null;
         // Erster Besuch (Sonde): klein anfangen. Ein grosser Sprung ueber eine dichte Suppe ist nicht unterbrechbar und
@@ -213,8 +224,9 @@ async function toCpu() {
 function population() { return engine === 'hash' ? hl.population : engine === 'gpu' ? gpu.population : cells.size; }
 
 function emptyWorld() {
-    if (engine === 'hash') { hl = new HashLife(config); hl.maxNodes = MAX_NODES; }
-    else cells = new LC.CellStore();
+    bgInv = 0;
+    if (engine === 'hash' && hashOk()) { hl = new HashLife(rcfg()); hl.maxNodes = MAX_NODES; }
+    else { engine = 'tile'; hl = null; cells = new LC.CellStore(); }
 }
 
 // === HILFS-WORKER ===
@@ -290,9 +302,9 @@ async function parallelRows(snap, win, parts, qin, rng) {
                 prevKeys: part(pk, p0 * 2, p1 * 2, transfer), prevData: part(qin.prevData, p0 * 32, p1 * 32, transfer),
             };
         }
-        return onHelper(hs[c], { keys: k, data: d, cfg: config, win, tyA: s.tyA, tyB: s.tyB, rng, quiet: q }, transfer);
+        return onHelper(hs[c], { keys: k, data: d, cfg: rcfg(), win, tyA: s.tyA, tyB: s.tyB, rng, quiet: q }, transfer);
     });
-    const first = LC.stepRows(keys, data, config, win, strips[0].tyA, strips[0].tyB, rng, qin);
+    const first = LC.stepRows(keys, data, rcfg(), win, strips[0].tyA, strips[0].tyB, rng, qin);
     const results = [first, ...(await Promise.all(jobs))];
     return LC.concatRows(results, SHARED);
 }
@@ -307,15 +319,15 @@ function voidBudget() {
 async function tileGeneration() {
     const snap = cells.normalized();
     const maxTiles = voidBudget();
-    const win = LC.voidWindow(viewport, LC.ruleOf(config).birthEq, maxTiles);
+    const win = LC.windowFor(rcfg(), viewport, maxTiles);
     const tiles = snap.keys.length / 2 + (win ? (win.x1 - win.x0 + 1) * (win.y1 - win.y0 + 1) : 0);
     const parts = CORES - 1;
     const t0 = performance.now();
-    const qin = quiet.prepare(snap, config);
+    const qin = quiet.prepare(snap, rcfg());
     const rng = LC.hashRng(seed, genNo);
     let res;
     if (parts < 2 || tiles * msTile1 < 4) {
-        res = LC.stepRows(snap.keys, snap.data, config, win, -Infinity, Infinity, rng, qin);
+        res = LC.stepRows(snap.keys, snap.data, rcfg(), win, -Infinity, Infinity, rng, qin);
         if (res.work > 64) msTile1 = 0.7 * msTile1 + 0.3 * (performance.now() - t0) / res.work;
     } else {
         res = await parallelRows(snap, win, parts, qin, rng);
@@ -327,6 +339,7 @@ async function tileGeneration() {
     if (qin !== null) { quiet.commit(snap, res); quietSkipped += res.skipped || 0; }
     const sp = LC.sprinkle(res, viewport, config.spontaneousLife, maxTiles, LC.hashStream(rng));
     genNo++;
+    bgInv = randomOn(config) ? 0 : LC.derive(LC.ruleOf(config), bgInv).next;
     cells = LC.CellStore.fromSnapshot(sp.snap);
     capped = (win !== null && win.capped) || sp.capped;
 }
@@ -339,16 +352,16 @@ async function backup(transfer) {
     if (now - lastBackupAt < Math.max(2000, 25 * backupMs)) return null;
     let b;
     if (engine === 'gpu') {
-        b = { kind: 'tiles', ...(await gpu.download()) };
+        b = { kind: 'tiles', inv: bgInv, ...(await gpu.download()) };
         transfer.push(b.keys.buffer, b.data.buffer);
     } else if (engine === 'hash') {
-        b = { kind: 'tree', ...hl.exportTree() };
+        b = { kind: 'tree', inv: bgInv, ...hl.exportTree() };
         transfer.push(b.children.buffer);
     } else if (cells.overCount === 0 && isShared(cells.snapKeys) && isShared(cells.snapData)) {
         // geteilt: die Seite haelt dieselben Kacheln, ohne Kopie (eine Generation aendert sie nie, sie legt neue an)
-        b = { kind: 'tiles', keys: cells.snapKeys, data: cells.snapData, count: cells.size };
+        b = { kind: 'tiles', inv: bgInv, keys: cells.snapKeys, data: cells.snapData, count: cells.size };
     } else {
-        b = { kind: 'tiles', ...cells.snapshot() };
+        b = { kind: 'tiles', inv: bgInv, ...cells.snapshot() };
         transfer.push(b.keys.buffer, b.data.buffer);
     }
     lastBackupAt = performance.now();
@@ -360,7 +373,7 @@ async function backup(transfer) {
 async function postView(seq, epoch, steps, edge = false) {
     const v = viewport;
     // shared/quietSkipped: nur zum Messen (Tests), die Seite zeigt sie nicht
-    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null, edge, shared: SHARED, quietSkipped };
+    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, inv: bgInv, density: null, edge, shared: SHARED, quietSkipped };
     quietSkipped = 0;
     const transfer = [];
     msg.backup = await backup(transfer);
@@ -386,6 +399,7 @@ async function postView(seq, epoch, steps, edge = false) {
         else if (engine === 'hash') hl.density(acc);
         else { const s = cells.normalized(); LC.densitySnap(acc, s.keys, s.data); }
         const buf = new ArrayBuffer(W * H * 4);
+        acc.inv = bgInv;
         LC.densityColor(acc, v.rgb, DENSITY_FLOOR, new Uint32Array(buf));
         msg.density = { buf, W, H, k, x: v.x, y: v.y, cellPx: v.cellPx };
         msg.keys = new Float64Array(0); msg.data = new Uint32Array(0); msg.count = 0;
@@ -394,11 +408,13 @@ async function postView(seq, epoch, steps, edge = false) {
     self.postMessage(msg, transfer);
 }
 
+// Bearbeiten in echten Zellen: gespeichert wird die Abweichung vom Hintergrund
 function setCell(x, y, alive) {
-    if (engine === 'hash') hl.setCell(x, y, alive);
-    else if (alive) cells.add(x, y); else cells.delete(x, y);
+    const v = alive !== (bgInv === 1);
+    if (engine === 'hash') hl.setCell(x, y, v);
+    else if (v) cells.add(x, y); else cells.delete(x, y);
 }
-function getCell(x, y) { return engine === 'hash' ? hl.getCell(x, y) : cells.has(x, y); }
+function getCell(x, y) { return (engine === 'hash' ? hl.getCell(x, y) : cells.has(x, y)) !== (bgInv === 1); }
 
 // === MESSAGE HANDLING ===
 // Nachrichten der Reihe nach, auch wenn eine Generation auf Hilfs-Worker wartet
@@ -411,12 +427,13 @@ async function handle(type, data) {
             seed = TEST_SEED && data.seed !== undefined ? data.seed >>> 0 : drawSeed();
             if (data.generation !== undefined) genNo = data.generation;
             const b = data.backup;
+            bgInv = randomOn(config) ? 0 : ((b && b.inv) || data.bgInv || 0) & 1;
             if (gpu) gpu.unload();
             if (b && b.kind === 'tree') {
                 // Sicherung aus HashLife: als Baum zurueck, ensureEngine packt sie bei Zufallsregeln in Kacheln um
                 engine = 'hash';
                 cells = null;
-                hl = HashLife.fromTree(b, deterministic() ? config : { ...config, spontaneousLife: 0, randomDeath: 0, birthCount: 3 });
+                hl = HashLife.fromTree(b, hashOk() ? rcfg() : { ...config, spontaneousLife: 0, randomDeath: 0, birthCount: 3, survivalMin: 2, survivalMax: 3, bgInv: 0 });
                 hl.maxNodes = MAX_NODES;
             } else {
                 engine = 'tile';
@@ -432,7 +449,15 @@ async function handle(type, data) {
         case 'config': {
             const wasOn = randomOn(config);
             config = { ...config, ...data };
-            if (!wasOn && randomOn(config)) seed = drawSeed();
+            if (!wasOn && randomOn(config)) {
+                seed = drawSeed();
+                if (bgInv) {
+                    // Zufall ist auf einem Hintergrund aus Einsen nicht als endliche Abweichung darstellbar: die Welt
+                    // wird so gelesen, wie sie gespeichert ist (Hintergrund 0)
+                    console.warn('game0f1ife: Zufallsregel mit Hintergrund 1 nicht darstellbar, Hintergrund wird 0');
+                    bgInv = 0;
+                }
+            }
             break;
         }
 
@@ -458,7 +483,7 @@ async function handle(type, data) {
                     const s0 = performance.now();
                     // Am Rand des Zaehlbaren bleibt die Welt, wie sie ist (expand haengt nur leeren Raum an),
                     // die Seite haelt an. Ein Neustart wuerde nur wieder an dieselbe Kante laufen.
-                    try { hl.step(hashK); } catch (err) {
+                    try { hl.step(hashK); bgInv = hl.inv; } catch (err) {
                         if (!(err instanceof RangeError && /Zaehlbare/.test(err.message))) throw err;
                         edge = true;
                         break;
@@ -473,9 +498,10 @@ async function handle(type, data) {
                 capped = false;
             } else if (engine === 'gpu') {
                 if (n > 0) {
-                    const r = await gpu.run(config, seed, genNo, n, viewport, { budgetMs });
+                    const r = await gpu.run(rcfg(), seed, genNo, n, viewport, { budgetMs });
                     done = r.done;
                     genNo += done;
+                    if (r.inv !== undefined) bgInv = r.inv;
                     if (r.failed) {
                         gpuBlockedUntil = performance.now() + GPU_BLOCK_MS;
                         console.warn('game0f1ife: Feld waechst nicht weiter im Grafikspeicher (' + r.failed + '), weiter auf der CPU');
@@ -498,7 +524,7 @@ async function handle(type, data) {
         }
 
         case 'setCell':
-            if (engine === 'gpu' && await gpu.edit([data.x, data.y], data.alive)) break;
+            if (engine === 'gpu' && await gpu.edit([data.x, data.y], data.alive !== (bgInv === 1))) break;
             await toCpu();
             setCell(data.x, data.y, data.alive);
             break;
@@ -513,9 +539,11 @@ async function handle(type, data) {
             // data.xy: x0, y0, x1, y1, ... (Float64Array); grosse Gebilde kachelweise statt Zelle fuer Zelle
             const xy = data.xy || data.positions.flat();
             seed = drawSeed();   // Musterwechsel
-            if (engine === 'gpu' && await gpu.edit(xy, true)) break;
+            if (engine === 'gpu' && await gpu.edit(xy, bgInv === 0)) break;
             await toCpu();
-            if (engine === 'hash') {
+            if (bgInv === 1) {
+                for (let i = 0; i < xy.length; i += 2) setCell(xy[i], xy[i + 1], true);
+            } else if (engine === 'hash') {
                 const s = new LC.CellStore();
                 for (let i = 0; i < xy.length; i += 2) s.add(xy[i], xy[i + 1]);
                 const snap = s.normalized();
@@ -529,15 +557,15 @@ async function handle(type, data) {
         case 'clear':
             seed = drawSeed();
             await toCpu();
-            stash = { engine, cells, hl };
+            stash = { engine, cells, hl, bgInv };
             emptyWorld();
             break;
 
         case 'restore':
             seed = drawSeed();
             await toCpu();
-            if (stash) ({ engine, cells, hl } = stash);
-            else { engine = 'tile'; hl = null; cells = LC.CellStore.fromSnapshot(data.snapshot); }   // nach Neustart: das Bild der Seite
+            if (stash) ({ engine, cells, hl, bgInv } = stash);
+            else { engine = 'tile'; hl = null; bgInv = randomOn(config) ? 0 : (data.bgInv || 0) & 1; cells = LC.CellStore.fromSnapshot(data.snapshot); }   // nach Neustart: das Bild der Seite
             stash = null;
             await ensureEngine();
             break;

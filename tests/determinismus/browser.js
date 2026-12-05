@@ -26,6 +26,7 @@ function soup(seed, w, h, density, ox, oy) {
 }
 const rnd = { birthCount: 3, survivalMin: 2, survivalMax: 3, spontaneousLife: 0.0002, randomDeath: 0.002 };
 const det = { birthCount: 3, survivalMin: 2, survivalMax: 3, spontaneousLife: 0, randomDeath: 0 };
+const b0 = (lo, hi) => ({ birthCount: 0, survivalMin: lo, survivalMax: hi, spontaneousLife: 0, randomDeath: 0 });
 
 // erwartet: Rechenwege, die im Lauf vorkommen muessen (sonst ist der Fall wertlos)
 const CASES = {
@@ -34,6 +35,15 @@ const CASES = {
     mittel_zufall: { cells: soup(13, 420, 420, 0.3, 0, 0), cfg: rnd, gens: BIG_GENS, expect: ['tile'] },
     gross_gpu_zufall: { cells: soup(14, 900, 900, 0.45, 0, 0), cfg: rnd, gens: BIG_GENS, expect: ['gpu'] },
     gross_gpu_det: { cells: soup(15, 900, 900, 0.45, 0, 0), cfg: det, gens: BIG_GENS, expect: ['gpu'] },
+    // Birth 0 auf dem unendlichen Feld: Welt = Abweichung vom Hintergrund plus Hintergrundbit (inv), gegen die Referenz ohne Fenster
+    b0_kippt_klein: { cells: soup(21, 60, 60, 0.35, 0, 0), cfg: b0(2, 3), gens: 30, perGen: true, expect: [] },
+    b0_kippt_gross: { cells: soup(22, 420, 420, 0.3, 0, 0), cfg: b0(2, 3), gens: 14, expect: [] },
+    b0_s8_klein: { cells: soup(23, 60, 60, 0.35, 0, 0), cfg: b0(0, 8), gens: 30, perGen: true, expect: [] },
+    b0_s8_gross: { cells: soup(24, 420, 420, 0.3, 0, 0), cfg: b0(0, 8), gens: 14, expect: [] },
+    b0_gpu_kippt: { cells: soup(25, 900, 900, 0.45, 0, 0), cfg: b0(2, 3), gens: Math.min(BIG_GENS, 12), expect: ['gpu'] },
+    b0_gpu_s8: { cells: soup(26, 900, 900, 0.45, 0, 0), cfg: b0(0, 8), gens: Math.min(BIG_GENS, 12), expect: ['gpu'] },
+    b0_s1_8_klein: { cells: soup(27, 50, 50, 0.4, 0, 0), cfg: b0(1, 8), gens: 20, perGen: true, expect: [] },
+    b0_s0_3_klein: { cells: soup(28, 50, 50, 0.4, 0, 0), cfg: b0(0, 3), gens: 20, perGen: true, expect: [] },
 };
 
 function viewportFor(cells, gens) {
@@ -58,7 +68,7 @@ async function inPage({ xy, cfg, vp, gens, perGen, seed }) {
         if (fatal) return reject(new Error(fatal));
         w.postMessage({ type: 'step', data: { n, seq, epoch: 0, speed: 1, budgetMs } });
     });
-    const view = (m) => ({ keys: Array.from(m.keys), data: Array.from(m.data), engine: m.engine, population: m.population, capped: m.capped });
+    const view = (m) => ({ keys: Array.from(m.keys), data: Array.from(m.data), engine: m.engine, population: m.population, capped: m.capped, inv: m.inv });
     // Welt als Schnappschuss in init (wie beim Neustart der Seite): so startet sie auf der Kachel-CPU, auch wenn sie gross ist
     const store = new LifeCore.CellStore();
     for (let i = 0; i < xy.length; i += 2) store.add(xy[i], xy[i + 1]);
@@ -91,6 +101,14 @@ function refRun(R, c, vp, gens) {
     let g = R.denseFrom(c.cells, x0 - pad, y0 - pad, x1 - x0 + 1 + 2 * pad, y1 - y0 + 1 + 2 * pad);
     const sets = [keyset(R.denseCells(g))];
     for (let n = 0; n < gens; n++) { g = R.stepDense(g, c.cfg, vp, SEED, n); sets.push(null); sets[n + 1] = keyset(R.denseCells(g)); }
+    return sets;
+}
+
+// Birth 0 (ohne Zufall): Referenz auf dem unendlichen Feld, je Generation { dev: Menge "x,y", bg }
+function refRunInf(R, c, gens) {
+    let dev = keyset(c.cells), bg = 0;
+    const sets = [{ dev, bg }];
+    for (let n = 0; n < gens; n++) { ({ dev, bg } = R.stepInfSparse(dev, bg, c.cfg)); sets.push({ dev, bg }); }
     return sets;
 }
 
@@ -162,13 +180,15 @@ function pruefen(dir) {
     for (const [name, f] of Object.entries(roh.faelle)) {
         const c = CASES[name], got = f.got;
         const t1 = Date.now();
-        const sets = refRun(R, c, f.vp, got.gens);
+        const inf = c.cfg.birthCount === 0;
+        const sets = inf ? refRunInf(R, c, got.gens) : refRun(R, c, f.vp, got.gens);
         const checks = [];
         if (c.perGen) for (const s of got.shots) checks.push([s.gen, s]);
         checks.push([got.gens, got.last]);
         let fails = 0, first = null;
         for (const [gen, v] of checks) {
-            const d = diff(keyset(cellsOf(v)), sets[gen]);
+            const d = diff(keyset(cellsOf(v)), inf ? sets[gen].dev : sets[gen]);
+            if (inf && v.inv !== sets[gen].bg) { fails++; first = first || `Generation ${gen} (${v.engine}): Hintergrund ${v.inv}, erwartet ${sets[gen].bg}`; continue; }
             if (d.only || d.miss) { fails++; first = first || `Generation ${gen} (${v.engine}): ${d.only} zuviel, ${d.miss} fehlen, erste: ${d.first}`; }
         }
         const engines = [...new Set([...got.engines, ...got.shots.map((s) => s.engine), got.last.engine])];

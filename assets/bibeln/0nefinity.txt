@@ -11976,7 +11976,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `normales-mandelbrot.html` (`pass()`, `render()`, `preview()`, `keepSnap()`, `zoomAt()`) und `tools/workers/normales-mandelbrot-worker.js` (`self.onmessage`, Nachricht `{id,w,row0,row1,x0,y0,s,k,maxit}`). hardwareConcurrency-1 (max. 8) Worker rechnen z <- k z² + c in 16-Zeilen-Bändern, Mitte zuerst, grober Durchgang (step 4) dann voll; Generationszähler, Snapshot-Canvas als Vorschau, Distanzschätzung `|z| ln|z| / |dz/dc|`, Kardioiden-/Bulb-Test, adaptive maxit nach Zoomtiefe. Ausgefeilt; Worker direkt kopierbar, für andere Pixelfunktionen nur den Rechenkern tauschen.
 
 ### Game of Life unbegrenzt im Worker
-`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn nur im Sichtfeld, weit draussen gedeckelt auf `VOID_TILE_LIMIT` Kacheln um die Bildmitte), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`). Kachel-Schritt zusätzlich als WASM-SIMD-Kern (`tools/wasm/life-kernel.wat` von Hand geschrieben, `life-kernel.wasm` eingecheckt, same-origin; `node tools/wasm/build.js` baut ihn mit dem npm-Paket wabt, nur zum Bauen; je Schritt 4 Zeilen à 32 Bit in einem 128-Bit-Register, Hash-Zufall im Kern; `LifeCore.useWasm(bytes)` / `noWasm()`, Worker laden ihn beim Start, fehlt er: `console.warn` und die JS-Schleife; Fuzz-Test bitgleich zu JS über alle Regeln inkl. Birth 0, Zufallsleben/-tod, Hash und Math.random-Pfad: `node tests/life-core/wasm.js [Läufe]`, Mutationsprobe schlägt an). Bearbeiten auf der GPU schreibt direkt in den Puffer (`gpu.edit()`, bitgleich getestet auf der echten RTX 3070: `tests/life-gpu/run.js` mit `WIN_CHROME=1`). Eine CPU-Welt über `HASH_PROBE_MAX_CELLS` (150k Zellen) betritt HashLife nicht neu: das Laden in den Baum ist nicht unterbrechbar (dichte Suppe am Handy 4x: 2 s Stille), Test `tests/game0f1ife/suppe-sonde.js` (auf dem Stand davor rot). Panel-Scroll: `_updateBodyHeight()` in `tools/controls.js` stellt scrollTop nach dem Zurücksetzen der Höhe wieder her. Gemessen am Blade (Chromium, ohne WebGPU): Suppe Desktop 364 auf 462 Gen/s, Asche 551 auf 617, Handy 4x Suppe 267 auf 318, Asche 494 auf 479 (Rauschen), Brüter und Birth 0 unverändert (HashLife bzw. Speicher begrenzt).
+`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn rechnet das unendliche Feld exakt: gespeichert wird nur die Abweichung vom einheitlichen Hintergrund, der je Generation kippt oder bei S8 ab Generation 1 dauerhaft lebt; nur Zufallsregeln mit Geburt 0 bleiben im Sichtfeld), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`). Kachel-Schritt zusätzlich als WASM-SIMD-Kern (`tools/wasm/life-kernel.wat` von Hand geschrieben, `life-kernel.wasm` eingecheckt, same-origin; `node tools/wasm/build.js` baut ihn mit dem npm-Paket wabt, nur zum Bauen; je Schritt 4 Zeilen à 32 Bit in einem 128-Bit-Register, Hash-Zufall im Kern; `LifeCore.useWasm(bytes)` / `noWasm()`, Worker laden ihn beim Start, fehlt er: `console.warn` und die JS-Schleife; Fuzz-Test bitgleich zu JS über alle Regeln inkl. Birth 0, Zufallsleben/-tod, Hash und Math.random-Pfad: `node tests/life-core/wasm.js [Läufe]`, Mutationsprobe schlägt an). Bearbeiten auf der GPU schreibt direkt in den Puffer (`gpu.edit()`, bitgleich getestet auf der echten RTX 3070: `tests/life-gpu/run.js` mit `WIN_CHROME=1`). Eine CPU-Welt über `HASH_PROBE_MAX_CELLS` (150k Zellen) betritt HashLife nicht neu: das Laden in den Baum ist nicht unterbrechbar (dichte Suppe am Handy 4x: 2 s Stille), Test `tests/game0f1ife/suppe-sonde.js` (auf dem Stand davor rot). Panel-Scroll: `_updateBodyHeight()` in `tools/controls.js` stellt scrollTop nach dem Zurücksetzen der Höhe wieder her. Gemessen am Blade (Chromium, ohne WebGPU): Suppe Desktop 364 auf 462 Gen/s, Asche 551 auf 617, Handy 4x Suppe 267 auf 318, Asche 494 auf 479 (Rauschen), Brüter und Birth 0 unverändert (HashLife bzw. Speicher begrenzt).
 
 ### Life-Musterbibliothek (RLE, gestückelt, faul geladen)
 `tools/life-rle.js` (`parseRLE()`, `decodeBody()`, `encodeBody()`, `isLifeRule()`; Browser und Node, Test `tests/life-rle/run.js`), `tools/life-library.js` (`LifeLibrary.attach({grid, pickerEl, curated, onSelect})`: kuratierte Auswahl als vorab angelegte Knöpfe im Picker-Raster, gefüllt aus `curated.json` (kleine Muster mit Körper, große mit vorgerechnetem Alpha-Icon), dazu `<dialog>`-Modal mit Suche und virtualisierter Liste: feste Zeilenhöhe, wiederverwendete absolut positionierte Zeilen, Icons erst wenn das Scrollen ruht, Icon-Cache; große Muster als Dichtebild) und `tools/import-life-patterns.py` (ZIP mit RLE-Dateien, nur Life, nur typisierte Felder, neu kodiert, dedupliziert, Stücke à ~160 KB nach `assets/life-patterns/`). Browser-Tests `tests/game0f1ife/library.js` und `tests/game0f1ife/stabil.js` (Nullen, Panel-Scroll).
@@ -48755,13 +48755,14 @@ game0f1ife.html
         // === GAME STATE ===
         const state = {
             cells: new LifeCore.CellStore(),     // was im Bild liegt (mit Rand), Kachel-Bitgrid; die ganze Welt hat der Worker
-            population: 0,             // Lebende in der ganzen Welt
+            population: 0,             // Lebende in der ganzen Welt (bei inv: die abweichenden Zellen)
+            inv: 0,                    // Hintergrund des unendlichen Felds: 0 = alles tot, 1 = alles lebt (Geburt bei 0 Nachbarn); gespeichert ist die Abweichung
             generation: 0,
             viewport: { x: 0, y: 0 },  // Offset in Zellen (links oben)
             placementMode: null,       // { pattern, rotation }
             touchAnchor: null,         // Vorschau am Handy: Weltzelle, an der das Muster wartet
-            capped: false,             // das Geraet rechnet nicht alles: Leere/spontanes Leben nur ausschnittweise
-            engine: null,              // 'hash' (HashLife) | 'tile' (Kacheln, Zufall, Birth 0)
+            capped: false,             // das Geraet rechnet nicht alles: spontanes Leben (Zufall) nur ausschnittweise
+            engine: null,              // 'hash' (HashLife) | 'tile' (Kacheln, Zufall)
             density: null,             // weit draussen: Dichtebild vom Worker { W, H, k, x, y, cellPx }
         };
 
@@ -48830,9 +48831,10 @@ game0f1ife.html
             if (msg.epoch !== epoch) return;     // Antwort aus der Welt vor dem Reset
             state.cells = LifeCore.CellStore.fromSnapshot(msg);
             state.population = msg.population;
+            state.inv = msg.inv ? 1 : 0;
             for (const [x, y, alive] of editsSinceStep) {
                 const before = state.cells.size;
-                if (alive) state.cells.add(x, y); else state.cells.delete(x, y);
+                if (alive !== (state.inv === 1)) state.cells.add(x, y); else state.cells.delete(x, y);
                 state.population += state.cells.size - before;
             }
             editsSinceStep = [];
@@ -48883,7 +48885,7 @@ game0f1ife.html
             // Die Welt springt dabei hoechstens um die paar Sekunden seit der Sicherung zurueck.
             worker.postMessage({
                 type: 'init',
-                data: { backup: backup && backup.world, snapshot: backup ? null : state.cells.snapshot(), config: workerConfig(), viewport: workerViewport() }
+                data: { backup: backup && backup.world, snapshot: backup ? null : state.cells.snapshot(), bgInv: state.inv, config: workerConfig(), viewport: workerViewport() }
             });
             if (!backup) { worldLog = []; return; }
             let gen = backup.generation;
@@ -48939,12 +48941,12 @@ game0f1ife.html
 
         // === GRID HELPERS ===
         function isAlive(x, y) {
-            return state.cells.has(x, y);
+            return state.cells.has(x, y) !== (state.inv === 1);
         }
 
         function setCell(x, y, alive) {
             const before = state.cells.size;
-            if (alive) state.cells.add(x, y); else state.cells.delete(x, y);
+            if (alive !== (state.inv === 1)) state.cells.add(x, y); else state.cells.delete(x, y);
             state.population += state.cells.size - before;
             if (inFlight) editsSinceStep.push([x, y, alive]);
             post({ type: 'setCell', data: { x, y, alive } });
@@ -49057,7 +49059,7 @@ game0f1ife.html
             for (let i = 0; i < offs.length; i++) {
                 const x = centerX + offs[i][0], y = centerY + offs[i][1];
                 xy[i * 2] = x; xy[i * 2 + 1] = y;
-                state.cells.add(x, y);
+                if (state.inv) state.cells.delete(x, y); else state.cells.add(x, y);
                 if (inFlight) editsSinceStep.push([x, y, true]);
             }
             state.population += state.cells.size - before;
@@ -49274,9 +49276,17 @@ game0f1ife.html
             const d = state.density;
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.fillStyle = zeroAverage();
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
             const ratio = devCellPx / d.cellPx;
+            if (state.inv) {
+                // der Hintergrund lebt: ausserhalb des Bildes voll hell, im Bild zeichnet es die Nullen als Durchschnitt
+                ctx.fillStyle = lifeSolid();
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = zeroAverage();
+                ctx.fillRect((d.x - vpX) * devCellPx, (d.y - vpY) * devCellPx, d.W * d.k * ratio, d.H * d.k * ratio);
+            } else {
+                ctx.fillStyle = zeroAverage();
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
             ctx.imageSmoothingEnabled = false;
             ctx.drawImage(densCanvas, (d.x - vpX) * devCellPx, (d.y - vpY) * devCellPx, d.W * d.k * ratio, d.H * d.k * ratio);
             ctx.imageSmoothingEnabled = true;
@@ -49296,7 +49306,8 @@ game0f1ife.html
                 renderDensity(vpX, vpY, cellPx);
             } else {
                 const runs = config.cellSize < 10 || cellPx < SOLID_HI;
-                if (runs) fillZeros(vpX, vpY, cellPx);
+                if (runs && state.inv) fillLifeAll(vpX, vpY, cellPx);
+                else if (runs) fillZeros(vpX, vpY, cellPx);
                 else { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
                 drawCells(x0, y0, x1, y1, vpX, vpY, cellPx, runs);
             }
@@ -49332,18 +49343,37 @@ game0f1ife.html
                         pathTile(path, t, wx, wy, x0, y0, x1, y1, vpX, vpY, cellPx);
                     });
                 }
-                // die 0 darunter weg, dann die 1 (wie bei grossen Zellen: jede Zelle traegt genau ein Symbol)
-                ctx.fillStyle = '#000';
-                ctx.fill(path);
-                const w = solidWeight(cellPx);
-                if (w < 1) {
-                    const pat = lifeFill(w);
-                    pat.setTransform(new DOMMatrix([cellPx / atlasCellSize, 0, 0, cellPx / atlasCellSize,
-                        Math.round(-(vpX - Math.floor(vpX)) * cellPx), Math.round(-(vpY - Math.floor(vpY)) * cellPx)]));
-                    ctx.fillStyle = pat;
-                } else ctx.fillStyle = lifeSolid();
-                ctx.fill(path);
+                if (state.inv) {
+                    // Hintergrund lebt: die gespeicherten Zellen sind die Nullen, mit demselben Aussehen wie sonst der Grund
+                    ctx.save();
+                    ctx.clip(path);
+                    fillZeros(vpX, vpY, cellPx);
+                    ctx.restore();
+                } else {
+                    // die 0 darunter weg, dann die 1 (wie bei grossen Zellen: jede Zelle traegt genau ein Symbol)
+                    ctx.fillStyle = '#000';
+                    ctx.fill(path);
+                    fillLifePath(path, vpX, vpY, cellPx);
+                }
             }
+        }
+
+        function fillLifePath(path, vpX, vpY, cellPx) {
+            const w = solidWeight(cellPx);
+            if (w < 1) {
+                const pat = lifeFill(w);
+                pat.setTransform(new DOMMatrix([cellPx / atlasCellSize, 0, 0, cellPx / atlasCellSize,
+                    Math.round(-(vpX - Math.floor(vpX)) * cellPx), Math.round(-(vpY - Math.floor(vpY)) * cellPx)]));
+                ctx.fillStyle = pat;
+            } else ctx.fillStyle = lifeSolid();
+            if (path) ctx.fill(path); else ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+
+        // Das ganze Bild als Einsen: der lebende Hintergrund des unendlichen Felds
+        function fillLifeAll(vpX, vpY, cellPx) {
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            fillLifePath(null, vpX, vpY, cellPx);
         }
 
         // === GHOST PREVIEW ===
@@ -49642,8 +49672,9 @@ game0f1ife.html
         panel.addResetButton({
             onClick: () => {
                 // die alte Welt behaelt der Worker, bis Rueckgaengig sie zurueckholt oder der naechste Reset sie ersetzt
-                const before = { snap: state.cells.snapshot(), generation: state.generation, population: state.population, density: state.density };
+                const before = { snap: state.cells.snapshot(), generation: state.generation, population: state.population, density: state.density, inv: state.inv };
                 state.cells.clear();
+                state.inv = 0;
                 state.generation = 0;
                 state.population = 0;
                 state.density = null;
@@ -49659,11 +49690,12 @@ game0f1ife.html
                     state.cells = LifeCore.CellStore.fromSnapshot(before.snap);
                     state.generation = before.generation;
                     state.population = before.population;
+                    state.inv = before.inv;
                     state.density = before.density;
                     debt = 0;
                     epoch++;
                     editsSinceStep = [];
-                    post({ type: 'restore', data: { snapshot: before.snap } });
+                    post({ type: 'restore', data: { snapshot: before.snap, bgInv: before.inv } });
                     viewStale = true;
                     touch();
                 };
@@ -49803,7 +49835,7 @@ game0f1ife.html
                 getData: () => ({
                     items: [
                         { label: 'Generation', value: state.generation },
-                        { label: 'Lebende', value: state.population },
+                        { label: 'Lebende', value: state.inv ? '\u221e' : state.population },
                     ]
                 })
             });
@@ -93679,8 +93711,12 @@ tools/hashlife.js
  * Gleiche Teilbilder sind derselbe Knoten (hash-consing); was ein Knoten in 2^k Generationen wird,
  * wird einmal gerechnet und gemerkt. Darum laeuft eine Glider Gun in Spruengen von Tausenden Generationen.
  *
- * Gilt fuer jede deterministische Regel ohne Geburt aus dem Nichts: Geburt bei genau birthCount (1..8)
- * Nachbarn, Ueberleben bei survivalMin..survivalMax (0 zaehlt mit). Zufall und Birth 0 rechnet life-core.
+ * Gilt fuer jede deterministische Regel: Geburt bei genau birthCount (0..8) Nachbarn, Ueberleben bei
+ * survivalMin..survivalMax (0 zaehlt mit). Zufall rechnet life-core.
+ * Birth 0 (Golly-Verfahren, siehe life-core derive): gespeichert ist die Abweichung vom einheitlichen Hintergrund
+ * (im Baum Hintergrund 0), gerechnet wird mit der abgeleiteten Regel ohne Birth 0. Wechselt der Hintergrund jede
+ * Generation (Birth 0 ohne Survive 8), gelten zwei Regeln im Wechsel: Ergebnisse haengen dann an der Phase
+ * (RES0/RES1), eine Generation dreht die Phase, jeder Sprung 2^k mit k >= 1 laesst sie.
  *
  * Knoten 0 und 1 sind die beiden Zellen: nichts und eins. Alles andere ist aus ihnen zusammengesetzt.
  * Speicher: Typed Arrays (vier Kinder, Ebene, Bevoelkerung, gemerktes Ergebnis), Hash-Tabelle mit offener Adressierung.
@@ -93708,6 +93744,9 @@ tools/hashlife.js
             this.LV[0] = 0; this.LV[1] = 0;
             this.tableMask = (1 << 17) - 1;
             this.table = new Int32Array(this.tableMask + 1);
+            this.alt = false;                 // Hintergrund wechselt jede Generation: zwei Regeln, Ergebnisse je Phase
+            this.inv = 0;                     // echtes Hintergrundbit des Zustands (= Phase)
+            this.RES1 = null;
             this.maxNodes = Infinity;         // ab hier raeumt step() auf (Worker setzt nach Geraetespeicher)
             this.gcCount = 0;
             this.k = -1;
@@ -93726,30 +93765,48 @@ tools/hashlife.js
             const oldRes = this.RES;
             this.RES = new Int32Array(cap).fill(-1);
             if (oldRes) this.RES.set(oldRes);
+            const old1 = this.RES1;
+            this.RES1 = this.alt ? new Int32Array(cap).fill(-1) : null;
+            if (old1 && this.RES1) this.RES1.set(old1);
         }
 
+        /**
+         * Regel und Hintergrund des Zustands (cfg.bgInv). Gleichbleibender Hintergrund: eine Regel; wechselnder: zwei
+         * (Phase = Hintergrundbit). Ein einmaliger Uebergang (Birth 0 mit Survive 8 aus Hintergrund 0) ist keine
+         * HashLife-Lage: erst einen Schritt auf Kacheln rechnen.
+         */
         setRule(cfg) {
-            const r = LC.ruleOf(cfg);
-            if (r.birthEq === 0) throw new Error('hashlife: Birth 0 ist keine HashLife-Regel (die Leere wuerde leben)');
-            const same = this.rule && this.rule.birthEq === r.birthEq && this.rule.survLo === r.survLo && this.rule.survHi === r.survHi;
+            const r = LC.ruleOf(cfg), inv = cfg.bgInv ? 1 : 0;
+            const alt = LC.derive(r, 0).next === 1 && LC.derive(r, 1).next === 0;
+            if (!alt && !LC.steadyInv(r, inv)) throw new Error('hashlife: Hintergrund steht noch im Uebergang, erst einen Schritt auf Kacheln rechnen');
+            const key = r.birthEq + ',' + r.survLo + ',' + r.survHi + (alt ? ',alt' : ',' + inv);
+            const same = this.ruleKey === key;
             this.rule = r;
+            this.inv = inv;
+            this.alt = alt;
             if (same) return;
-            // 4 x 4 -> mittlere 2 x 2 nach einer Generation
-            this.LUT = new Int32Array(65536);
-            for (let p = 0; p < 65536; p++) {
-                let out = 0;
-                for (let cy = 1; cy <= 2; cy++) for (let cx = 1; cx <= 2; cx++) {
-                    let nb = 0;
-                    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-                        if (dx || dy) nb += (p >> ((cy + dy) * 4 + cx + dx)) & 1;
+            this.ruleKey = key;
+            const lut = (d) => {
+                // 4 x 4 -> mittlere 2 x 2 nach einer Generation
+                const T = new Int32Array(65536);
+                for (let p = 0; p < 65536; p++) {
+                    let out = 0;
+                    for (let cy = 1; cy <= 2; cy++) for (let cx = 1; cx <= 2; cx++) {
+                        let nb = 0;
+                        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+                            if (dx || dy) nb += (p >> ((cy + dy) * 4 + cx + dx)) & 1;
+                        }
+                        const alive = (p >> (cy * 4 + cx)) & 1;
+                        if (((alive ? d.sm : d.bm) >> nb) & 1) out |= 1 << ((cy - 1) * 2 + (cx - 1));
                     }
-                    const alive = (p >> (cy * 4 + cx)) & 1;
-                    const will = alive ? (nb >= r.survLo && nb <= r.survHi) : nb === r.birthEq;
-                    if (will) out |= 1 << ((cy - 1) * 2 + (cx - 1));
+                    T[p] = this.L1[out];
                 }
-                this.LUT[p] = this.L1[out];
-            }
+                return T;
+            };
+            if (alt) { this.LUT = lut(LC.derive(r, 0)); this.LUT1 = lut(LC.derive(r, 1)); }
+            else { this.LUT = lut(LC.derive(r, inv)); this.LUT1 = this.LUT; }
             this.RES.fill(-1);
+            this.RES1 = alt ? (this.RES1 || new Int32Array(this.cap)).fill(-1) : null;
             this.k = -1;
         }
 
@@ -93809,32 +93866,37 @@ tools/hashlife.js
         vcentre(n, s) { return this.join(this.SW[n], this.SE[n], this.NW[s], this.NE[s]); }
 
         // Mitte des Knotens (Ebene L-1), 2^min(k, L-2) Generationen weiter
-        result(n) {
-            const r = this.RES[n];
+        // Phase p (0/1): Hintergrundbit am Anfang; ohne Wechsel immer 0
+        result(n, p) {
+            const R = p === 1 ? this.RES1 : this.RES;
+            const r = R[n];
             if (r >= 0) return r;
             const L = this.LV[n];
             let out;
-            if (this.POP[n] === 0) out = this.NW[n];   // Leere bleibt leer (keine Geburt aus dem Nichts)
-            else if (L === 2) out = this.LUT[this.BITS[n]];
+            if (this.POP[n] === 0) out = this.NW[n];   // Leere bleibt leer (die abgeleitete Regel kennt keine Geburt aus dem Nichts)
+            else if (L === 2) out = (p === 1 ? this.LUT1 : this.LUT)[this.BITS[n]];
             else {
                 const nw = this.NW[n], ne = this.NE[n], sw = this.SW[n], se = this.SE[n];
                 const n01 = this.hcentre(nw, ne), n10 = this.vcentre(nw, sw), n11 = this.centre(n);
                 const n12 = this.vcentre(ne, se), n21 = this.hcentre(sw, se);
                 let a, b, c, d, e, f, g, h, i;
+                // zweite Runde: erst nach 2^(L-3) Generationen, die Phase dreht nur bei einer ungeraden Zahl (L = 3)
+                let q = p;
                 if (this.k >= L - 2) {
-                    a = this.result(nw); b = this.result(n01); c = this.result(ne);
-                    d = this.result(n10); e = this.result(n11); f = this.result(n12);
-                    g = this.result(sw); h = this.result(n21); i = this.result(se);
+                    a = this.result(nw, p); b = this.result(n01, p); c = this.result(ne, p);
+                    d = this.result(n10, p); e = this.result(n11, p); f = this.result(n12, p);
+                    g = this.result(sw, p); h = this.result(n21, p); i = this.result(se, p);
+                    if (this.alt && L === 3) q = p ^ 1;
                 } else {
                     a = this.centre(nw); b = this.centre(n01); c = this.centre(ne);
                     d = this.centre(n10); e = this.centre(n11); f = this.centre(n12);
                     g = this.centre(sw); h = this.centre(n21); i = this.centre(se);
                 }
                 out = this.join(
-                    this.result(this.join(a, b, d, e)), this.result(this.join(b, c, e, f)),
-                    this.result(this.join(d, e, g, h)), this.result(this.join(e, f, h, i)));
+                    this.result(this.join(a, b, d, e), q), this.result(this.join(b, c, e, f), q),
+                    this.result(this.join(d, e, g, h), q), this.result(this.join(e, f, h, i), q));
             }
-            this.RES[n] = out;
+            R[n] = out;
             return out;
         }
 
@@ -93862,10 +93924,11 @@ tools/hashlife.js
 
         /** 2^k Generationen auf einmal */
         step(k) {
-            if (k !== this.k) { this.RES.fill(-1, 0, this.n); this.k = k; }
+            if (k !== this.k) { this.RES.fill(-1, 0, this.n); if (this.RES1) this.RES1.fill(-1, 0, this.n); this.k = k; }
             while (this.rootL < k + 2 || !this.centred()) this.expand();
             this.expand();
-            this.root = this.result(this.root);
+            this.root = this.result(this.root, this.alt ? this.inv : 0);
+            if (this.alt && k === 0) this.inv ^= 1;
             this.rootL--;
             this.shrink();
             if (this.n > this.maxNodes) this.gc();
@@ -93877,7 +93940,7 @@ tools/hashlife.js
             const map = new Int32Array(old.n).fill(-1);
             map[0] = 0; map[1] = 1;
             this.cap = Math.max(1 << 16, 1 << Math.ceil(Math.log2(Math.max(2, old.n))));
-            this.NW = this.NE = this.SW = this.SE = this.LV = this.POP = this.BITS = this.RES = null;
+            this.NW = this.NE = this.SW = this.SE = this.LV = this.POP = this.BITS = this.RES = this.RES1 = null;
             this._alloc(this.cap);
             this.POP[1] = 1;
             this.n = 2;
@@ -93892,7 +93955,9 @@ tools/hashlife.js
             this._empty = null;
             this.root = copy(this.root);
             this.L1 = this.L1.map(copy);
-            this.LUT = this.LUT.map(copy);
+            const lut0 = this.LUT;
+            this.LUT = lut0.map(copy);
+            this.LUT1 = this.LUT1 === lut0 ? this.LUT : this.LUT1.map(copy);
             this.k = -1;
             this.gcCount++;
         }
@@ -95226,12 +95291,34 @@ tools/life-core.js
     // Regel aus der Konfiguration: Nachbarzahl 0..8; nicht ganzzahlige Geburt trifft nie (count === 2.5 gibt es nicht)
     function ruleOf(cfg) {
         const birth = cfg.birthCount, smin = cfg.survivalMin, smax = cfg.survivalMax;
-        return {
-            birthEq: Number.isInteger(birth) && birth >= 0 && birth <= 8 ? birth : -1,
-            survLo: Math.max(0, Math.ceil(smin)),
-            survHi: Math.min(8, Math.floor(smax)),
-        };
+        const birthEq = Number.isInteger(birth) && birth >= 0 && birth <= 8 ? birth : -1;
+        const survLo = Math.max(0, Math.ceil(smin)), survHi = Math.min(8, Math.floor(smax));
+        let sm = 0;
+        for (let q = survLo; q <= survHi; q++) sm |= 1 << q;
+        return { birthEq, survLo, survHi, bm: birthEq >= 0 ? 1 << birthEq : 0, sm };
     }
+
+    /**
+     * Birth 0 auf dem unendlichen Feld (Golly-Verfahren): der Hintergrund ist immer einheitlich, gespeichert wird nur
+     * die endliche Abweichung s = real XOR inv (Hintergrund 0 im Speicher). inv = Hintergrundbit der echten Welt.
+     * derive(rule, inv) gibt die Regel (9-Bit-Masken bm/sm, ohne Birth 0) fuer den Speicherzustand und das neue inv:
+     * Nachbarzahl k im Speicher ist echt inv ? 8-k : k; bm[k] = naechster echter Wert einer Hintergrundzelle, sm[k] einer
+     * Abweichungszelle, jeweils XOR neues inv. bm[0] ist damit immer 0: die Leere bleibt leer, nichts entsteht aus dem Nichts.
+     */
+    function derive(rule, inv) {
+        inv = inv ? 1 : 0;
+        const next = inv ? ((rule.sm >> 8) & 1) : (rule.bm & 1);
+        let bm = 0, sm = 0;
+        for (let k = 0; k < 9; k++) {
+            const n = inv ? 8 - k : k;
+            const fb = inv ? (rule.sm >> n) & 1 : (rule.bm >> n) & 1;     // Zelle real = inv
+            const fs = inv ? (rule.bm >> n) & 1 : (rule.sm >> n) & 1;     // Zelle real = !inv
+            bm |= (fb ^ next) << k; sm |= (fs ^ next) << k;
+        }
+        return { bm, sm, next };
+    }
+    // Ruhe (Quiet) und HashLife brauchen eine gleichbleibende Regel: das Hintergrundbit aendert sich nicht mehr
+    function steadyInv(rule, inv) { return derive(rule, inv).next === (inv ? 1 : 0); }
 
     /**
      * Geburt aus dem Nichts (0 Nachbarn): die unendliche Leere wird dort gerechnet, wo jemand hinsieht.
@@ -95256,6 +95343,11 @@ tools/life-core.js
             nx = cnx; ny = cny;
         }
         return { x0, y0, x1: x0 + nx - 1, y1: y0 + ny - 1, capped };
+    }
+
+    // Fenster nur fuer Zufallsregeln mit Birth 0 (dort ist die Welt nicht als endliche Abweichung darstellbar); sonst null
+    function windowFor(cfg, viewport, maxTiles) {
+        return cfg.spontaneousLife > 0 || cfg.randomDeath > 0 ? voidWindow(viewport, ruleOf(cfg).birthEq, maxTiles) : null;
     }
 
     // Arbeitszeilen einer Kachel (je eine Zeile Rand oben/unten), einmal angelegt und wiederverwendet
@@ -95310,13 +95402,19 @@ tools/life-core.js
     function stepRows(keys, data, cfg, win, tyA, tyB, rng, quiet) {
         rng = rng || Math.random;
         const hashed = rng.hashed === true;
-        const { birthEq, survLo, survHi } = ruleOf(cfg);
+        const rule = ruleOf(cfg);
         const pSp = cfg.spontaneousLife, pDie = cfg.randomDeath;
+        const inv = cfg.bgInv ? 1 : 0;
+        const rnd = pSp > 0 || pDie > 0;
+        if (rnd && inv) throw new Error('Zufallsregel braucht Hintergrund 0 (Abweichungsdarstellung gilt nur ohne Zufall)');
+        // Zufall: Birth 0 nur im Fenster (Altweg); sonst die abgeleitete Regel auf der Abweichung
+        const dr = rnd ? { bm: rule.bm, sm: rule.sm } : derive(rule, inv);
+        const smask = dr.sm;
         const thrSp = hashed ? hashThreshold(pSp) : 0, thrDie = hashed ? hashThreshold(pDie) : 0;
         const keySp = hashed ? hashKey(rng, 1) : 0, keyDie = hashed ? hashKey(rng, 2) : 0;
         const needSp = pSp > 0, needDie = pDie > 0;
         quiet = quiet || null;
-        if (quiet !== null && (needSp || needDie || birthEq === 0)) throw new Error('Ruhige Kacheln nur bei deterministischer Regel ohne Birth 0');
+        if (quiet !== null && (needSp || needDie || !steadyInv(rule, inv))) throw new Error('Ruhige Kacheln nur bei deterministischer Regel mit gleichbleibendem Hintergrund');
         const ch1 = quiet !== null ? quiet.ch1 : null, ch2 = quiet !== null ? quiet.ch2 : null;
         const dirty1 = quiet !== null ? dilate(quiet.gone1) : null, dirty2 = quiet !== null ? dilate(quiet.gone2) : null;
         const prevK = quiet !== null ? quiet.prevKeys : null, prevD = quiet !== null ? quiet.prevData : null;
@@ -95464,13 +95562,13 @@ tools/life-core.js
                     EAST[i] = (m >>> 1) | ((er & 1) << 31);
                 }
 
-                const birthHere = birthEq === 0 && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? -1 : birthEq;
+                const bmHere = (dr.bm & 1) && !(inWinRow && tx >= win.x0 && tx <= win.x1) ? dr.bm & ~1 : dr.bm;
                 let any = 0, diff = 0;
                 if (WK !== null) {
                     const ty32 = (ty * 32) | 0;
                     if (needSp) { if (hashed) WK.hashmask(WK.sp, thrSp, keySp, tx, ty32); else randomMask(SP_MASK, pSp, rng); }
                     if (needDie) { if (hashed) WK.hashmask(WK.die, thrDie, keyDie, tx, ty32); else randomMask(DIE_MASK, pDie, rng); }
-                    const res = WK.tile(birthHere, survLo, survHi, (needSp ? 1 : 0) | (needDie ? 2 : 0));
+                    const res = WK.tile(bmHere, smask, (needSp ? 1 : 0) | (needDie ? 2 : 0));
                     any = res & 1; diff = res >> 1;
                     outData.set(WOUT, o);
                 } else {
@@ -95496,9 +95594,13 @@ tools/life-core.js
                     const any1 = n0 | n1 | n2 | n3;
                     const nn0 = ~n0, nn1 = ~n1, nn2 = ~n2, nn3 = ~n3;
                     // Bitmaske "genau q Nachbarn" nur fuer die Zahlen, die die Regel braucht
-                    const born = birthHere < 0 ? 0 : ((birthHere & 1) ? n0 : nn0) & ((birthHere & 2) ? n1 : nn1) & ((birthHere & 4) ? n2 : nn2) & ((birthHere & 8) ? n3 : nn3);
-                    let surv = 0;
-                    for (let q = survLo; q <= survHi; q++) surv |= ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
+                    let born = 0, surv = 0;
+                    for (let q = 0; q < 9; q++) {
+                        if (((bmHere | smask) >> q & 1) === 0) continue;
+                        const eq = ((q & 1) ? n0 : nn0) & ((q & 2) ? n1 : nn1) & ((q & 4) ? n2 : nn2) & ((q & 8) ? n3 : nn3);
+                        if (bmHere >> q & 1) born |= eq;
+                        if (smask >> q & 1) surv |= eq;
+                    }
                     let will = (alive & surv) | (~alive & born);
                     if (needSp) will |= SP_MASK[r] & (alive | any1);
                     if (needDie) will &= ~(DIE_MASK[r] & (any1 | alive));
@@ -95580,9 +95682,9 @@ tools/life-core.js
             this.prevKeys = null; this.prevData = null; this.prevPrevKeys = null;
         }
         prepare(snap, cfg) {
-            const { birthEq, survLo, survHi } = ruleOf(cfg);
-            if (cfg.spontaneousLife > 0 || cfg.randomDeath > 0 || birthEq === 0) { this.reset(); return null; }
-            const rule = birthEq + ',' + survLo + ',' + survHi;
+            const r = ruleOf(cfg), inv = cfg.bgInv ? 1 : 0;
+            if (cfg.spontaneousLife > 0 || cfg.randomDeath > 0 || !steadyInv(r, inv)) { this.reset(); return null; }
+            const rule = r.birthEq + ',' + r.survLo + ',' + r.survHi + ',' + inv;
             if (snap.keys !== this.lastKeys || snap.data !== this.lastData || rule !== this.rule) {
                 this.reset();
                 this.rule = rule;
@@ -95708,10 +95810,12 @@ tools/life-core.js
         rng = rng || Math.random;
         opts = opts || {};
         const snap = store.normalized ? store.snapshot() : store;
-        const win = voidWindow(viewport, ruleOf(cfg).birthEq, opts.maxVoidTiles || VOID_TILE_LIMIT);
+        const win = windowFor(cfg, viewport, opts.maxVoidTiles || VOID_TILE_LIMIT);
         const res = stepRows(snap.keys, snap.data, cfg, win, -Infinity, Infinity, rng);
         const sp = sprinkle(res, viewport, cfg.spontaneousLife, opts.maxSprinkle || SPRINKLE_LIMIT, rng.hashed ? hashStream(rng) : rng);
         const next = CellStore.fromSnapshot(sp.snap);
+        const rnd = cfg.spontaneousLife > 0 || cfg.randomDeath > 0;
+        next.inv = rnd ? 0 : derive(ruleOf(cfg), cfg.bgInv ? 1 : 0).next;
         next.voidCapped = win !== null && win.capped;
         next.sprinkleCapped = sp.capped;
         return next;
@@ -95745,7 +95849,7 @@ tools/life-core.js
     // === AUS DER FERNE: Dichtebild ===
     // acc: {vpX, vpY, cellPx (Zelle in Dichtepixeln), W, H, counts Float32Array(W*H), lit Int32Array(W*H), n}
     function densityAcc(vpX, vpY, cellPx, W, H) {
-        return { vpX, vpY, cellPx, W, H, counts: new Float32Array(W * H), lit: new Int32Array(W * H), n: 0 };
+        return { vpX, vpY, cellPx, W, H, counts: new Float32Array(W * H), lit: new Int32Array(W * H), n: 0, inv: 0 };
     }
     function densityLit(acc, px, py, n) {
         if (px < 0 || py < 0 || px >= acc.W || py >= acc.H) return;
@@ -95803,9 +95907,20 @@ tools/life-core.js
     }
     // Leuchten nach Belegung: was lebt, bleibt sichtbar (mindestens floor), ein volles Pixel leuchtet ganz.
     // out32: RGBA (little endian), unbelegte Pixel bleiben durchsichtig.
+    // acc.inv = 1: der Speicher hat Hintergrund 0, die echte Welt ist s XOR 1. Dann zaehlt jedes Pixel die echten
+    // Lebenden (Pixelflaeche minus gespeicherte), ein ganz volles Pixel leuchtet ganz; ohne Lebende bleibt es durchsichtig.
     function densityColor(acc, rgb, floor, out32) {
         const cellsPerPixel = 1 / (acc.cellPx * acc.cellPx);
         const R = rgb[0], G = rgb[1], B = rgb[2];
+        if (acc.inv) {
+            for (let i = 0; i < acc.W * acc.H; i++) {
+                const real = cellsPerPixel - acc.counts[i];
+                if (real < 1e-6) continue;
+                const v = floor + (1 - floor) * Math.min(1, Math.sqrt(real / cellsPerPixel));
+                out32[i] = 0xFF000000 | (Math.round(B * v) << 16) | (Math.round(G * v) << 8) | Math.round(R * v);
+            }
+            return;
+        }
         for (let j = 0; j < acc.n; j++) {
             const i = acc.lit[j];
             const v = floor + (1 - floor) * Math.min(1, Math.sqrt(acc.counts[i] / cellsPerPixel));
@@ -95814,7 +95929,7 @@ tools/life-core.js
     }
 
     const api = {
-        CellStore, step, stepRows, useWasm, noWasm, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, ruleOf, tilesInRect, lowerBound, popcount,
+        CellStore, step, stepRows, useWasm, noWasm, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, windowFor, ruleOf, derive, steadyInv, tilesInRect, lowerBound, popcount,
         densityAcc, densityLit, densityTile, densitySnap, densityColor,
         TILE_LIMIT, VOID_TILE_LIMIT, SPRINKLE_LIMIT, checkCell
     };
@@ -95854,7 +95969,7 @@ tools/life-gpu.js
     const WGSL_COMMON = `
 struct P {
   wd: u32, hd: u32, oxLo: u32, oyLo: u32,
-  birthEq: i32, survLo: i32, survHi: i32, flags: u32,
+  bm: i32, sm: i32, unused: i32, flags: u32,
   thrSp: u32, thrDie: u32, keySp: u32, keyDie: u32,
   winX0: i32, winX1: i32, winY0: i32, winY1: i32,
   actual: u32, cx0: i32, cy0: i32, cols: u32,
@@ -95924,17 +96039,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let alive = ms[1];
   let any1 = n0 | n1 | n2 | n3;
   let nn0 = ~n0; let nn1 = ~n1; let nn2 = ~n2; let nn3 = ~n3;
-  var birthHere = p.birthEq;
-  if (birthHere == 0 && !((p.flags & 4u) != 0u && x >= p.winX0 && x <= p.winX1 && (y >> 5) >= p.winY0 && (y >> 5) <= p.winY1)) { birthHere = -1; }
+  // Masken bm/sm: Bit q = Regel bei q Nachbarn (Birth 0 ist abgeleitet, siehe life-core derive); Geburt aus dem Nichts
+  // (Bit 0 in bm) gibt es nur im Fenster der Zufallsregel
+  var bmHere = u32(p.bm);
+  if ((bmHere & 1u) != 0u && !((p.flags & 4u) != 0u && x >= p.winX0 && x <= p.winX1 && (y >> 5) >= p.winY0 && (y >> 5) <= p.winY1)) { bmHere = bmHere & ~1u; }
+  let smHere = u32(p.sm);
   var born = 0u;
-  if (birthHere >= 0) {
-    let bq = u32(birthHere);
-    born = select(nn0, n0, (bq & 1u) != 0u) & select(nn1, n1, (bq & 2u) != 0u) & select(nn2, n2, (bq & 4u) != 0u) & select(nn3, n3, (bq & 8u) != 0u);
-  }
   var surv = 0u;
-  for (var q = p.survLo; q <= p.survHi; q++) {
-    let qq = u32(q);
-    surv |= select(nn0, n0, (qq & 1u) != 0u) & select(nn1, n1, (qq & 2u) != 0u) & select(nn2, n2, (qq & 4u) != 0u) & select(nn3, n3, (qq & 8u) != 0u);
+  for (var q = 0u; q < 9u; q++) {
+    if ((((bmHere | smHere) >> q) & 1u) == 0u) { continue; }
+    let eq = select(nn0, n0, (q & 1u) != 0u) & select(nn1, n1, (q & 2u) != 0u) & select(nn2, n2, (q & 4u) != 0u) & select(nn3, n3, (q & 8u) != 0u);
+    if (((bmHere >> q) & 1u) != 0u) { born |= eq; }
+    if (((smHere >> q) & 1u) != 0u) { surv |= eq; }
   }
   var will = (alive & surv) | (~alive & born);
   let tx = p.oxLo + u32(x); let ya = p.oyLo + u32(y);
@@ -96117,7 +96233,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         _slot(i, o) {
             const b = i * (SLOT / 4), u = this.u32, s = this.i32;
             u[b] = this.wd; u[b + 1] = this.hd; u[b + 2] = this.ox | 0; u[b + 3] = this.oy | 0;
-            s[b + 4] = o.birthEq | 0; s[b + 5] = o.survLo | 0; s[b + 6] = o.survHi | 0; u[b + 7] = o.flags | 0;
+            s[b + 4] = o.bm | 0; s[b + 5] = o.sm | 0; s[b + 6] = 0; u[b + 7] = o.flags | 0;
             u[b + 8] = o.thrSp >>> 0; u[b + 9] = o.thrDie >>> 0; u[b + 10] = o.keySp >>> 0; u[b + 11] = o.keyDie >>> 0;
             s[b + 12] = o.winX0 | 0; s[b + 13] = o.winX1 | 0; s[b + 14] = o.winY0 | 0; s[b + 15] = o.winY1 | 0;
             u[b + 16] = o.actual >>> 0; s[b + 17] = o.cx0 | 0; s[b + 18] = o.cy0 | 0; u[b + 19] = o.cols >>> 0;
@@ -96249,7 +96365,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
         /**
          * n Generationen (hoechstens budgetMs lang, mindestens eine). cfg: birthCount.., spontaneousLife, randomDeath.
-         * seed/gen: Hash-Zufall (gen = Nummer der ersten Generation). Gibt {done, count, capped} oder
+         * seed/gen: Hash-Zufall (gen = Nummer der ersten Generation). Gibt {done, count, capped, inv} (inv: Hintergrundbit danach, cfg.bgInv davor) oder
          * {done, failed: 'platz'} wenn das Feld waehrend des Laufs nicht weiter wachsen kann (Welt bleibt gueltig).
          */
         async run(cfg, seed, gen, n, viewport, opts) {
@@ -96258,19 +96374,24 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             const budgetMs = opts.budgetMs > 0 ? opts.budgetMs : Infinity;
             const rule = LC.ruleOf(cfg);
             const pSp = cfg.spontaneousLife > 0 ? cfg.spontaneousLife : 0, pDie = cfg.randomDeath > 0 ? cfg.randomDeath : 0;
-            const win = LC.voidWindow(viewport, rule.birthEq, opts.maxVoidTiles || LC.VOID_TILE_LIMIT);
+            // Birth 0 deterministisch: unendliches Feld als Abweichung (Hintergrundbit inv, Regel je Generation abgeleitet);
+            // Fenster nur fuer Zufallsregeln
+            const win = LC.windowFor(cfg, viewport, opts.maxVoidTiles || LC.VOID_TILE_LIMIT);
+            const rnd = pSp > 0 || pDie > 0;
+            let inv = rnd ? 0 : (cfg.bgInv ? 1 : 0);
+            if (rnd && cfg.bgInv) return { done: 0, failed: 'hintergrund' };
             const maxSprinkle = Math.min(SPRINKLE_MAX, opts.maxSprinkle || LC.SPRINKLE_LIMIT);
             // Was im Feld liegen muss
             let need = null;
             const addNeed = (x0, y0, x1, y1) => { need = need ? { x0: Math.min(need.x0, x0), y0: Math.min(need.y0, y0), x1: Math.max(need.x1, x1), y1: Math.max(need.y1, y1) } : { x0, y0, x1, y1 }; };
             if (win) addNeed(win.x0 * 32, win.y0 * 32, win.x1 * 32 + 31, win.y1 * 32 + 31);
             if (pSp > 0) addNeed(Math.floor(viewport.x), Math.floor(viewport.y), Math.floor(viewport.x) + Math.ceil(viewport.cols), Math.floor(viewport.y) + Math.ceil(viewport.rows));
-            if (need && !this.ensureCovers(need)) return { done: 0, failed: 'platz' };
+            if (need && !this.ensureCovers(need)) return { done: 0, inv, failed: 'platz' };
             let capped = win !== null && win.capped;
             const t0 = performance.now();
             let done = 0, batch = Math.min(n, 4), count = this.population;
             const base = {
-                birthEq: rule.birthEq, survLo: rule.survLo, survHi: rule.survHi,
+                bm: rule.bm, sm: rule.sm,
                 flags: (pSp > 0 ? 1 : 0) | (pDie > 0 ? 2 : 0) | (win ? 4 : 0),
                 thrSp: pSp > 0 ? LC.hashThreshold(pSp) : 0, thrDie: pDie > 0 ? LC.hashThreshold(pDie) : 0,
                 keySp: 0, keyDie: 0, actual: 0, cx0: 0, cy0: 0, cols: 0, rows: 0, ks: 0,
@@ -96284,6 +96405,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 for (let g = 0; g < m; g++) {
                     const h = LC.hashRng(seed, gen + done + g);
                     const o = { ...base, keySp: LC.hashKey(h, 1), keyDie: LC.hashKey(h, 2) };
+                    if (!rnd) { const dr = LC.derive(rule, inv); o.bm = dr.bm; o.sm = dr.sm; inv = dr.next; }
                     if (pSp > 0) {
                         const st = LC.hashStream(h);
                         const sc = LC.sprinkleCount(viewport, pSp, maxSprinkle, st);
@@ -96330,15 +96452,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 this.stepMs = ms / m;
                 this.stepWords = this.wd * this.hd;
                 // Wer ins Band gewachsen ist, bekommt Feld (bei Birth 0 waechst nichts ueber das Fenster hinaus)
-                if (st.flags !== 0 && rule.birthEq !== 0) {
-                    if (!this._growEdges(st.flags)) return { done, count, capped, failed: 'platz' };
+                if (st.flags !== 0 && win === null) {
+                    if (!this._growEdges(st.flags)) return { done, count, capped, inv, failed: 'platz' };
                     if (win) { base.winX0 = win.x0 - this.ox; base.winX1 = win.x1 - this.ox; base.winY0 = win.y0 - (this.oy >> 5); base.winY1 = win.y1 - (this.oy >> 5); }
                 }
                 const left = budgetMs - (performance.now() - t0);
                 if (left <= 0) break;
                 batch = Math.max(1, Math.min(BATCH_MAX, Math.floor(left / Math.max(this.stepMs, 0.01) * 0.9)));
             }
-            return { done, count, capped };
+            return { done, count, capped, inv };
         }
 
         _growEdges(flags) {
@@ -102086,9 +102208,9 @@ tools/wasm/life-kernel.wat
       (local.set $r (i32.add (local.get $r) (i32.const 1)))
       (br_if $rows (i32.lt_u (local.get $r) (i32.const 32)))))
 
-  ;; Eine Kachel: birth < 0 = keine Geburt, survLo..survHi bleiben, flags bit0 spontanes Leben (SP), bit1 Zufallstod (DIE).
+  ;; Eine Kachel: bm/sm = 9-Bit-Masken (Bit q: Zelle wird geboren / bleibt bei q Nachbarn), flags bit0 spontanes Leben (SP), bit1 Zufallstod (DIE).
   ;; Ergebnis: bit0 = Kachel nicht leer, bit1 = Kachel hat sich geaendert
-  (func (export "tile") (param $birth i32) (param $lo i32) (param $hi i32) (param $flags i32) (result i32)
+  (func (export "tile") (param $bm i32) (param $sm i32) (param $flags i32) (result i32)
     (local $p i32) (local $q i32)
     (local $a v128) (local $b v128) (local $c3 v128) (local $ee v128) (local $f v128) (local $g v128)
     (local $h v128) (local $i2 v128) (local $alive v128)
@@ -102123,16 +102245,15 @@ tools/wasm/life-kernel.wat
       (local.set $n3 (v128.and (local.get $x1) (local.get $x2)))
       (local.set $any1 (v128.or (v128.or (local.get $n0) (local.get $n1)) (v128.or (local.get $n2) (local.get $n3))))
       (local.set $born (v128.const i32x4 0 0 0 0))
-      (if (i32.ge_s (local.get $birth) (i32.const 0))
-        (then (local.set $born (call $term (local.get $birth) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3)))))
       (local.set $surv (v128.const i32x4 0 0 0 0))
-      (local.set $q (local.get $lo))
-      (block $done
-        (loop $qs
-          (br_if $done (i32.gt_s (local.get $q) (local.get $hi)))
-          (local.set $surv (v128.or (local.get $surv) (call $term (local.get $q) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3))))
-          (local.set $q (i32.add (local.get $q) (i32.const 1)))
-          (br $qs)))
+      (local.set $q (i32.const 0))
+      (loop $qs
+        (if (i32.and (i32.shr_u (local.get $bm) (local.get $q)) (i32.const 1))
+          (then (local.set $born (v128.or (local.get $born) (call $term (local.get $q) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3))))))
+        (if (i32.and (i32.shr_u (local.get $sm) (local.get $q)) (i32.const 1))
+          (then (local.set $surv (v128.or (local.get $surv) (call $term (local.get $q) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3))))))
+        (local.set $q (i32.add (local.get $q) (i32.const 1)))
+        (br_if $qs (i32.lt_u (local.get $q) (i32.const 9))))
       (local.set $will (v128.or (v128.and (local.get $alive) (local.get $surv)) (v128.andnot (local.get $born) (local.get $alive))))
       (if (i32.and (local.get $flags) (i32.const 1))
         (then (local.set $will (v128.or (local.get $will)
@@ -102426,7 +102547,7 @@ tools/workers/game0f1ife-worker.js
  * und nimmt sich so viel, wie in das Zeitbudget passt, das die Seite schickt (ein Bild lang).
  * Drei Rechenwege, gewaehlt wird nach Messung (kommt der Worker nicht hinterher, probiert er den anderen):
  *  - HashLife (tools/hashlife.js) fuer deterministische Regeln: springt 2^k Generationen auf einmal.
- *  - Kachel-Bitgrid (tools/life-core.js) fuer Zufall und Birth 0, bei grosser Last verteilt auf Hilfs-Worker,
+ *  - Kachel-Bitgrid (tools/life-core.js) fuer Zufall und als Rueckfall, bei grosser Last verteilt auf Hilfs-Worker,
  *    einen je Kern (navigator.hardwareConcurrency).
  *  - WebGPU (tools/life-gpu.js) fuer dichte, wilde Gebiete: die Welt bleibt als Bitfeld auf der Grafikkarte,
  *    bitgenau wie life-core (Zufall per Hash statt Math.random). Ohne WebGPU laut gemeldet, dann nur CPU.
@@ -102471,6 +102592,11 @@ let cells = new LC.CellStore();      // Welt im Kachel-Weg
 let hl = null;                       // Welt im HashLife-Weg
 let stash = null;                    // Welt vor dem Zuruecksetzen (Rueckgaengig)
 let capped = false;                  // Leere oder spontanes Leben nur ausschnittweise gerechnet
+// Echtes Hintergrundbit der Welt: die gespeicherten Kacheln sind die Abweichung davon (echt = gespeichert XOR bgInv).
+// Birth 0 ohne S8 wechselt es jede Generation, mit S8 bleibt es ab Generation 1 auf 1: die unendliche Leere ist dann
+// Teil der Welt (alle Wege rechnen auf der Abweichung, siehe LC.derive). Zufallsregeln bleiben bei 0 (Fenster-Altweg).
+let bgInv = 0;
+const rcfg = () => ({ ...config, bgInv });
 
 const DENSITY_PX = 2, DENSITY_FLOOR = 0.3, DENSITY_MAX_PIXELS = 1 << 20;
 const nav = self.navigator || {};
@@ -102505,7 +102631,13 @@ const quiet = new LC.Quiet();
 let quietSkipped = 0;
 
 function deterministic() {
-    return !(config.spontaneousLife > 0) && !(config.randomDeath > 0) && LC.ruleOf(config).birthEq !== 0;
+    return !(config.spontaneousLife > 0) && !(config.randomDeath > 0);
+}
+// HashLife rechnet nur mit wechselndem (alt) oder gleichbleibendem Hintergrund, nicht im Uebergang (Birth 0 mit S8, Generation 0)
+function hashOk() {
+    if (!deterministic()) return false;
+    const r = LC.ruleOf(config);
+    return (LC.derive(r, 0).next === 1 && LC.derive(r, 1).next === 0) || LC.steadyInv(r, bgInv);
 }
 
 // HashLife glaenzt bei Ordnung (Guns, Raumschiffe, Stillleben), Kacheln bei Chaos (Suppe).
@@ -102556,7 +102688,7 @@ function wantEngine() {
     // HashLife laedt die Welt zuerst in seinen Baum; das ist nicht unterbrechbar und kostet bei einer dichten Suppe
     // (Handy, 4x gedrosselt: ca. 700k Zellen, 2 s Stille, am Anfang 0 Gen/s). Ab HASH_PROBE_MAX_CELLS betritt eine
     // CPU-Welt HashLife nicht neu; wer schon dort ist, bleibt.
-    const det = deterministic() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS);
+    const det = hashOk() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS);
     const cands = ['tile'];
     if (det) cands.push('hash');
     if (gpuEligible()) cands.push('gpu');
@@ -102590,7 +102722,7 @@ async function leaveGpu() {
 async function ensureEngine() {
     const want = wantEngine();
     if (want === engine) {
-        if (engine === 'hash') hl.setRule(config);
+        if (engine === 'hash') hl.setRule(rcfg());
         return;
     }
     if (engine === 'gpu') await leaveGpu();
@@ -102608,8 +102740,8 @@ async function ensureEngine() {
     }
     if (want === 'hash') {
         const snap = cells.normalized();
-        if (!hl) { hl = new HashLife(config); hl.maxNodes = MAX_NODES; }
-        hl.setRule(config);
+        if (!hl) { hl = new HashLife(rcfg()); hl.maxNodes = MAX_NODES; }
+        hl.setRule(rcfg());
         hl.loadTiles(snap.keys, snap.data);
         cells = null;
         // Erster Besuch (Sonde): klein anfangen. Ein grosser Sprung ueber eine dichte Suppe ist nicht unterbrechbar und
@@ -102632,8 +102764,9 @@ async function toCpu() {
 function population() { return engine === 'hash' ? hl.population : engine === 'gpu' ? gpu.population : cells.size; }
 
 function emptyWorld() {
-    if (engine === 'hash') { hl = new HashLife(config); hl.maxNodes = MAX_NODES; }
-    else cells = new LC.CellStore();
+    bgInv = 0;
+    if (engine === 'hash' && hashOk()) { hl = new HashLife(rcfg()); hl.maxNodes = MAX_NODES; }
+    else { engine = 'tile'; hl = null; cells = new LC.CellStore(); }
 }
 
 // === HILFS-WORKER ===
@@ -102709,9 +102842,9 @@ async function parallelRows(snap, win, parts, qin, rng) {
                 prevKeys: part(pk, p0 * 2, p1 * 2, transfer), prevData: part(qin.prevData, p0 * 32, p1 * 32, transfer),
             };
         }
-        return onHelper(hs[c], { keys: k, data: d, cfg: config, win, tyA: s.tyA, tyB: s.tyB, rng, quiet: q }, transfer);
+        return onHelper(hs[c], { keys: k, data: d, cfg: rcfg(), win, tyA: s.tyA, tyB: s.tyB, rng, quiet: q }, transfer);
     });
-    const first = LC.stepRows(keys, data, config, win, strips[0].tyA, strips[0].tyB, rng, qin);
+    const first = LC.stepRows(keys, data, rcfg(), win, strips[0].tyA, strips[0].tyB, rng, qin);
     const results = [first, ...(await Promise.all(jobs))];
     return LC.concatRows(results, SHARED);
 }
@@ -102726,15 +102859,15 @@ function voidBudget() {
 async function tileGeneration() {
     const snap = cells.normalized();
     const maxTiles = voidBudget();
-    const win = LC.voidWindow(viewport, LC.ruleOf(config).birthEq, maxTiles);
+    const win = LC.windowFor(rcfg(), viewport, maxTiles);
     const tiles = snap.keys.length / 2 + (win ? (win.x1 - win.x0 + 1) * (win.y1 - win.y0 + 1) : 0);
     const parts = CORES - 1;
     const t0 = performance.now();
-    const qin = quiet.prepare(snap, config);
+    const qin = quiet.prepare(snap, rcfg());
     const rng = LC.hashRng(seed, genNo);
     let res;
     if (parts < 2 || tiles * msTile1 < 4) {
-        res = LC.stepRows(snap.keys, snap.data, config, win, -Infinity, Infinity, rng, qin);
+        res = LC.stepRows(snap.keys, snap.data, rcfg(), win, -Infinity, Infinity, rng, qin);
         if (res.work > 64) msTile1 = 0.7 * msTile1 + 0.3 * (performance.now() - t0) / res.work;
     } else {
         res = await parallelRows(snap, win, parts, qin, rng);
@@ -102746,6 +102879,7 @@ async function tileGeneration() {
     if (qin !== null) { quiet.commit(snap, res); quietSkipped += res.skipped || 0; }
     const sp = LC.sprinkle(res, viewport, config.spontaneousLife, maxTiles, LC.hashStream(rng));
     genNo++;
+    bgInv = randomOn(config) ? 0 : LC.derive(LC.ruleOf(config), bgInv).next;
     cells = LC.CellStore.fromSnapshot(sp.snap);
     capped = (win !== null && win.capped) || sp.capped;
 }
@@ -102758,16 +102892,16 @@ async function backup(transfer) {
     if (now - lastBackupAt < Math.max(2000, 25 * backupMs)) return null;
     let b;
     if (engine === 'gpu') {
-        b = { kind: 'tiles', ...(await gpu.download()) };
+        b = { kind: 'tiles', inv: bgInv, ...(await gpu.download()) };
         transfer.push(b.keys.buffer, b.data.buffer);
     } else if (engine === 'hash') {
-        b = { kind: 'tree', ...hl.exportTree() };
+        b = { kind: 'tree', inv: bgInv, ...hl.exportTree() };
         transfer.push(b.children.buffer);
     } else if (cells.overCount === 0 && isShared(cells.snapKeys) && isShared(cells.snapData)) {
         // geteilt: die Seite haelt dieselben Kacheln, ohne Kopie (eine Generation aendert sie nie, sie legt neue an)
-        b = { kind: 'tiles', keys: cells.snapKeys, data: cells.snapData, count: cells.size };
+        b = { kind: 'tiles', inv: bgInv, keys: cells.snapKeys, data: cells.snapData, count: cells.size };
     } else {
-        b = { kind: 'tiles', ...cells.snapshot() };
+        b = { kind: 'tiles', inv: bgInv, ...cells.snapshot() };
         transfer.push(b.keys.buffer, b.data.buffer);
     }
     lastBackupAt = performance.now();
@@ -102779,7 +102913,7 @@ async function backup(transfer) {
 async function postView(seq, epoch, steps, edge = false) {
     const v = viewport;
     // shared/quietSkipped: nur zum Messen (Tests), die Seite zeigt sie nicht
-    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, density: null, edge, shared: SHARED, quietSkipped };
+    const msg = { type: 'cells', seq, epoch, steps, population: population(), capped, engine, inv: bgInv, density: null, edge, shared: SHARED, quietSkipped };
     quietSkipped = 0;
     const transfer = [];
     msg.backup = await backup(transfer);
@@ -102805,6 +102939,7 @@ async function postView(seq, epoch, steps, edge = false) {
         else if (engine === 'hash') hl.density(acc);
         else { const s = cells.normalized(); LC.densitySnap(acc, s.keys, s.data); }
         const buf = new ArrayBuffer(W * H * 4);
+        acc.inv = bgInv;
         LC.densityColor(acc, v.rgb, DENSITY_FLOOR, new Uint32Array(buf));
         msg.density = { buf, W, H, k, x: v.x, y: v.y, cellPx: v.cellPx };
         msg.keys = new Float64Array(0); msg.data = new Uint32Array(0); msg.count = 0;
@@ -102813,11 +102948,13 @@ async function postView(seq, epoch, steps, edge = false) {
     self.postMessage(msg, transfer);
 }
 
+// Bearbeiten in echten Zellen: gespeichert wird die Abweichung vom Hintergrund
 function setCell(x, y, alive) {
-    if (engine === 'hash') hl.setCell(x, y, alive);
-    else if (alive) cells.add(x, y); else cells.delete(x, y);
+    const v = alive !== (bgInv === 1);
+    if (engine === 'hash') hl.setCell(x, y, v);
+    else if (v) cells.add(x, y); else cells.delete(x, y);
 }
-function getCell(x, y) { return engine === 'hash' ? hl.getCell(x, y) : cells.has(x, y); }
+function getCell(x, y) { return (engine === 'hash' ? hl.getCell(x, y) : cells.has(x, y)) !== (bgInv === 1); }
 
 // === MESSAGE HANDLING ===
 // Nachrichten der Reihe nach, auch wenn eine Generation auf Hilfs-Worker wartet
@@ -102830,12 +102967,13 @@ async function handle(type, data) {
             seed = TEST_SEED && data.seed !== undefined ? data.seed >>> 0 : drawSeed();
             if (data.generation !== undefined) genNo = data.generation;
             const b = data.backup;
+            bgInv = randomOn(config) ? 0 : ((b && b.inv) || data.bgInv || 0) & 1;
             if (gpu) gpu.unload();
             if (b && b.kind === 'tree') {
                 // Sicherung aus HashLife: als Baum zurueck, ensureEngine packt sie bei Zufallsregeln in Kacheln um
                 engine = 'hash';
                 cells = null;
-                hl = HashLife.fromTree(b, deterministic() ? config : { ...config, spontaneousLife: 0, randomDeath: 0, birthCount: 3 });
+                hl = HashLife.fromTree(b, hashOk() ? rcfg() : { ...config, spontaneousLife: 0, randomDeath: 0, birthCount: 3, survivalMin: 2, survivalMax: 3, bgInv: 0 });
                 hl.maxNodes = MAX_NODES;
             } else {
                 engine = 'tile';
@@ -102851,7 +102989,15 @@ async function handle(type, data) {
         case 'config': {
             const wasOn = randomOn(config);
             config = { ...config, ...data };
-            if (!wasOn && randomOn(config)) seed = drawSeed();
+            if (!wasOn && randomOn(config)) {
+                seed = drawSeed();
+                if (bgInv) {
+                    // Zufall ist auf einem Hintergrund aus Einsen nicht als endliche Abweichung darstellbar: die Welt
+                    // wird so gelesen, wie sie gespeichert ist (Hintergrund 0)
+                    console.warn('game0f1ife: Zufallsregel mit Hintergrund 1 nicht darstellbar, Hintergrund wird 0');
+                    bgInv = 0;
+                }
+            }
             break;
         }
 
@@ -102877,7 +103023,7 @@ async function handle(type, data) {
                     const s0 = performance.now();
                     // Am Rand des Zaehlbaren bleibt die Welt, wie sie ist (expand haengt nur leeren Raum an),
                     // die Seite haelt an. Ein Neustart wuerde nur wieder an dieselbe Kante laufen.
-                    try { hl.step(hashK); } catch (err) {
+                    try { hl.step(hashK); bgInv = hl.inv; } catch (err) {
                         if (!(err instanceof RangeError && /Zaehlbare/.test(err.message))) throw err;
                         edge = true;
                         break;
@@ -102892,9 +103038,10 @@ async function handle(type, data) {
                 capped = false;
             } else if (engine === 'gpu') {
                 if (n > 0) {
-                    const r = await gpu.run(config, seed, genNo, n, viewport, { budgetMs });
+                    const r = await gpu.run(rcfg(), seed, genNo, n, viewport, { budgetMs });
                     done = r.done;
                     genNo += done;
+                    if (r.inv !== undefined) bgInv = r.inv;
                     if (r.failed) {
                         gpuBlockedUntil = performance.now() + GPU_BLOCK_MS;
                         console.warn('game0f1ife: Feld waechst nicht weiter im Grafikspeicher (' + r.failed + '), weiter auf der CPU');
@@ -102917,7 +103064,7 @@ async function handle(type, data) {
         }
 
         case 'setCell':
-            if (engine === 'gpu' && await gpu.edit([data.x, data.y], data.alive)) break;
+            if (engine === 'gpu' && await gpu.edit([data.x, data.y], data.alive !== (bgInv === 1))) break;
             await toCpu();
             setCell(data.x, data.y, data.alive);
             break;
@@ -102932,9 +103079,11 @@ async function handle(type, data) {
             // data.xy: x0, y0, x1, y1, ... (Float64Array); grosse Gebilde kachelweise statt Zelle fuer Zelle
             const xy = data.xy || data.positions.flat();
             seed = drawSeed();   // Musterwechsel
-            if (engine === 'gpu' && await gpu.edit(xy, true)) break;
+            if (engine === 'gpu' && await gpu.edit(xy, bgInv === 0)) break;
             await toCpu();
-            if (engine === 'hash') {
+            if (bgInv === 1) {
+                for (let i = 0; i < xy.length; i += 2) setCell(xy[i], xy[i + 1], true);
+            } else if (engine === 'hash') {
                 const s = new LC.CellStore();
                 for (let i = 0; i < xy.length; i += 2) s.add(xy[i], xy[i + 1]);
                 const snap = s.normalized();
@@ -102948,15 +103097,15 @@ async function handle(type, data) {
         case 'clear':
             seed = drawSeed();
             await toCpu();
-            stash = { engine, cells, hl };
+            stash = { engine, cells, hl, bgInv };
             emptyWorld();
             break;
 
         case 'restore':
             seed = drawSeed();
             await toCpu();
-            if (stash) ({ engine, cells, hl } = stash);
-            else { engine = 'tile'; hl = null; cells = LC.CellStore.fromSnapshot(data.snapshot); }   // nach Neustart: das Bild der Seite
+            if (stash) ({ engine, cells, hl, bgInv } = stash);
+            else { engine = 'tile'; hl = null; bgInv = randomOn(config) ? 0 : (data.bgInv || 0) & 1; cells = LC.CellStore.fromSnapshot(data.snapshot); }   // nach Neustart: das Bild der Seite
             stash = null;
             await ensureEngine();
             break;

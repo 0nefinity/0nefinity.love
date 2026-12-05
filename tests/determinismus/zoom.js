@@ -3,7 +3,8 @@
 // den Schritten wechselt der Ausschnitt dauernd (einzelne Zellen, Dichtebild, weit neben der Welt, extrem weit raus,
 // mehrere Wechsel hintereinander ohne Antwort abzuwarten, Zeitbudgets von 1 ms bis 2 s, damit Kachel/HashLife/GPU wechseln).
 // Am Ende wird die ganze Welt gelesen und bitgenau gegen die naive Referenz (referenz.js) mit derselben Generationszahl
-// verglichen; ebenso ein Lauf ganz ohne Ausschnittwechsel. Birth 0 ist ausgenommen: dort rechnet die Leere nur im Fenster.
+// verglichen; ebenso ein Lauf ganz ohne Ausschnittwechsel. Birth 0 (ohne Zufall) rechnet auf dem unendlichen Feld:
+// gelesen wird die Abweichung vom Hintergrund samt Hintergrundbit, die Referenz ist stepInfSparse ohne Fenster.
 // Zwei Stufen wie browser.js (tower skript liefert nur diese Datei auf den Blade):
 //   Blade:  tower skript tests/determinismus/zoom.js --port 9137 --geraet blade --env WIN_CHROME=1 --env NUR_ROH=1 --ausgabe <ordner>
 //           (Handy: --env PROFIL=handy: 412 px, CPU 4x gedrosselt)
@@ -49,6 +50,22 @@ const CASES = {
         cfg: det, gens: Math.max(BIG_GENS, 96), dense: false, expect: ['tile'],
     },
     mittel_mix: { specs: [{ t: 'soup', seed: 41, w: 500, h: 500, d: 0.3, ox: 0, oy: 0 }, { t: 'cells', c: GUN, ox: 700, oy: 100 }], cfg: det, gens: BIG_GENS, dense: true, expect: ['tile'] },
+    // Birth 0: Hintergrund kippt (S2-3) oder bleibt ab Generation 1 voll (S0-8); Koordinaten bis 2^40, Zoom/Pan wie oben
+    b0_kippt_verstreut: {
+        specs: [
+            { t: 'soup', seed: 71, w: 120, h: 120, d: 0.4, ox: 0, oy: 0 }, { t: 'soup', seed: 72, w: 90, h: 90, d: 0.35, ox: -5000000000, oy: 3000000000 },
+            { t: 'soup', seed: 73, w: 80, h: 80, d: 0.4, ox: T40, oy: -T40 }, { t: 'cells', c: GUN, ox: 400, oy: 50 }, { t: 'cells', c: GLIDER, ox: 123456789, oy: 987654321 },
+        ],
+        cfg: { ...det, birthCount: 0, survivalMin: 2, survivalMax: 3 }, gens: Math.max(BIG_GENS, 40), dense: false, expect: [],
+    },
+    b0_s8_verstreut: {
+        specs: [
+            { t: 'soup', seed: 74, w: 120, h: 120, d: 0.4, ox: 0, oy: 0 }, { t: 'soup', seed: 75, w: 90, h: 90, d: 0.35, ox: 1000000, oy: -2000000 },
+            { t: 'cells', c: RPENT, ox: -T40, oy: 7 }, { t: 'cells', c: GLIDER, ox: 800, oy: 800 },
+        ],
+        cfg: { ...det, birthCount: 0, survivalMin: 0, survivalMax: 8 }, gens: Math.max(BIG_GENS, 40), dense: false, expect: [],
+    },
+    b0_kippt_dicht: { specs: [{ t: 'soup', seed: 76, w: 600, h: 600, d: 0.3, ox: 0, oy: 0 }], cfg: { ...det, birthCount: 0, survivalMin: 2, survivalMax: 3 }, gens: 16, dense: false, expect: [] },
     // andere Regel, damit auch Nicht-Life-Regeln den Ausschnitt nie sehen (B36/S23 ist mit birthCount nicht ausdrueckbar: B2)
     regel_b2: { specs: [{ t: 'soup', seed: 51, w: 300, h: 300, d: 0.25, ox: 0, oy: 0 }], cfg: { ...det, birthCount: 2, survivalMin: 1, survivalMax: 4 }, gens: 16, dense: true, expect: ['tile'] },
 };
@@ -133,17 +150,17 @@ async function inPage({ genSrc, hashSrc, specs, cfg, gens, zoom, seed, rects, ha
     }
     // Welt lesen: je Block ein Rechteck; die Summe aller gelesenen Zellen muss der Bevoelkerung des Workers gleichen
     const all = [];
-    let population = 0, engine = null;
+    let population = 0, engine = null, inv = 0;
     const seen = new Set();
     for (const r of rects) {
         w.postMessage({ type: 'viewport', data: view(r.x, r.y, r.cols, r.rows, 16) });
         const m = await step(0, 2000);
-        population = m.population; engine = m.engine;
+        population = m.population; engine = m.engine; inv = m.inv ? 1 : 0;
         const s = LifeCore.CellStore.fromSnapshot({ keys: m.keys, data: m.data });
         for (const [x, y] of s.cells()) { const k = x + ',' + y; if (!seen.has(k)) { seen.add(k); all.push([x, y]); } }
     }
     w.terminate();
-    return { gens: done, engines, population, engine, count: all.length, digest: digestOf(all), cells: all.length <= 200000 ? all : null, views };
+    return { gens: done, engines, population, engine, inv, count: all.length, digest: digestOf(all), cells: all.length <= 200000 ? all : null, views };
 }
 
 const keyset = (cells) => new Set(cells.map(([x, y]) => x + ',' + y));
@@ -214,6 +231,13 @@ async function rohLauf() {
 
 function refCells(R, c, gens) {
     const cells = genCells(c.specs);
+    if (c.cfg.birthCount === 0) {
+        let dev = new Set(cells.map(([x, y]) => R.K(x, y))), bg = 0;
+        for (let n = 0; n < gens; n++) ({ dev, bg } = R.stepInfSparse(dev, bg, c.cfg));
+        const out = [...dev].map((k) => k.split(',').map(Number));
+        out.bg = bg;
+        return out;
+    }
     if (!c.dense) {
         let s = new Set(cells.map(([x, y]) => R.K(x, y)));
         for (let n = 0; n < gens; n++) s = R.stepSparse(s, c.cfg, null, SEED, n);
@@ -238,10 +262,11 @@ function pruefen(dir) {
         for (const mode of ['ruhig', 'zoom']) {
             const got = f[mode].got;
             if (got.gens !== f.ruhig.got.gens) throw new Error(name + ': Laeufe mit verschiedener Generationszahl');
-            let ok = got.digest === refDigest && got.count === ref.length && got.population === ref.length;
+            const inf = c.cfg.birthCount === 0;
+            let ok = got.digest === refDigest && got.count === ref.length && (inf ? got.inv === ref.bg : got.population === ref.length);
             let first = null;
             if (!ok) {
-                first = `Pruefsumme ${got.digest} statt ${refDigest}; gelesen ${got.count}, Bevoelkerung ${got.population}, Referenz ${ref.length}`;
+                first = `Hintergrund ${got.inv} (erwartet ${ref.bg}); Pruefsumme ${got.digest} statt ${refDigest}; gelesen ${got.count}, Bevoelkerung ${got.population}, Referenz ${ref.length}`;
                 if (got.cells) {
                     const a = keyset(got.cells), b = keyset(ref);
                     let only = 0, miss = 0;

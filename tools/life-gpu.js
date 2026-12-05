@@ -28,7 +28,7 @@
     const WGSL_COMMON = `
 struct P {
   wd: u32, hd: u32, oxLo: u32, oyLo: u32,
-  birthEq: i32, survLo: i32, survHi: i32, flags: u32,
+  bm: i32, sm: i32, unused: i32, flags: u32,
   thrSp: u32, thrDie: u32, keySp: u32, keyDie: u32,
   winX0: i32, winX1: i32, winY0: i32, winY1: i32,
   actual: u32, cx0: i32, cy0: i32, cols: u32,
@@ -98,17 +98,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let alive = ms[1];
   let any1 = n0 | n1 | n2 | n3;
   let nn0 = ~n0; let nn1 = ~n1; let nn2 = ~n2; let nn3 = ~n3;
-  var birthHere = p.birthEq;
-  if (birthHere == 0 && !((p.flags & 4u) != 0u && x >= p.winX0 && x <= p.winX1 && (y >> 5) >= p.winY0 && (y >> 5) <= p.winY1)) { birthHere = -1; }
+  // Masken bm/sm: Bit q = Regel bei q Nachbarn (Birth 0 ist abgeleitet, siehe life-core derive); Geburt aus dem Nichts
+  // (Bit 0 in bm) gibt es nur im Fenster der Zufallsregel
+  var bmHere = u32(p.bm);
+  if ((bmHere & 1u) != 0u && !((p.flags & 4u) != 0u && x >= p.winX0 && x <= p.winX1 && (y >> 5) >= p.winY0 && (y >> 5) <= p.winY1)) { bmHere = bmHere & ~1u; }
+  let smHere = u32(p.sm);
   var born = 0u;
-  if (birthHere >= 0) {
-    let bq = u32(birthHere);
-    born = select(nn0, n0, (bq & 1u) != 0u) & select(nn1, n1, (bq & 2u) != 0u) & select(nn2, n2, (bq & 4u) != 0u) & select(nn3, n3, (bq & 8u) != 0u);
-  }
   var surv = 0u;
-  for (var q = p.survLo; q <= p.survHi; q++) {
-    let qq = u32(q);
-    surv |= select(nn0, n0, (qq & 1u) != 0u) & select(nn1, n1, (qq & 2u) != 0u) & select(nn2, n2, (qq & 4u) != 0u) & select(nn3, n3, (qq & 8u) != 0u);
+  for (var q = 0u; q < 9u; q++) {
+    if ((((bmHere | smHere) >> q) & 1u) == 0u) { continue; }
+    let eq = select(nn0, n0, (q & 1u) != 0u) & select(nn1, n1, (q & 2u) != 0u) & select(nn2, n2, (q & 4u) != 0u) & select(nn3, n3, (q & 8u) != 0u);
+    if (((bmHere >> q) & 1u) != 0u) { born |= eq; }
+    if (((smHere >> q) & 1u) != 0u) { surv |= eq; }
   }
   var will = (alive & surv) | (~alive & born);
   let tx = p.oxLo + u32(x); let ya = p.oyLo + u32(y);
@@ -291,7 +292,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         _slot(i, o) {
             const b = i * (SLOT / 4), u = this.u32, s = this.i32;
             u[b] = this.wd; u[b + 1] = this.hd; u[b + 2] = this.ox | 0; u[b + 3] = this.oy | 0;
-            s[b + 4] = o.birthEq | 0; s[b + 5] = o.survLo | 0; s[b + 6] = o.survHi | 0; u[b + 7] = o.flags | 0;
+            s[b + 4] = o.bm | 0; s[b + 5] = o.sm | 0; s[b + 6] = 0; u[b + 7] = o.flags | 0;
             u[b + 8] = o.thrSp >>> 0; u[b + 9] = o.thrDie >>> 0; u[b + 10] = o.keySp >>> 0; u[b + 11] = o.keyDie >>> 0;
             s[b + 12] = o.winX0 | 0; s[b + 13] = o.winX1 | 0; s[b + 14] = o.winY0 | 0; s[b + 15] = o.winY1 | 0;
             u[b + 16] = o.actual >>> 0; s[b + 17] = o.cx0 | 0; s[b + 18] = o.cy0 | 0; u[b + 19] = o.cols >>> 0;
@@ -423,7 +424,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
         /**
          * n Generationen (hoechstens budgetMs lang, mindestens eine). cfg: birthCount.., spontaneousLife, randomDeath.
-         * seed/gen: Hash-Zufall (gen = Nummer der ersten Generation). Gibt {done, count, capped} oder
+         * seed/gen: Hash-Zufall (gen = Nummer der ersten Generation). Gibt {done, count, capped, inv} (inv: Hintergrundbit danach, cfg.bgInv davor) oder
          * {done, failed: 'platz'} wenn das Feld waehrend des Laufs nicht weiter wachsen kann (Welt bleibt gueltig).
          */
         async run(cfg, seed, gen, n, viewport, opts) {
@@ -432,19 +433,24 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             const budgetMs = opts.budgetMs > 0 ? opts.budgetMs : Infinity;
             const rule = LC.ruleOf(cfg);
             const pSp = cfg.spontaneousLife > 0 ? cfg.spontaneousLife : 0, pDie = cfg.randomDeath > 0 ? cfg.randomDeath : 0;
-            const win = LC.voidWindow(viewport, rule.birthEq, opts.maxVoidTiles || LC.VOID_TILE_LIMIT);
+            // Birth 0 deterministisch: unendliches Feld als Abweichung (Hintergrundbit inv, Regel je Generation abgeleitet);
+            // Fenster nur fuer Zufallsregeln
+            const win = LC.windowFor(cfg, viewport, opts.maxVoidTiles || LC.VOID_TILE_LIMIT);
+            const rnd = pSp > 0 || pDie > 0;
+            let inv = rnd ? 0 : (cfg.bgInv ? 1 : 0);
+            if (rnd && cfg.bgInv) return { done: 0, failed: 'hintergrund' };
             const maxSprinkle = Math.min(SPRINKLE_MAX, opts.maxSprinkle || LC.SPRINKLE_LIMIT);
             // Was im Feld liegen muss
             let need = null;
             const addNeed = (x0, y0, x1, y1) => { need = need ? { x0: Math.min(need.x0, x0), y0: Math.min(need.y0, y0), x1: Math.max(need.x1, x1), y1: Math.max(need.y1, y1) } : { x0, y0, x1, y1 }; };
             if (win) addNeed(win.x0 * 32, win.y0 * 32, win.x1 * 32 + 31, win.y1 * 32 + 31);
             if (pSp > 0) addNeed(Math.floor(viewport.x), Math.floor(viewport.y), Math.floor(viewport.x) + Math.ceil(viewport.cols), Math.floor(viewport.y) + Math.ceil(viewport.rows));
-            if (need && !this.ensureCovers(need)) return { done: 0, failed: 'platz' };
+            if (need && !this.ensureCovers(need)) return { done: 0, inv, failed: 'platz' };
             let capped = win !== null && win.capped;
             const t0 = performance.now();
             let done = 0, batch = Math.min(n, 4), count = this.population;
             const base = {
-                birthEq: rule.birthEq, survLo: rule.survLo, survHi: rule.survHi,
+                bm: rule.bm, sm: rule.sm,
                 flags: (pSp > 0 ? 1 : 0) | (pDie > 0 ? 2 : 0) | (win ? 4 : 0),
                 thrSp: pSp > 0 ? LC.hashThreshold(pSp) : 0, thrDie: pDie > 0 ? LC.hashThreshold(pDie) : 0,
                 keySp: 0, keyDie: 0, actual: 0, cx0: 0, cy0: 0, cols: 0, rows: 0, ks: 0,
@@ -458,6 +464,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 for (let g = 0; g < m; g++) {
                     const h = LC.hashRng(seed, gen + done + g);
                     const o = { ...base, keySp: LC.hashKey(h, 1), keyDie: LC.hashKey(h, 2) };
+                    if (!rnd) { const dr = LC.derive(rule, inv); o.bm = dr.bm; o.sm = dr.sm; inv = dr.next; }
                     if (pSp > 0) {
                         const st = LC.hashStream(h);
                         const sc = LC.sprinkleCount(viewport, pSp, maxSprinkle, st);
@@ -504,15 +511,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 this.stepMs = ms / m;
                 this.stepWords = this.wd * this.hd;
                 // Wer ins Band gewachsen ist, bekommt Feld (bei Birth 0 waechst nichts ueber das Fenster hinaus)
-                if (st.flags !== 0 && rule.birthEq !== 0) {
-                    if (!this._growEdges(st.flags)) return { done, count, capped, failed: 'platz' };
+                if (st.flags !== 0 && win === null) {
+                    if (!this._growEdges(st.flags)) return { done, count, capped, inv, failed: 'platz' };
                     if (win) { base.winX0 = win.x0 - this.ox; base.winX1 = win.x1 - this.ox; base.winY0 = win.y0 - (this.oy >> 5); base.winY1 = win.y1 - (this.oy >> 5); }
                 }
                 const left = budgetMs - (performance.now() - t0);
                 if (left <= 0) break;
                 batch = Math.max(1, Math.min(BATCH_MAX, Math.floor(left / Math.max(this.stepMs, 0.01) * 0.9)));
             }
-            return { done, count, capped };
+            return { done, count, capped, inv };
         }
 
         _growEdges(flags) {

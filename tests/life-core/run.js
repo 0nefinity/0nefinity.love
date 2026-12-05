@@ -154,52 +154,35 @@ for (const cfg of [
     console.log('ok survival 0');
 }
 
-// Geburt bei 0 Nachbarn: das ganze Sichtfeld wird lebendig (die Welt ist unendlich, gerechnet wird das Sichtbare)
+// Geburt bei 0 Nachbarn auf dem unendlichen Feld: gespeichert ist nur die Abweichung, der Hintergrund ist ein Bit (inv)
 {
-    const s = new CellStore();
+    const real = (w, x, y) => w.has(x, y) !== (w.inv === 1);
+    const run = (w, cfg, g, view) => { for (let i = 0; i < g; i++) w = step(w, { ...cfg, bgInv: w.inv | 0 }, view, () => 0.5); return w; };
     const view = { x: -5, y: -7, cols: 40, rows: 20 };
-    const n = step(s, { ...base, birthCount: 0 }, view, () => 0.5);
-    for (let y = view.y; y < view.y + view.rows; y++) {
-        for (let x = view.x; x < view.x + view.cols; x++) assert(n.has(x, y), `B0: ${x},${y} lebt`);
-    }
-    // weit weg vom Sichtfeld und von lebenden Zellen bleibt es leer
-    assert(!n.has(5000, 5000), 'B0 rechnet nicht die ganze Welt');
-    console.log('ok birth 0');
-}
-
-// Geburt bei 0 Nachbarn, extrem weit rausgezoomt: gerechnet wird ein gedeckelter Ausschnitt um die Bildmitte,
-// nicht 10^20 Kacheln. Die Grenze haengt an der Rechenlast (VOID_TILE_LIMIT), nicht am Zoom.
-{
-    const { VOID_TILE_LIMIT } = require('../../tools/life-core.js');
-    assert(Number.isInteger(VOID_TILE_LIMIT) && VOID_TILE_LIMIT > 0, 'VOID_TILE_LIMIT exportiert');
-    const s = new CellStore();
-    const view = { x: -5e11, y: -3e11, cols: 1e12, rows: 6e11 };
-    const t0 = Date.now();
-    const n = step(s, { ...base, birthCount: 0 }, view, () => 0.5);
-    const ms = Date.now() - t0;
-    assert(ms < 3000, `B0 weit draussen dauert ${ms} ms`);
-    assert(n.tileCount > 0 && n.tileCount <= VOID_TILE_LIMIT, `B0 weit draussen: ${n.tileCount} Kacheln`);
-    // der Ausschnitt liegt um die Bildmitte
-    const cx = view.x + view.cols / 2, cy = view.y + view.rows / 2;
-    assert(n.has(cx, cy), 'B0: Bildmitte lebt');
-    assert(!n.has(view.x, view.y), 'B0: Bildecke bleibt ungerechnet');
-    assert.strictEqual(n.voidCapped, true, 'B0: gedeckelt wird gemeldet');
-    // kleines Sichtfeld: nicht gedeckelt
-    const m = step(s, { ...base, birthCount: 0 }, { x: 0, y: 0, cols: 64, rows: 64 }, () => 0.5);
-    assert.strictEqual(m.voidCapped, false, 'B0 klein: nicht gedeckelt');
-    console.log('ok birth 0 weit draussen', ms, 'ms', n.tileCount, 'Kacheln');
-
-    // Was lebt, bleibt (Surv 0-8): die Leere waechst trotzdem nicht ueber den gerechneten Ausschnitt hinaus
+    const far = { x: -5e11, y: -3e11, cols: 1e12, rows: 6e11 };
+    // B0 S2-3 (ohne S8): der Hintergrund wechselt jede Generation, die Abweichung bleibt leer, nichts wird gedeckelt
     let w = new CellStore();
-    const small = { x: 0, y: 0, cols: 64, rows: 64 };
+    const b0 = { ...base, birthCount: 0 };
+    const t0 = Date.now();
+    w = run(w, b0, 1, far);
+    assert.strictEqual(w.inv, 1, 'B0: Hintergrund nach Generation 1');
+    assert.strictEqual(w.tileCount, 0, 'B0: Abweichung bleibt leer');
+    for (const [x, y] of [[-5, -7], [0, 0], [5000, 5000], [-5e11, 3e11]]) assert(real(w, x, y), `B0: ${x},${y} lebt`);
+    assert(!w.voidCapped, 'B0 rechnet ohne Fenster');
+    assert(Date.now() - t0 < 500, 'B0 weit draussen ist sofort da');
+    w = run(w, b0, 1, far);
+    assert.strictEqual(w.inv, 0, 'B0 ohne S8: Hintergrund wechselt zurueck');
+    assert(!real(w, 0, 0) && !real(w, 5000, 5000));
+    // B0 S0-8: ab Generation 1 alles 1 und es bleibt so; ein Glider darin bleibt als Loch in der Eins-Welt erhalten
     const cfg = { ...base, birthCount: 0, survivalMin: 0, survivalMax: 8 };
-    for (let g = 0; g < 30; g++) w = step(w, cfg, small, () => 0.5);
-    assert(w.tileCount <= 9, `B0 Surv 0-8 nach 30 Generationen: ${w.tileCount} Kacheln`);
-    assert(!w.has(-40, -40) && !w.has(200, 200), 'B0: keine Geburt aus dem Nichts ausserhalb des Ausschnitts');
-    let v = new CellStore();
-    for (let g = 0; g < 5; g++) v = step(v, cfg, view, () => 0.5);
-    assert(v.tileCount <= VOID_TILE_LIMIT + 4 * Math.sqrt(VOID_TILE_LIMIT) + 4, `B0 weit draussen nach 5 Generationen: ${v.tileCount} Kacheln`);
-    console.log('ok birth 0 waechst nicht', w.tileCount, v.tileCount);
+    let v = run(new CellStore(), cfg, 30, view);
+    assert.strictEqual(v.inv, 1); assert.strictEqual(v.tileCount, 0);
+    assert(real(v, -40, -40) && real(v, 200, 200), 'B0 S0-8: alles 1');
+    // Muster: zwei Generationen B0 ohne S8 sind die Identitaet auf der Abweichung des Musters (Hintergrund wieder 0)
+    let m = new CellStore(); for (const [x, y] of P.glider) m.add(x, y);
+    const m2 = run(m, { ...base, birthCount: 0, survivalMin: 0, survivalMax: 8 }, 2, view);
+    assert.strictEqual(m2.inv, 1, 'B0 S0-8 mit Muster: Hintergrund 1');
+    console.log('ok birth 0 unendlich', Date.now() - t0, 'ms');
 }
 
 // Kein Weltrand: ein Glider weit draussen laeuft einfach weiter, nichts wickelt um, nichts verschwindet

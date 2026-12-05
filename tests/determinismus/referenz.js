@@ -138,4 +138,45 @@ function denseCells(g) {
     return out;
 }
 
-module.exports = { stepSparse, stepDense, denseFrom, denseCells, K, mix, bit, key, threshold, ruleOf, voidWindow };
+// --- unendliches Feld mit Hintergrund (auch Birth 0): dev = Menge "x,y" der Zellen mit echtem Wert != bg ---
+function realNext(v, n, rule) { return v ? (n >= rule.smin && n <= rule.smax ? 1 : 0) : (n === rule.birth ? 1 : 0); }
+function stepInfSparse(dev, bg, cfg) {
+    const rule = ruleOf(cfg);
+    const bgNext = realNext(bg, 8 * bg, rule);
+    const near = new Set();
+    for (const k of dev) {
+        const [x, y] = k.split(',').map(Number);
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) near.add(K(x + dx, y + dy));
+    }
+    const out = new Set();
+    for (const k of near) {
+        const [x, y] = k.split(',').map(Number);
+        let n = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            if (dx || dy) n += bg ^ (dev.has(K(x + dx, y + dy)) ? 1 : 0);
+        }
+        const v = bg ^ (dev.has(k) ? 1 : 0);
+        if (realNext(v, n, rule) !== bgNext) out.add(k);
+    }
+    return { dev: out, bg: bgNext };
+}
+// Gitter wie stepDense; Zellen ausserhalb des Gitters sind Hintergrund (Gitter muss die Abweichung samt Rand tragen)
+function stepInfDense(g, bg, cfg) {
+    const { W, H, ox, oy, a } = g;
+    const rule = ruleOf(cfg);
+    const bgNext = realNext(bg, 8 * bg, rule);
+    const b = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        let n = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            if (!(dx || dy)) continue;
+            const xx = x + dx, yy = y + dy;
+            n += xx >= 0 && xx < W && yy >= 0 && yy < H ? bg ^ a[yy * W + xx] : bg;
+        }
+        const v = bg ^ a[y * W + x];
+        b[y * W + x] = realNext(v, n, rule) !== bgNext ? 1 : 0;
+    }
+    return { g: { W, H, ox, oy, a: b }, bg: bgNext };
+}
+
+module.exports = { stepInfSparse, stepInfDense, stepSparse, stepDense, denseFrom, denseCells, K, mix, bit, key, threshold, ruleOf, voidWindow };

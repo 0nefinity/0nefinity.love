@@ -64,10 +64,13 @@ function sumOf(cells) {
     return n + ':' + a + ':' + (b >>> 0);
 }
 
+const isRandom = (cfg) => cfg.spontaneousLife > 0 || cfg.randomDeath > 0;
 // --- Referenz ---
 class Ref {
     constructor(cells, cfg, vp, gens, seed) {
         this.cfg = cfg; this.vp = vp; this.seed = seed; this.gen = 0;
+        // deterministisch: unendliches Feld (Abweichung + Hintergrundbit, auch Birth 0); Zufall: Altmodell mit Fenster
+        this.inf = !isRandom(cfg); this.bg = 0;
         const dense = cells.length > 3000;
         this.dense = dense;
         if (dense) {
@@ -80,24 +83,32 @@ class Ref {
         } else this.s = new Set(cells.map(([x, y]) => R.K(x, y)));
     }
     step() {
-        if (this.dense) this.g = R.stepDense(this.g, this.cfg, this.vp, this.seed, this.gen);
+        if (this.inf) {
+            if (this.dense) { const r = R.stepInfDense(this.g, this.bg, this.cfg); this.g = r.g; this.bg = r.bg; }
+            else { const r = R.stepInfSparse(this.s, this.bg, this.cfg); this.s = r.dev; this.bg = r.bg; }
+        } else if (this.dense) this.g = R.stepDense(this.g, this.cfg, this.vp, this.seed, this.gen);
         else this.s = R.stepSparse(this.s, this.cfg, this.vp, this.seed, this.gen);
         this.gen++;
     }
     cells() { return this.dense ? R.denseCells(this.g) : [...this.s].map((k) => k.split(',').map(Number)); }
+    sig() { return sumOf(this.cells()) + '|' + this.bg; }
 }
 
 // --- Rechenwege ---
-function stepStore(store, cfg, vp, gen, kind) {
+function stepStore(store, cfg, vp, gen, kind, inv = 0) {
+    cfg = withInv(cfg, inv);
     const rng = LC.hashRng(SEED, gen);
     if (kind === 'wasm') LC.useWasm(WASM); else LC.noWasm();
     return LC.step(store, cfg, vp, rng);
 }
-const quietRule = (cfg) => !(cfg.spontaneousLife > 0 || cfg.randomDeath > 0 || LC.ruleOf(cfg).birthEq === 0);
+// Hintergrundbit nach einem Schritt (Zufall: Abweichungsdarstellung gilt nicht, Hintergrund bleibt 0)
+const nextInv = (cfg, inv) => isRandom(cfg) ? 0 : LC.derive(LC.ruleOf(cfg), inv).next;
+const withInv = (cfg, inv) => ({ ...cfg, bgInv: inv });
 // Wie game0f1ife-worker.js: Quiet.prepare, stepRows, Quiet.commit, sprinkle
-function stepQuiet(store, cfg, vp, gen, quiet) {
+function stepQuiet(store, cfg, vp, gen, quiet, inv = 0) {
+    cfg = withInv(cfg, inv);
     const snap = store.normalized();
-    const win = LC.voidWindow(vp, LC.ruleOf(cfg).birthEq, LC.VOID_TILE_LIMIT);
+    const win = LC.windowFor(cfg, vp, LC.VOID_TILE_LIMIT);
     const qin = quiet.prepare(snap, cfg);
     const rng = LC.hashRng(SEED, gen);
     const res = LC.stepRows(snap.keys, snap.data, cfg, win, -Infinity, Infinity, rng, qin);
@@ -106,9 +117,10 @@ function stepQuiet(store, cfg, vp, gen, quiet) {
     return LC.CellStore.fromSnapshot(sp.snap);
 }
 // Streifen wie parallelRows: n Streifen nach Kachelzeilen, jeder mit seinem Rand, concatRows
-function stepStrips(store, cfg, vp, gen, parts) {
+function stepStrips(store, cfg, vp, gen, parts, inv = 0) {
+    cfg = withInv(cfg, inv);
     const snap = store.normalized();
-    const win = LC.voidWindow(vp, LC.ruleOf(cfg).birthEq, LC.VOID_TILE_LIMIT);
+    const win = LC.windowFor(cfg, vp, LC.VOID_TILE_LIMIT);
     const rng = LC.hashRng(SEED, gen);
     const n = snap.keys.length / 2;
     const rows = [...new Set([...Array(n).keys()].map((i) => snap.keys[i * 2]).concat(win ? Array.from({ length: win.y1 - win.y0 + 1 }, (_, i) => win.y0 + i) : []))].sort((a, b) => a - b);
@@ -132,7 +144,15 @@ class World {
         this.store = new LC.CellStore();
         for (const [x, y] of cells) this.store.add(x, y);
         this.hl = null; this.quiet = new LC.Quiet(); this.where = 'store';
+        this.inv = 0;   // Hintergrundbit der echten Welt (Speicher = Abweichung)
     }
+    // HashLife rechnet deterministisch bei gleichbleibendem oder wechselndem Hintergrund, nicht im Uebergang
+    hashable() {
+        if (isRandom(this.cfg)) return false;
+        const r = LC.ruleOf(this.cfg);
+        return LC.steadyInv(r, this.inv) || (LC.derive(r, 0).next === 1 && LC.derive(r, 1).next === 0);
+    }
+    sig() { return sumOf(this.cells()) + '|' + this.inv; }
     toStore() {
         if (this.where === 'hash') { this.store = LC.CellStore.fromSnapshot(this.hl.allTiles()); this.where = 'store'; }
     }
@@ -140,15 +160,17 @@ class World {
         if (kind === 'hash') {
             if (this.where !== 'hash') {
                 const s = this.store.snapshot();
-                this.hl = new HashLife(this.cfg); this.hl.loadTiles(s.keys, s.data); this.where = 'hash';
+                this.hl = new HashLife(withInv(this.cfg, this.inv)); this.hl.loadTiles(s.keys, s.data); this.where = 'hash';
             }
             this.hl.step(0);
+            this.inv = this.hl.inv;
             return;
         }
         this.toStore();
-        if (kind === 'quiet') this.store = stepQuiet(this.store, this.cfg, this.vp, gen, this.quiet);
-        else if (kind === 'strips') this.store = stepStrips(this.store, this.cfg, this.vp, gen, 3);
-        else this.store = stepStore(this.store, this.cfg, this.vp, gen, kind);
+        if (kind === 'quiet') this.store = stepQuiet(this.store, this.cfg, this.vp, gen, this.quiet, this.inv);
+        else if (kind === 'strips') this.store = stepStrips(this.store, this.cfg, this.vp, gen, 3, this.inv);
+        else this.store = stepStore(this.store, this.cfg, this.vp, gen, kind, this.inv);
+        this.inv = nextInv(this.cfg, this.inv);
     }
     cells() { this.toStore(); return this.store.cells(); }
     // Griff von aussen (Zeichnen): Zelle umschalten
@@ -168,11 +190,10 @@ function fail(msg) { fails++; console.log('FAIL ' + msg); }
 
 // Ein Fall: alle Zeitplaene gegen die Referenz, Pruefsumme nach jeder Generation
 function runCase(name, cells, cfg, vp, gens, plans) {
-    const det = quietRule(cfg) ;
-    const hashOk = !(cfg.spontaneousLife > 0 || cfg.randomDeath > 0 || LC.ruleOf(cfg).birthEq === 0);
+    const det = !isRandom(cfg);
     const ref = new Ref(cells, cfg, vp, gens, SEED);
-    const refSums = [sumOf(ref.cells())];
-    for (let g = 0; g < gens; g++) { ref.step(); refSums.push(sumOf(ref.cells())); }
+    const refSums = [ref.sig()];
+    for (let g = 0; g < gens; g++) { ref.step(); refSums.push(ref.sig()); }
     for (const pn of plans) {
         if ((pn === 'quiet' || pn === 'hash' || pn === 'mixed' || pn === 'wechsel') && !det) { if (pn !== 'mixed' && pn !== 'wechsel') continue; }
         const w = new World(cells, cfg, vp);
@@ -180,9 +201,9 @@ function runCase(name, cells, cfg, vp, gens, plans) {
         let bad = null;
         for (let g = 0; g < gens && bad === null; g++) {
             let kind = sched(g);
-            if ((kind === 'hash' || kind === 'quiet') && !hashOk) kind = g % 2 ? 'wasm' : 'js';
+            if ((kind === 'hash' || kind === 'quiet') && !w.hashable()) kind = g % 2 ? 'wasm' : 'js';
             w.step(g, kind);
-            const got = sumOf(w.cells());
+            const got = w.sig();
             checks++;
             if (got !== refSums[g + 1]) bad = { g: g + 1, kind, got, want: refSums[g + 1] };
         }
@@ -217,7 +238,7 @@ for (const [w, d, g] of [[512, 0.3, 12], [512, 0.12, 25], [1024, 0.25, 6], ...(L
     runCase(`Suppe ${w}`, soup(w, w, w, d, -(w >> 1), -(w >> 1)), base, { x: -(w >> 1), y: -(w >> 1), cols: 200, rows: 200 }, g, ['js', 'wasm', 'strips', 'quiet', 'hash', 'mixed']);
 }
 // 4. Alle Regeln, auch Birth 0, nicht ganzzahlige Grenzen
-const RULES = [[3, 2, 3], [0, 2, 3], [0, 0, 8], [0, 0, 0], [1, 0, 8], [2, 1, 2], [8, 0, 8], [4, 3, 5], [3, 1.5, 3.5], [2.5, 2, 3], [6, 2, 3], [3, 0, 0], [3, 8, 8]];
+const RULES = [[3, 2, 3], [0, 2, 3], [0, 0, 8], [0, 0, 0], [1, 0, 8], [2, 1, 2], [8, 0, 8], [4, 3, 5], [3, 1.5, 3.5], [2.5, 2, 3], [6, 2, 3], [3, 0, 0], [3, 8, 8], [0, 8, 8], [0, 3, 8], [0, 1, 2], [0, 0, 7], [0, 5, 8]];
 for (const [b, lo, hi] of RULES) {
     const cfg = { ...base, birthCount: b, survivalMin: lo, survivalMax: hi };
     const vps = { x: -20, y: -20, cols: 64, rows: 64 };
@@ -240,19 +261,43 @@ for (const [sp, die] of [[0.01, 0], [0, 0.05], [0.003, 0.2], [0.5, 0.5], [1, 0],
         if (g % 7 === 3) { ref.s.has(R.K(g, 1)) ? ref.s.delete(R.K(g, 1)) : ref.s.add(R.K(g, 1)); w.toggle(g, 1); }
         ref.step(); w.step(g, SCHEDULES.wechsel(g));
         checks++;
-        if (sumOf(w.cells()) !== sumOf(ref.cells())) { fail(`Eingriff Generation ${g + 1}`); break; }
+        if (w.sig() !== ref.sig()) { fail(`Eingriff Generation ${g + 1}`); break; }
     }
 }
-// 7. HashLife-Spruenge 2^k gegen die Referenz
-for (const k of [1, 2, 3, 4, 5, 6]) {
-    for (const [name, pat] of [['rpent', P.rpent], ['gun', P.gun], ['glider', shift(P.glider, 2 ** 40, -(2 ** 40))]]) {
-        const hl = new HashLife(base); const s = new LC.CellStore(); for (const [x, y] of pat) s.add(x, y);
-        const sn = s.snapshot(); hl.loadTiles(sn.keys, sn.data);
-        const ref = new Ref(pat, base, vp0, 2 ** k, SEED);
-        hl.step(k);
-        for (let g = 0; g < 2 ** k; g++) ref.step();
-        checks++;
-        if (sumOf(LC.CellStore.fromSnapshot(hl.allTiles()).cells()) !== sumOf(ref.cells())) fail(`HashLife-Sprung 2^${k} ${name}`);
+// 7. HashLife-Spruenge 2^k gegen die Referenz, auch Birth 0 (wechselnder Hintergrund: beide Phasen am Start)
+const B0RULES = [[0, 2, 3], [0, 0, 8], [0, 0, 0], [0, 8, 8], [0, 3, 8], [0, 1, 2], [0, 0, 7]];
+for (const [b, lo, hi] of [[3, 2, 3], ...B0RULES]) {
+    const cfg = { ...base, birthCount: b, survivalMin: lo, survivalMax: hi };
+    for (const k of [1, 2, 3, 4, 5, 6]) {
+        for (const [name, pat] of [['rpent', P.rpent], ['gun', P.gun], ['glider', shift(P.glider, 2 ** 40, -(2 ** 40))], ['suppe', soup(3, 40, 40, 0.3, -20, -20)]]) {
+            for (const pre of (b === 0 ? [0, 1, 2] : [0])) {
+                const w = new World(pat, cfg, vp0), ref = new Ref(pat, cfg, vp0, 2 ** k + pre, SEED);
+                for (let g = 0; g < pre; g++) { w.step(g, 'js'); ref.step(); }
+                if (!w.hashable()) { w.step(pre, 'js'); ref.step(); }
+                const s0 = w.store.snapshot();
+                const hl = new HashLife(withInv(cfg, w.inv)); hl.loadTiles(s0.keys, s0.data);
+                hl.step(k);
+                for (let g = 0; g < 2 ** k; g++) ref.step();
+                checks++;
+                const got = sumOf(LC.CellStore.fromSnapshot(hl.allTiles()).cells()) + '|' + hl.inv;
+                if (got !== ref.sig()) fail(`HashLife-Sprung 2^${k} ${name} B${b} S${lo}-${hi} Vorlauf ${pre}`);
+            }
+        }
+    }
+    // gemischte Sprungfolge: jede Generation einzeln und dazwischen Spruenge, Phase muss stimmen
+    if (b === 0) {
+        const pat = [...P.gun, ...shift(P.rpent, 50, 50)];
+        const w = new World(pat, cfg, vp0), ref = new Ref(pat, cfg, vp0, 80, SEED);
+        if (!w.hashable()) { w.step(0, 'js'); ref.step(); }
+        const s0 = w.store.snapshot();
+        const hl = new HashLife(withInv(cfg, w.inv)); hl.loadTiles(s0.keys, s0.data);
+        for (const k of [0, 1, 0, 0, 2, 3, 0, 1, 4, 0]) {
+            hl.step(k);
+            for (let g = 0; g < 2 ** k; g++) ref.step();
+            checks++;
+            const got = sumOf(LC.CellStore.fromSnapshot(hl.allTiles()).cells()) + '|' + hl.inv;
+            if (got !== ref.sig()) { fail(`HashLife Sprungfolge B0 S${lo}-${hi} bei k=${k}`); break; }
+        }
     }
 }
 // 8. Durchlauf: dieselbe Rechnung zweimal und auf allen Wegen gibt dieselbe Welt (Zufall nur aus Seed und Generation)

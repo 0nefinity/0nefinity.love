@@ -184,13 +184,14 @@
         // === GAME STATE ===
         const state = {
             cells: new LifeCore.CellStore(),     // was im Bild liegt (mit Rand), Kachel-Bitgrid; die ganze Welt hat der Worker
-            population: 0,             // Lebende in der ganzen Welt
+            population: 0,             // Lebende in der ganzen Welt (bei inv: die abweichenden Zellen)
+            inv: 0,                    // Hintergrund des unendlichen Felds: 0 = alles tot, 1 = alles lebt (Geburt bei 0 Nachbarn); gespeichert ist die Abweichung
             generation: 0,
             viewport: { x: 0, y: 0 },  // Offset in Zellen (links oben)
             placementMode: null,       // { pattern, rotation }
             touchAnchor: null,         // Vorschau am Handy: Weltzelle, an der das Muster wartet
-            capped: false,             // das Geraet rechnet nicht alles: Leere/spontanes Leben nur ausschnittweise
-            engine: null,              // 'hash' (HashLife) | 'tile' (Kacheln, Zufall, Birth 0)
+            capped: false,             // das Geraet rechnet nicht alles: spontanes Leben (Zufall) nur ausschnittweise
+            engine: null,              // 'hash' (HashLife) | 'tile' (Kacheln, Zufall)
             density: null,             // weit draussen: Dichtebild vom Worker { W, H, k, x, y, cellPx }
         };
 
@@ -259,9 +260,10 @@
             if (msg.epoch !== epoch) return;     // Antwort aus der Welt vor dem Reset
             state.cells = LifeCore.CellStore.fromSnapshot(msg);
             state.population = msg.population;
+            state.inv = msg.inv ? 1 : 0;
             for (const [x, y, alive] of editsSinceStep) {
                 const before = state.cells.size;
-                if (alive) state.cells.add(x, y); else state.cells.delete(x, y);
+                if (alive !== (state.inv === 1)) state.cells.add(x, y); else state.cells.delete(x, y);
                 state.population += state.cells.size - before;
             }
             editsSinceStep = [];
@@ -312,7 +314,7 @@
             // Die Welt springt dabei hoechstens um die paar Sekunden seit der Sicherung zurueck.
             worker.postMessage({
                 type: 'init',
-                data: { backup: backup && backup.world, snapshot: backup ? null : state.cells.snapshot(), config: workerConfig(), viewport: workerViewport() }
+                data: { backup: backup && backup.world, snapshot: backup ? null : state.cells.snapshot(), bgInv: state.inv, config: workerConfig(), viewport: workerViewport() }
             });
             if (!backup) { worldLog = []; return; }
             let gen = backup.generation;
@@ -368,12 +370,12 @@
 
         // === GRID HELPERS ===
         function isAlive(x, y) {
-            return state.cells.has(x, y);
+            return state.cells.has(x, y) !== (state.inv === 1);
         }
 
         function setCell(x, y, alive) {
             const before = state.cells.size;
-            if (alive) state.cells.add(x, y); else state.cells.delete(x, y);
+            if (alive !== (state.inv === 1)) state.cells.add(x, y); else state.cells.delete(x, y);
             state.population += state.cells.size - before;
             if (inFlight) editsSinceStep.push([x, y, alive]);
             post({ type: 'setCell', data: { x, y, alive } });
@@ -486,7 +488,7 @@
             for (let i = 0; i < offs.length; i++) {
                 const x = centerX + offs[i][0], y = centerY + offs[i][1];
                 xy[i * 2] = x; xy[i * 2 + 1] = y;
-                state.cells.add(x, y);
+                if (state.inv) state.cells.delete(x, y); else state.cells.add(x, y);
                 if (inFlight) editsSinceStep.push([x, y, true]);
             }
             state.population += state.cells.size - before;
@@ -703,9 +705,17 @@
             const d = state.density;
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.fillStyle = zeroAverage();
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
             const ratio = devCellPx / d.cellPx;
+            if (state.inv) {
+                // der Hintergrund lebt: ausserhalb des Bildes voll hell, im Bild zeichnet es die Nullen als Durchschnitt
+                ctx.fillStyle = lifeSolid();
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = zeroAverage();
+                ctx.fillRect((d.x - vpX) * devCellPx, (d.y - vpY) * devCellPx, d.W * d.k * ratio, d.H * d.k * ratio);
+            } else {
+                ctx.fillStyle = zeroAverage();
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
             ctx.imageSmoothingEnabled = false;
             ctx.drawImage(densCanvas, (d.x - vpX) * devCellPx, (d.y - vpY) * devCellPx, d.W * d.k * ratio, d.H * d.k * ratio);
             ctx.imageSmoothingEnabled = true;
@@ -725,7 +735,8 @@
                 renderDensity(vpX, vpY, cellPx);
             } else {
                 const runs = config.cellSize < 10 || cellPx < SOLID_HI;
-                if (runs) fillZeros(vpX, vpY, cellPx);
+                if (runs && state.inv) fillLifeAll(vpX, vpY, cellPx);
+                else if (runs) fillZeros(vpX, vpY, cellPx);
                 else { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
                 drawCells(x0, y0, x1, y1, vpX, vpY, cellPx, runs);
             }
@@ -761,18 +772,37 @@
                         pathTile(path, t, wx, wy, x0, y0, x1, y1, vpX, vpY, cellPx);
                     });
                 }
-                // die 0 darunter weg, dann die 1 (wie bei grossen Zellen: jede Zelle traegt genau ein Symbol)
-                ctx.fillStyle = '#000';
-                ctx.fill(path);
-                const w = solidWeight(cellPx);
-                if (w < 1) {
-                    const pat = lifeFill(w);
-                    pat.setTransform(new DOMMatrix([cellPx / atlasCellSize, 0, 0, cellPx / atlasCellSize,
-                        Math.round(-(vpX - Math.floor(vpX)) * cellPx), Math.round(-(vpY - Math.floor(vpY)) * cellPx)]));
-                    ctx.fillStyle = pat;
-                } else ctx.fillStyle = lifeSolid();
-                ctx.fill(path);
+                if (state.inv) {
+                    // Hintergrund lebt: die gespeicherten Zellen sind die Nullen, mit demselben Aussehen wie sonst der Grund
+                    ctx.save();
+                    ctx.clip(path);
+                    fillZeros(vpX, vpY, cellPx);
+                    ctx.restore();
+                } else {
+                    // die 0 darunter weg, dann die 1 (wie bei grossen Zellen: jede Zelle traegt genau ein Symbol)
+                    ctx.fillStyle = '#000';
+                    ctx.fill(path);
+                    fillLifePath(path, vpX, vpY, cellPx);
+                }
             }
+        }
+
+        function fillLifePath(path, vpX, vpY, cellPx) {
+            const w = solidWeight(cellPx);
+            if (w < 1) {
+                const pat = lifeFill(w);
+                pat.setTransform(new DOMMatrix([cellPx / atlasCellSize, 0, 0, cellPx / atlasCellSize,
+                    Math.round(-(vpX - Math.floor(vpX)) * cellPx), Math.round(-(vpY - Math.floor(vpY)) * cellPx)]));
+                ctx.fillStyle = pat;
+            } else ctx.fillStyle = lifeSolid();
+            if (path) ctx.fill(path); else ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+
+        // Das ganze Bild als Einsen: der lebende Hintergrund des unendlichen Felds
+        function fillLifeAll(vpX, vpY, cellPx) {
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            fillLifePath(null, vpX, vpY, cellPx);
         }
 
         // === GHOST PREVIEW ===
@@ -1071,8 +1101,9 @@
         panel.addResetButton({
             onClick: () => {
                 // die alte Welt behaelt der Worker, bis Rueckgaengig sie zurueckholt oder der naechste Reset sie ersetzt
-                const before = { snap: state.cells.snapshot(), generation: state.generation, population: state.population, density: state.density };
+                const before = { snap: state.cells.snapshot(), generation: state.generation, population: state.population, density: state.density, inv: state.inv };
                 state.cells.clear();
+                state.inv = 0;
                 state.generation = 0;
                 state.population = 0;
                 state.density = null;
@@ -1088,11 +1119,12 @@
                     state.cells = LifeCore.CellStore.fromSnapshot(before.snap);
                     state.generation = before.generation;
                     state.population = before.population;
+                    state.inv = before.inv;
                     state.density = before.density;
                     debt = 0;
                     epoch++;
                     editsSinceStep = [];
-                    post({ type: 'restore', data: { snapshot: before.snap } });
+                    post({ type: 'restore', data: { snapshot: before.snap, bgInv: before.inv } });
                     viewStale = true;
                     touch();
                 };
@@ -1232,7 +1264,7 @@
                 getData: () => ({
                     items: [
                         { label: 'Generation', value: state.generation },
-                        { label: 'Lebende', value: state.population },
+                        { label: 'Lebende', value: state.inv ? '\u221e' : state.population },
                     ]
                 })
             });

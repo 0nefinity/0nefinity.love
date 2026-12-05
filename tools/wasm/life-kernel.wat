@@ -60,9 +60,9 @@
       (local.set $r (i32.add (local.get $r) (i32.const 1)))
       (br_if $rows (i32.lt_u (local.get $r) (i32.const 32)))))
 
-  ;; Eine Kachel: birth < 0 = keine Geburt, survLo..survHi bleiben, flags bit0 spontanes Leben (SP), bit1 Zufallstod (DIE).
+  ;; Eine Kachel: bm/sm = 9-Bit-Masken (Bit q: Zelle wird geboren / bleibt bei q Nachbarn), flags bit0 spontanes Leben (SP), bit1 Zufallstod (DIE).
   ;; Ergebnis: bit0 = Kachel nicht leer, bit1 = Kachel hat sich geaendert
-  (func (export "tile") (param $birth i32) (param $lo i32) (param $hi i32) (param $flags i32) (result i32)
+  (func (export "tile") (param $bm i32) (param $sm i32) (param $flags i32) (result i32)
     (local $p i32) (local $q i32)
     (local $a v128) (local $b v128) (local $c3 v128) (local $ee v128) (local $f v128) (local $g v128)
     (local $h v128) (local $i2 v128) (local $alive v128)
@@ -97,16 +97,15 @@
       (local.set $n3 (v128.and (local.get $x1) (local.get $x2)))
       (local.set $any1 (v128.or (v128.or (local.get $n0) (local.get $n1)) (v128.or (local.get $n2) (local.get $n3))))
       (local.set $born (v128.const i32x4 0 0 0 0))
-      (if (i32.ge_s (local.get $birth) (i32.const 0))
-        (then (local.set $born (call $term (local.get $birth) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3)))))
       (local.set $surv (v128.const i32x4 0 0 0 0))
-      (local.set $q (local.get $lo))
-      (block $done
-        (loop $qs
-          (br_if $done (i32.gt_s (local.get $q) (local.get $hi)))
-          (local.set $surv (v128.or (local.get $surv) (call $term (local.get $q) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3))))
-          (local.set $q (i32.add (local.get $q) (i32.const 1)))
-          (br $qs)))
+      (local.set $q (i32.const 0))
+      (loop $qs
+        (if (i32.and (i32.shr_u (local.get $bm) (local.get $q)) (i32.const 1))
+          (then (local.set $born (v128.or (local.get $born) (call $term (local.get $q) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3))))))
+        (if (i32.and (i32.shr_u (local.get $sm) (local.get $q)) (i32.const 1))
+          (then (local.set $surv (v128.or (local.get $surv) (call $term (local.get $q) (local.get $n0) (local.get $n1) (local.get $n2) (local.get $n3))))))
+        (local.set $q (i32.add (local.get $q) (i32.const 1)))
+        (br_if $qs (i32.lt_u (local.get $q) (i32.const 9))))
       (local.set $will (v128.or (v128.and (local.get $alive) (local.get $surv)) (v128.andnot (local.get $born) (local.get $alive))))
       (if (i32.and (local.get $flags) (i32.const 1))
         (then (local.set $will (v128.or (local.get $will)

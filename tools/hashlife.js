@@ -3,8 +3,12 @@
  * Gleiche Teilbilder sind derselbe Knoten (hash-consing); was ein Knoten in 2^k Generationen wird,
  * wird einmal gerechnet und gemerkt. Darum laeuft eine Glider Gun in Spruengen von Tausenden Generationen.
  *
- * Gilt fuer jede deterministische Regel ohne Geburt aus dem Nichts: Geburt bei genau birthCount (1..8)
- * Nachbarn, Ueberleben bei survivalMin..survivalMax (0 zaehlt mit). Zufall und Birth 0 rechnet life-core.
+ * Gilt fuer jede deterministische Regel: Geburt bei genau birthCount (0..8) Nachbarn, Ueberleben bei
+ * survivalMin..survivalMax (0 zaehlt mit). Zufall rechnet life-core.
+ * Birth 0 (Golly-Verfahren, siehe life-core derive): gespeichert ist die Abweichung vom einheitlichen Hintergrund
+ * (im Baum Hintergrund 0), gerechnet wird mit der abgeleiteten Regel ohne Birth 0. Wechselt der Hintergrund jede
+ * Generation (Birth 0 ohne Survive 8), gelten zwei Regeln im Wechsel: Ergebnisse haengen dann an der Phase
+ * (RES0/RES1), eine Generation dreht die Phase, jeder Sprung 2^k mit k >= 1 laesst sie.
  *
  * Knoten 0 und 1 sind die beiden Zellen: nichts und eins. Alles andere ist aus ihnen zusammengesetzt.
  * Speicher: Typed Arrays (vier Kinder, Ebene, Bevoelkerung, gemerktes Ergebnis), Hash-Tabelle mit offener Adressierung.
@@ -32,6 +36,9 @@
             this.LV[0] = 0; this.LV[1] = 0;
             this.tableMask = (1 << 17) - 1;
             this.table = new Int32Array(this.tableMask + 1);
+            this.alt = false;                 // Hintergrund wechselt jede Generation: zwei Regeln, Ergebnisse je Phase
+            this.inv = 0;                     // echtes Hintergrundbit des Zustands (= Phase)
+            this.RES1 = null;
             this.maxNodes = Infinity;         // ab hier raeumt step() auf (Worker setzt nach Geraetespeicher)
             this.gcCount = 0;
             this.k = -1;
@@ -50,30 +57,48 @@
             const oldRes = this.RES;
             this.RES = new Int32Array(cap).fill(-1);
             if (oldRes) this.RES.set(oldRes);
+            const old1 = this.RES1;
+            this.RES1 = this.alt ? new Int32Array(cap).fill(-1) : null;
+            if (old1 && this.RES1) this.RES1.set(old1);
         }
 
+        /**
+         * Regel und Hintergrund des Zustands (cfg.bgInv). Gleichbleibender Hintergrund: eine Regel; wechselnder: zwei
+         * (Phase = Hintergrundbit). Ein einmaliger Uebergang (Birth 0 mit Survive 8 aus Hintergrund 0) ist keine
+         * HashLife-Lage: erst einen Schritt auf Kacheln rechnen.
+         */
         setRule(cfg) {
-            const r = LC.ruleOf(cfg);
-            if (r.birthEq === 0) throw new Error('hashlife: Birth 0 ist keine HashLife-Regel (die Leere wuerde leben)');
-            const same = this.rule && this.rule.birthEq === r.birthEq && this.rule.survLo === r.survLo && this.rule.survHi === r.survHi;
+            const r = LC.ruleOf(cfg), inv = cfg.bgInv ? 1 : 0;
+            const alt = LC.derive(r, 0).next === 1 && LC.derive(r, 1).next === 0;
+            if (!alt && !LC.steadyInv(r, inv)) throw new Error('hashlife: Hintergrund steht noch im Uebergang, erst einen Schritt auf Kacheln rechnen');
+            const key = r.birthEq + ',' + r.survLo + ',' + r.survHi + (alt ? ',alt' : ',' + inv);
+            const same = this.ruleKey === key;
             this.rule = r;
+            this.inv = inv;
+            this.alt = alt;
             if (same) return;
-            // 4 x 4 -> mittlere 2 x 2 nach einer Generation
-            this.LUT = new Int32Array(65536);
-            for (let p = 0; p < 65536; p++) {
-                let out = 0;
-                for (let cy = 1; cy <= 2; cy++) for (let cx = 1; cx <= 2; cx++) {
-                    let nb = 0;
-                    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-                        if (dx || dy) nb += (p >> ((cy + dy) * 4 + cx + dx)) & 1;
+            this.ruleKey = key;
+            const lut = (d) => {
+                // 4 x 4 -> mittlere 2 x 2 nach einer Generation
+                const T = new Int32Array(65536);
+                for (let p = 0; p < 65536; p++) {
+                    let out = 0;
+                    for (let cy = 1; cy <= 2; cy++) for (let cx = 1; cx <= 2; cx++) {
+                        let nb = 0;
+                        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+                            if (dx || dy) nb += (p >> ((cy + dy) * 4 + cx + dx)) & 1;
+                        }
+                        const alive = (p >> (cy * 4 + cx)) & 1;
+                        if (((alive ? d.sm : d.bm) >> nb) & 1) out |= 1 << ((cy - 1) * 2 + (cx - 1));
                     }
-                    const alive = (p >> (cy * 4 + cx)) & 1;
-                    const will = alive ? (nb >= r.survLo && nb <= r.survHi) : nb === r.birthEq;
-                    if (will) out |= 1 << ((cy - 1) * 2 + (cx - 1));
+                    T[p] = this.L1[out];
                 }
-                this.LUT[p] = this.L1[out];
-            }
+                return T;
+            };
+            if (alt) { this.LUT = lut(LC.derive(r, 0)); this.LUT1 = lut(LC.derive(r, 1)); }
+            else { this.LUT = lut(LC.derive(r, inv)); this.LUT1 = this.LUT; }
             this.RES.fill(-1);
+            this.RES1 = alt ? (this.RES1 || new Int32Array(this.cap)).fill(-1) : null;
             this.k = -1;
         }
 
@@ -133,32 +158,37 @@
         vcentre(n, s) { return this.join(this.SW[n], this.SE[n], this.NW[s], this.NE[s]); }
 
         // Mitte des Knotens (Ebene L-1), 2^min(k, L-2) Generationen weiter
-        result(n) {
-            const r = this.RES[n];
+        // Phase p (0/1): Hintergrundbit am Anfang; ohne Wechsel immer 0
+        result(n, p) {
+            const R = p === 1 ? this.RES1 : this.RES;
+            const r = R[n];
             if (r >= 0) return r;
             const L = this.LV[n];
             let out;
-            if (this.POP[n] === 0) out = this.NW[n];   // Leere bleibt leer (keine Geburt aus dem Nichts)
-            else if (L === 2) out = this.LUT[this.BITS[n]];
+            if (this.POP[n] === 0) out = this.NW[n];   // Leere bleibt leer (die abgeleitete Regel kennt keine Geburt aus dem Nichts)
+            else if (L === 2) out = (p === 1 ? this.LUT1 : this.LUT)[this.BITS[n]];
             else {
                 const nw = this.NW[n], ne = this.NE[n], sw = this.SW[n], se = this.SE[n];
                 const n01 = this.hcentre(nw, ne), n10 = this.vcentre(nw, sw), n11 = this.centre(n);
                 const n12 = this.vcentre(ne, se), n21 = this.hcentre(sw, se);
                 let a, b, c, d, e, f, g, h, i;
+                // zweite Runde: erst nach 2^(L-3) Generationen, die Phase dreht nur bei einer ungeraden Zahl (L = 3)
+                let q = p;
                 if (this.k >= L - 2) {
-                    a = this.result(nw); b = this.result(n01); c = this.result(ne);
-                    d = this.result(n10); e = this.result(n11); f = this.result(n12);
-                    g = this.result(sw); h = this.result(n21); i = this.result(se);
+                    a = this.result(nw, p); b = this.result(n01, p); c = this.result(ne, p);
+                    d = this.result(n10, p); e = this.result(n11, p); f = this.result(n12, p);
+                    g = this.result(sw, p); h = this.result(n21, p); i = this.result(se, p);
+                    if (this.alt && L === 3) q = p ^ 1;
                 } else {
                     a = this.centre(nw); b = this.centre(n01); c = this.centre(ne);
                     d = this.centre(n10); e = this.centre(n11); f = this.centre(n12);
                     g = this.centre(sw); h = this.centre(n21); i = this.centre(se);
                 }
                 out = this.join(
-                    this.result(this.join(a, b, d, e)), this.result(this.join(b, c, e, f)),
-                    this.result(this.join(d, e, g, h)), this.result(this.join(e, f, h, i)));
+                    this.result(this.join(a, b, d, e), q), this.result(this.join(b, c, e, f), q),
+                    this.result(this.join(d, e, g, h), q), this.result(this.join(e, f, h, i), q));
             }
-            this.RES[n] = out;
+            R[n] = out;
             return out;
         }
 
@@ -186,10 +216,11 @@
 
         /** 2^k Generationen auf einmal */
         step(k) {
-            if (k !== this.k) { this.RES.fill(-1, 0, this.n); this.k = k; }
+            if (k !== this.k) { this.RES.fill(-1, 0, this.n); if (this.RES1) this.RES1.fill(-1, 0, this.n); this.k = k; }
             while (this.rootL < k + 2 || !this.centred()) this.expand();
             this.expand();
-            this.root = this.result(this.root);
+            this.root = this.result(this.root, this.alt ? this.inv : 0);
+            if (this.alt && k === 0) this.inv ^= 1;
             this.rootL--;
             this.shrink();
             if (this.n > this.maxNodes) this.gc();
@@ -201,7 +232,7 @@
             const map = new Int32Array(old.n).fill(-1);
             map[0] = 0; map[1] = 1;
             this.cap = Math.max(1 << 16, 1 << Math.ceil(Math.log2(Math.max(2, old.n))));
-            this.NW = this.NE = this.SW = this.SE = this.LV = this.POP = this.BITS = this.RES = null;
+            this.NW = this.NE = this.SW = this.SE = this.LV = this.POP = this.BITS = this.RES = this.RES1 = null;
             this._alloc(this.cap);
             this.POP[1] = 1;
             this.n = 2;
@@ -216,7 +247,9 @@
             this._empty = null;
             this.root = copy(this.root);
             this.L1 = this.L1.map(copy);
-            this.LUT = this.LUT.map(copy);
+            const lut0 = this.LUT;
+            this.LUT = lut0.map(copy);
+            this.LUT1 = this.LUT1 === lut0 ? this.LUT : this.LUT1.map(copy);
             this.k = -1;
             this.gcCount++;
         }
