@@ -104,8 +104,10 @@ let hashK = 0;                       // Sprungweite 2^hashK, nach gemessener Spr
 const GPU_MIN_CELLS = 250000, GPU_LEAVE_FILL = 0.003, GPU_BLOCK_MS = 60000, GPU_EDIT_PAUSE_MS = 3000;
 let gpu = null, gpuState = 'init';   // 'init' | 'ready' | 'none'
 let gpuBlockedUntil = 0;
-let gpuGen = 0;
-const gpuSeed = (Math.random() * 4294967296) >>> 0;
+// Zufall der Regel (spontanes Leben, Tod) kommt aus Seed + Generationsnummer + Ort (LC.hashRng), auf jedem Rechenweg gleich.
+// Eine Nummer fuer alle Wege (Kachel, HashLife-Sprung, GPU): Wechsel mitten im Lauf aendern die Welt nicht.
+let seed = (Math.random() * 4294967296) >>> 0;
+let genNo = 0;
 if (!nav.gpu) {
     gpuState = 'none';
     console.warn('game0f1ife: kein WebGPU (navigator.gpu fehlt): dichte Gebiete laufen auf der CPU');
@@ -243,7 +245,7 @@ function onHelper(w, msg, transfer) {
 }
 
 // Eine Generation in Streifen: Zeilen nach Arbeit gewichtet, jeder Streifen bekommt seine Kacheln samt Randzeile
-async function parallelRows(snap, win, parts, qin) {
+async function parallelRows(snap, win, parts, qin, rng) {
     // einmal in den geteilten Speicher (nach Eingriffen oder einem Schritt ohne Hilfe), danach bleibt die Welt dort
     const keys = SHARED && !isShared(snap.keys) ? toShared(snap.keys) : snap.keys;
     const data = SHARED && !isShared(snap.data) ? toShared(snap.data) : snap.data;
@@ -282,9 +284,9 @@ async function parallelRows(snap, win, parts, qin) {
                 prevKeys: part(pk, p0 * 2, p1 * 2, transfer), prevData: part(qin.prevData, p0 * 32, p1 * 32, transfer),
             };
         }
-        return onHelper(hs[c], { keys: k, data: d, cfg: config, win, tyA: s.tyA, tyB: s.tyB, quiet: q }, transfer);
+        return onHelper(hs[c], { keys: k, data: d, cfg: config, win, tyA: s.tyA, tyB: s.tyB, rng, quiet: q }, transfer);
     });
-    const first = LC.stepRows(keys, data, config, win, strips[0].tyA, strips[0].tyB, undefined, qin);
+    const first = LC.stepRows(keys, data, config, win, strips[0].tyA, strips[0].tyB, rng, qin);
     const results = [first, ...(await Promise.all(jobs))];
     return LC.concatRows(results, SHARED);
 }
@@ -304,19 +306,21 @@ async function tileGeneration() {
     const parts = CORES - 1;
     const t0 = performance.now();
     const qin = quiet.prepare(snap, config);
+    const rng = LC.hashRng(seed, genNo);
     let res;
     if (parts < 2 || tiles * msTile1 < 4) {
-        res = LC.stepRows(snap.keys, snap.data, config, win, -Infinity, Infinity, undefined, qin);
+        res = LC.stepRows(snap.keys, snap.data, config, win, -Infinity, Infinity, rng, qin);
         if (res.work > 64) msTile1 = 0.7 * msTile1 + 0.3 * (performance.now() - t0) / res.work;
     } else {
-        res = await parallelRows(snap, win, parts, qin);
+        res = await parallelRows(snap, win, parts, qin, rng);
         if (res.work > 64) {
             const m = (performance.now() - t0) / res.work;
             msTileP = msTileP > 0 ? 0.7 * msTileP + 0.3 * m : m;
         }
     }
     if (qin !== null) { quiet.commit(snap, res); quietSkipped += res.skipped || 0; }
-    const sp = LC.sprinkle(res, viewport, config.spontaneousLife, maxTiles, Math.random);
+    const sp = LC.sprinkle(res, viewport, config.spontaneousLife, maxTiles, LC.hashStream(rng));
+    genNo++;
     cells = LC.CellStore.fromSnapshot(sp.snap);
     capped = (win !== null && win.capped) || sp.capped;
 }
@@ -397,6 +401,9 @@ async function handle(type, data) {
         case 'init': {
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
+            // seed/generation: nur fuer reproduzierbare Laeufe (Tests); sonst bleibt der Seed der Sitzung
+            if (data.seed !== undefined) seed = data.seed >>> 0;
+            if (data.generation !== undefined) genNo = data.generation;
             const b = data.backup;
             if (gpu) gpu.unload();
             if (b && b.kind === 'tree') {
@@ -453,12 +460,13 @@ async function handle(type, data) {
                     if (ms < budgetMs / 8 && hashK < kSpeed) hashK++;
                     if (performance.now() - t0 > budgetMs) break;
                 }
+                genNo += done;
                 capped = false;
             } else if (engine === 'gpu') {
                 if (n > 0) {
-                    const r = await gpu.run(config, gpuSeed, gpuGen, n, viewport, { budgetMs });
+                    const r = await gpu.run(config, seed, genNo, n, viewport, { budgetMs });
                     done = r.done;
-                    gpuGen += done;
+                    genNo += done;
                     if (r.failed) {
                         gpuBlockedUntil = performance.now() + GPU_BLOCK_MS;
                         console.warn('game0f1ife: Feld waechst nicht weiter im Grafikspeicher (' + r.failed + '), weiter auf der CPU');
