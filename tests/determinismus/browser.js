@@ -45,7 +45,7 @@ function viewportFor(cells, gens) {
 
 // Im Browser: Worker starten, Welt setzen, bis gens Generationen rechnen, Zellen je Schritt (perGen) oder am Ende melden
 async function inPage({ xy, cfg, vp, gens, perGen, seed }) {
-    const w = new Worker('/tools/workers/game0f1ife-worker.js');
+    const w = new Worker('/tools/workers/game0f1ife-worker.js?testseed');
     let seq = 0, waiting = null, fatal = null;
     w.onmessage = (e) => {
         const m = e.data;

@@ -79721,7 +79721,18 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      ro = new ResizeObserver(resize);
+      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
+      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
+      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
+      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
+      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
+      ro = new ResizeObserver(function () {
+        var pw = canvasEl.width, ph = canvasEl.height;
+        resize();
+        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
+          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
+        }
+      });
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -83773,7 +83784,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '', letzterStand = '', diagBis = {};
+  let letzterDiag = '';
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -83801,25 +83812,8 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
-    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
-    if (typeof d === 'object' && typeof d.text === 'string') {
-      const neu = (liste, feld) => {
-        if (!Array.isArray(liste)) return;
-        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
-        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
-      };
-      neu(d.rahmen, 'rahmen');
-      neu(d.ereignisse, 'ereignisse');
-      const stand = {};
-      if (d.fahrt) stand.fahrt = d.fahrt;
-      if (d.turm) stand.turm = d.turm;
-      if (Object.keys(stand).length) {
-        const st = JSON.stringify(stand);
-        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
-      }
-      d = { text: d.text };
-    }
+    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
+    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -83844,7 +83838,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);
@@ -103678,8 +103672,14 @@ let gpu = null, gpuState = 'init';   // 'init' | 'ready' | 'none'
 let gpuBlockedUntil = 0;
 // Zufall der Regel (spontanes Leben, Tod) kommt aus Seed + Generationsnummer + Ort (LC.hashRng), auf jedem Rechenweg gleich.
 // Eine Nummer fuer alle Wege (Kachel, HashLife-Sprung, GPU): Wechsel mitten im Lauf aendern die Welt nicht.
-let seed = (Math.random() * 4294967296) >>> 0;
+// Der Startwert ist echter Zufall (crypto.getRandomValues) und wird bei jedem Start, Reset, Einschalten der Zufallsregel
+// und Musterwechsel neu gezogen: fuer den Nutzer ist ein Zufallslauf nie reproduzierbar. Nur ein Test-Worker
+// (URL mit ?testseed) nimmt einen Startwert aus init an, die Seite setzt nie einen.
+const TEST_SEED = /[?&]testseed\b/.test(self.location.search);
+function drawSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
+let seed = drawSeed();
 let genNo = 0;
+const randomOn = (c) => c.spontaneousLife > 0 || c.randomDeath > 0;
 if (!nav.gpu) {
     gpuState = 'none';
     console.warn('game0f1ife: kein WebGPU (navigator.gpu fehlt): dichte Gebiete laufen auf der CPU');
@@ -103973,8 +103973,8 @@ async function handle(type, data) {
         case 'init': {
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
-            // seed/generation: nur fuer reproduzierbare Laeufe (Tests); sonst bleibt der Seed der Sitzung
-            if (data.seed !== undefined) seed = data.seed >>> 0;
+            // seed/generation: nur fuer reproduzierbare Laeufe (Test-Worker); sonst neuer Zufallsstart bei jedem init
+            seed = TEST_SEED && data.seed !== undefined ? data.seed >>> 0 : drawSeed();
             if (data.generation !== undefined) genNo = data.generation;
             const b = data.backup;
             if (gpu) gpu.unload();
@@ -103995,9 +103995,12 @@ async function handle(type, data) {
             break;
         }
 
-        case 'config':
+        case 'config': {
+            const wasOn = randomOn(config);
             config = { ...config, ...data };
+            if (!wasOn && randomOn(config)) seed = drawSeed();
             break;
+        }
 
         case 'viewport':
             viewport = { ...viewport, ...data };
@@ -104075,6 +104078,7 @@ async function handle(type, data) {
         case 'setCells': {
             // data.xy: x0, y0, x1, y1, ... (Float64Array); grosse Gebilde kachelweise statt Zelle fuer Zelle
             const xy = data.xy || data.positions.flat();
+            seed = drawSeed();   // Musterwechsel
             if (engine === 'gpu' && await gpu.edit(xy, true)) break;
             await toCpu();
             if (engine === 'hash') {
@@ -104089,12 +104093,14 @@ async function handle(type, data) {
         }
 
         case 'clear':
+            seed = drawSeed();
             await toCpu();
             stash = { engine, cells, hl };
             emptyWorld();
             break;
 
         case 'restore':
+            seed = drawSeed();
             await toCpu();
             if (stash) ({ engine, cells, hl } = stash);
             else { engine = 'tile'; hl = null; cells = LC.CellStore.fromSnapshot(data.snapshot); }   // nach Neustart: das Bild der Seite

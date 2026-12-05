@@ -102525,8 +102525,14 @@ let gpu = null, gpuState = 'init';   // 'init' | 'ready' | 'none'
 let gpuBlockedUntil = 0;
 // Zufall der Regel (spontanes Leben, Tod) kommt aus Seed + Generationsnummer + Ort (LC.hashRng), auf jedem Rechenweg gleich.
 // Eine Nummer fuer alle Wege (Kachel, HashLife-Sprung, GPU): Wechsel mitten im Lauf aendern die Welt nicht.
-let seed = (Math.random() * 4294967296) >>> 0;
+// Der Startwert ist echter Zufall (crypto.getRandomValues) und wird bei jedem Start, Reset, Einschalten der Zufallsregel
+// und Musterwechsel neu gezogen: fuer den Nutzer ist ein Zufallslauf nie reproduzierbar. Nur ein Test-Worker
+// (URL mit ?testseed) nimmt einen Startwert aus init an, die Seite setzt nie einen.
+const TEST_SEED = /[?&]testseed\b/.test(self.location.search);
+function drawSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
+let seed = drawSeed();
 let genNo = 0;
+const randomOn = (c) => c.spontaneousLife > 0 || c.randomDeath > 0;
 if (!nav.gpu) {
     gpuState = 'none';
     console.warn('game0f1ife: kein WebGPU (navigator.gpu fehlt): dichte Gebiete laufen auf der CPU');
@@ -102820,8 +102826,8 @@ async function handle(type, data) {
         case 'init': {
             config = { ...config, ...data.config };
             viewport = { ...viewport, ...data.viewport };
-            // seed/generation: nur fuer reproduzierbare Laeufe (Tests); sonst bleibt der Seed der Sitzung
-            if (data.seed !== undefined) seed = data.seed >>> 0;
+            // seed/generation: nur fuer reproduzierbare Laeufe (Test-Worker); sonst neuer Zufallsstart bei jedem init
+            seed = TEST_SEED && data.seed !== undefined ? data.seed >>> 0 : drawSeed();
             if (data.generation !== undefined) genNo = data.generation;
             const b = data.backup;
             if (gpu) gpu.unload();
@@ -102842,9 +102848,12 @@ async function handle(type, data) {
             break;
         }
 
-        case 'config':
+        case 'config': {
+            const wasOn = randomOn(config);
             config = { ...config, ...data };
+            if (!wasOn && randomOn(config)) seed = drawSeed();
             break;
+        }
 
         case 'viewport':
             viewport = { ...viewport, ...data };
@@ -102922,6 +102931,7 @@ async function handle(type, data) {
         case 'setCells': {
             // data.xy: x0, y0, x1, y1, ... (Float64Array); grosse Gebilde kachelweise statt Zelle fuer Zelle
             const xy = data.xy || data.positions.flat();
+            seed = drawSeed();   // Musterwechsel
             if (engine === 'gpu' && await gpu.edit(xy, true)) break;
             await toCpu();
             if (engine === 'hash') {
@@ -102936,12 +102946,14 @@ async function handle(type, data) {
         }
 
         case 'clear':
+            seed = drawSeed();
             await toCpu();
             stash = { engine, cells, hl };
             emptyWorld();
             break;
 
         case 'restore':
+            seed = drawSeed();
             await toCpu();
             if (stash) ({ engine, cells, hl } = stash);
             else { engine = 'tile'; hl = null; cells = LC.CellStore.fromSnapshot(data.snapshot); }   // nach Neustart: das Bild der Seite
