@@ -107,6 +107,9 @@ const EXPLORE_MS = 8000, EXPLORE_GPU_MS = 20000;
 const msPerGen = { hash: 0, tile: 0, gpu: 0 }, measuredAt = { hash: -Infinity, tile: -Infinity, gpu: -Infinity };
 let behind = false, ruleKey = '';
 const HASH_PROBE_MAX_CELLS = 150000; // groesser: keine neue Sonde in HashLife (siehe wantEngine)
+const TILE_BACK_MAX_CELLS = 4000000;  // groesser: HashLife bleibt HashLife (siehe wantEngine)
+const HYPER_STEP_MS = 120;           // so lang darf ein HashLife-Sprung sein, bevor die Sprungweite nicht weiter waechst
+let hyperK = 0;                      // Sprungweite, die das Tempo verlangt (Obergrenze von hashK)
 let hashK = 0;                       // Sprungweite 2^hashK, nach gemessener Sprungdauer geregelt
 
 // === WEBGPU ===
@@ -149,10 +152,14 @@ function wantEngine() {
     // (Handy, 4x gedrosselt: ca. 700k Zellen, 2 s Stille, am Anfang 0 Gen/s). Ab HASH_PROBE_MAX_CELLS betritt eine
     // CPU-Welt HashLife nicht neu; wer schon dort ist, bleibt.
     const det = hashOk() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS);
-    const cands = ['tile'];
+    // Aus HashLife zurueck in Kacheln gibt es nur fuer Welten, die als Zellen in den Speicher passen: ein Breeder oder eine Gun
+    // im Hyperspeed hat Milliarden Zellen, die Rueckwandlung (allTiles) liefe ewig und die Seite stuende still.
+    const cands = [];
+    if (engine !== 'hash' || population() <= TILE_BACK_MAX_CELLS) cands.push('tile');
     if (det) cands.push('hash');
     if (gpuEligible()) cands.push('gpu');
     if (!cands.includes(engine)) return det ? 'hash' : 'tile';
+    if (engine === 'hash' && !cands.includes('tile')) return engine;
     if (engine === 'tile' && det && measuredAt.tile === -Infinity) return 'hash';
     if (!behind || cands.length === 1) return engine;
     for (const other of ['gpu', 'hash', 'tile']) {
@@ -324,7 +331,7 @@ async function tileGeneration() {
     const parts = CORES - 1;
     const t0 = performance.now();
     const qin = quiet.prepare(snap, rcfg());
-    const rng = LC.hashRng(seed, genNo);
+    const rng = LC.hashRng(seed, LC.lowGen(genNo));
     let res;
     if (parts < 2 || tiles * msTile1 < 4) {
         res = LC.stepRows(snap.keys, snap.data, rcfg(), win, -Infinity, Infinity, rng, qin);
@@ -338,7 +345,7 @@ async function tileGeneration() {
     }
     if (qin !== null) { quiet.commit(snap, res); quietSkipped += res.skipped || 0; }
     const sp = LC.sprinkle(res, viewport, config.spontaneousLife, maxTiles, LC.hashStream(rng));
-    genNo++;
+    genNo = LC.addGen(genNo, 1);
     bgInv = randomOn(config) ? 0 : LC.derive(LC.ruleOf(config), bgInv).next;
     cells = LC.CellStore.fromSnapshot(sp.snap);
     capped = (win !== null && win.capped) || sp.capped;
@@ -475,9 +482,12 @@ async function handle(type, data) {
             const ranOn = engine;
             const n = Math.max(0, Math.floor(data.n) || 0);
             if (engine === 'hash') {
-                // Sprungweite nach Tempo (je Bild ungefaehr ein Sprung), kleiner, wenn ein Sprung das Budget sprengt
+                // Hyperspeed wie bei Golly: Sprungweite 2^hashK waechst, solange ein Sprung bezahlbar ist (HYPER_STEP_MS),
+                // nicht nur, solange er in ein Bild passt. HashLife-Spruenge kosten bei grossen Mustern fast gleich viel,
+                // egal wie weit sie springen; wer sie am Bildbudget misst, bleibt bei kleinen Spruengen haengen.
+                // Die Seite rechnet im eigenen Faden weiter, ein langer Sprung hindert kein Bild.
                 // Speed darf unendlich sein; der weiteste Sprung ist, was die Zahlen noch fassen
-                const kSpeed = Math.min(MAX_K, Math.max(0, Math.floor(Math.log2(Math.max(1, speed / 60)))));
+                const kSpeed = hyperK = Math.min(MAX_K, Math.max(0, Math.floor(Math.log2(Math.max(1, speed / 60)))));
                 if (hashK > kSpeed) hashK = kSpeed;
                 for (let g = 0; g < Infinity && g < n; g += 2 ** hashK) {
                     const s0 = performance.now();
@@ -488,19 +498,19 @@ async function handle(type, data) {
                         edge = true;
                         break;
                     }
-                    done += 2 ** hashK;
+                    done = LC.addGen(done, 2 ** hashK);
                     const ms = performance.now() - s0;
-                    if (ms > budgetMs && hashK > 0) { hashK--; break; }
-                    if (ms < budgetMs / 8 && hashK < kSpeed) hashK++;
+                    if (ms > HYPER_STEP_MS * 2 && hashK > 0) { hashK--; break; }
+                    if (ms < HYPER_STEP_MS / 8 && hashK < kSpeed) hashK++;
                     if (performance.now() - t0 > budgetMs) break;
                 }
-                genNo += done;
+                genNo = LC.addGen(genNo, done);
                 capped = false;
             } else if (engine === 'gpu') {
                 if (n > 0) {
-                    const r = await gpu.run(rcfg(), seed, genNo, n, viewport, { budgetMs });
+                    const r = await gpu.run(rcfg(), seed, LC.lowGen(genNo), n, viewport, { budgetMs });
                     done = r.done;
-                    genNo += done;
+                    genNo = LC.addGen(genNo, done);
                     if (r.inv !== undefined) bgInv = r.inv;
                     if (r.failed) {
                         gpuBlockedUntil = performance.now() + GPU_BLOCK_MS;
@@ -516,8 +526,9 @@ async function handle(type, data) {
                 }
             }
             if (n > 0) {
-                behind = done < n;
-                if (done > 0) { msPerGen[ranOn] = (performance.now() - t0) / done; measuredAt[ranOn] = performance.now(); }
+                // HashLife, das schon die vom Tempo gewollte Sprungweite springt, hinkt nicht: ein ganzes Bild je Sprung ist gewollt
+                behind = done < n && !(ranOn === 'hash' && hashK >= hyperK);
+                if (done > 0) { msPerGen[ranOn] = (performance.now() - t0) / Number(done); measuredAt[ranOn] = performance.now(); }
             }
             await postView(data.seq, data.epoch, done, edge);
             break;

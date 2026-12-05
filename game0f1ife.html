@@ -254,7 +254,7 @@
             inFlight = null;
             // Die Sicherung gilt auch fuer eine verfallene Antwort: sie zeigt den Worker, wie er gerade ist
             if (msg.backup) {
-                backup = { world: msg.backup, seq: msg.seq, generation: msg.epoch === epoch ? state.generation + msg.steps : null };
+                backup = { world: msg.backup, seq: msg.seq, generation: msg.epoch === epoch ? LifeCore.addGen(state.generation, msg.steps) : null };
                 worldLog = worldLog.filter(e => e.tag >= msg.seq);
             }
             if (msg.epoch !== epoch) return;     // Antwort aus der Welt vor dem Reset
@@ -268,10 +268,10 @@
             }
             editsSinceStep = [];
             if (msg.density) showDensity(msg.density); else state.density = null;
-            state.generation += msg.steps;
+            state.generation = LifeCore.addGen(state.generation, msg.steps);
             state.capped = msg.capped;
             state.engine = msg.engine;
-            debt -= msg.steps;
+            debt -= Number(msg.steps);
             if (msg.edge && !config.paused) {
                 // Die Welt ist bis ans Ende des Zaehlbaren gewachsen: anhalten, die Welt bleibt, wie sie ist
                 console.error('[game0f1ife] Rand des Zaehlbaren erreicht, Simulation angehalten');
@@ -1263,7 +1263,7 @@
                 updateInterval: 200,
                 getData: () => ({
                     items: [
-                        { label: 'Generation', value: state.generation },
+                        { label: 'Generation', value: typeof state.generation === 'bigint' ? state.generation.toString() : state.generation },
                         { label: 'Lebende', value: state.inv ? '\u221e' : state.population },
                     ]
                 })

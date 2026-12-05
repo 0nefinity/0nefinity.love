@@ -246,6 +246,13 @@
         x ^= x >>> 16;
         return x >>> 0;
     }
+    // Generationszaehler: Number, solange er exakt bleibt (<= 2^53-1), danach BigInt. Schritte wie 2^k mit k bis 51 summieren sich darueber.
+    function addGen(a, b) {
+        if (typeof a === 'number' && typeof b === 'number') { const s = a + b; if (s <= Number.MAX_SAFE_INTEGER) return s; }
+        return BigInt(a) + BigInt(b);
+    }
+    // die unteren 32 Bit (Zufall der Regel haengt nur an ihnen), fuer Number und BigInt
+    function lowGen(g) { return typeof g === 'bigint' ? Number(BigInt.asUintN(32, g)) : g >>> 0; }
     function hashRng(seed, gen) { return { hashed: true, seed: seed >>> 0, gen: gen >>> 0 }; }
     // stream: 1 spontanes Leben, 2 Tod, 3 Position spontaner Zellen im Sichtfeld
     function hashKey(h, stream) { return mix((mix((h.seed ^ Math.imul(stream, HASH_S)) >>> 0) + h.gen) >>> 0); }
@@ -920,7 +927,7 @@
     }
 
     const api = {
-        CellStore, step, stepRows, useWasm, noWasm, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, windowFor, ruleOf, derive, steadyInv, tilesInRect, lowerBound, popcount,
+        CellStore, step, stepRows, useWasm, noWasm, Quiet, concatRows, sprinkle, sprinkleCount, merge, hashRng, addGen, lowGen, hashKey, hashThreshold, hashStream, hashWord, mix, mulhi32, voidWindow, windowFor, ruleOf, derive, steadyInv, tilesInRect, lowerBound, popcount,
         densityAcc, densityLit, densityTile, densitySnap, densityColor,
         TILE_LIMIT, VOID_TILE_LIMIT, SPRINKLE_LIMIT, checkCell
     };
