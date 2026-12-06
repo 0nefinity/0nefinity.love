@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>life-hybrid bitgleich</title>
+<script src="/tools/life-core.js"></script>
+<script src="/tools/hashlife.js"></script>
+<script src="/tools/life-gpu.js"></script>
+<script src="/tools/life-hybrid.js"></script>
+<script>
+// Hybrid (HashLife + GPU) gegen reines HashLife (das tests/hashlife gegen life-core prueft), Bit fuer Bit. window.runAll()
+const LC = self.LifeCore, G = self.LifeGpuCore, HL = self.HashLifeCore.HashLife, HY = self.LifeHybrid;
+const CONWAY = { birthCount: 3, survivalMin: 2, survivalMax: 3, spontaneousLife: 0, randomDeath: 0 };
+function lcg(seed) { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); }
+function soup(w, h, x0, y0, d, seed) { const r = lcg(seed), out = []; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (r() < d) out.push([x0 + x, y0 + y]); return out; }
+const GLIDER = [[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]];
+const GUN = ['........................O...........', '......................O.O...........', '............OO......OO............OO', '...........O...O....OO............OO', 'OO........O.....O...OO..............', 'OO........O...O.OO....O.O...........', '..........O.....O.......O...........', '...........O...O....................', '............OO......................']
+    .flatMap((l, y) => [...l].map((c, x) => c === 'O' ? [x, y] : null).filter(Boolean));
+const at = (pts, ox, oy) => pts.map(([x, y]) => [x + ox, y + oy]);
+// Glider laeuft nach (+1,+1) bzw. gespiegelt; dx/dy lenken ihn
+const flipX = pts => pts.map(([x, y]) => [2 - x, y]);
+const flipY = pts => pts.map(([x, y]) => [x, 2 - y]);
+function make(cfg, pts) {
+    const st = new LC.CellStore();
+    for (const [x, y] of pts) st.add(x, y);
+    const s = st.snapshot(), h = new HL(cfg);
+    h.loadTiles(s.keys, s.data);
+    return h;
+}
+function sig(h) {
+    const t = h.allTiles();
+    let x = 2166136261 >>> 0, tiles = 0, count = 0;
+    const n = t.keys.length / 2;
+    for (let i = 0; i < n; i++) {
+        let any = 0;
+        for (let r = 0; r < 32; r++) any |= t.data[i * 32 + r];
+        if (!any) continue;
+        tiles++;
+        x = Math.imul(x ^ (t.keys[i * 2] | 0), 16777619) >>> 0; x = Math.imul(x ^ (t.keys[i * 2 + 1] | 0), 16777619) >>> 0;
+        for (let r = 0; r < 32; r++) { const w = t.data[i * 32 + r]; x = Math.imul(x ^ w, 16777619) >>> 0; count += LC.popcount(w); }
+    }
+    return { h: x, tiles, count, inv: h.inv };
+}
+const eq = (a, b) => a.h === b.h && a.tiles === b.tiles && a.count === b.count && a.inv === b.inv;
+const SC = [
+    { name: 'suppe + gun (k=5, 4 Spruenge)', pts: () => [...soup(260, 260, 0, 0, 0.35, 1), ...at(GUN, 900, 100)], k: 5, steps: 4 },
+    { name: 'suppe + gun (k=7, 3 Spruenge)', pts: () => [...soup(260, 260, 0, 0, 0.35, 2), ...at(GUN, -700, 40)], k: 7, steps: 3 },
+    { name: 'gleiter verlaesst Block nach rechts-unten', pts: () => [...soup(256, 256, 0, 0, 0.4, 3), ...at(GLIDER, 270, 250)], k: 6, steps: 5 },
+    { name: 'gleiter verlaesst Block nach links-oben', pts: () => [...soup(256, 256, 0, 0, 0.4, 4), ...at(flipX(flipY(GLIDER)), -20, -20)], k: 6, steps: 5 },
+    { name: 'gleiter fliegt in den Block (von rechts-unten)', pts: () => [...soup(256, 256, 0, 0, 0.4, 5), ...at(flipX(flipY(GLIDER)), 600, 600)], k: 7, steps: 4 },
+    { name: 'gleiter fliegt in den Block (von links-oben)', pts: () => [...soup(256, 256, 0, 0, 0.4, 6), ...at(GLIDER, -400, -400)], k: 7, steps: 4 },
+    { name: 'gleiterstrom durchquert Block (gun links)', pts: () => [...soup(256, 256, 400, 400, 0.4, 7), ...at(GUN, 100, 100)], k: 6, steps: 6 },
+    { name: 'zwei Bloecke, einer im Halo des anderen', pts: () => [...soup(256, 256, 0, 0, 0.4, 8), ...soup(256, 256, 400, 20, 0.4, 9)], k: 6, steps: 4 },
+    { name: 'zwei Bloecke weit auseinander', pts: () => [...soup(256, 256, 0, 0, 0.4, 10), ...soup(256, 256, 5000, 3000, 0.4, 11)], k: 5, steps: 4 },
+    { name: 'grosse Koordinaten 2^30', pts: () => [...soup(256, 256, 2 ** 30, -(2 ** 30), 0.4, 12), ...at(GLIDER, 2 ** 30 + 300, -(2 ** 30) + 300)], k: 6, steps: 3 },
+    { name: 'negative Koordinaten Suppe', pts: () => soup(300, 300, -1000, -1000, 0.35, 13), k: 5, steps: 5 },
+    { name: 'highlife B36/S23', cfg: { birthCount: 6 }, pts: () => [...soup(256, 256, 0, 0, 0.3, 14), ...at(GLIDER, 270, 270)], k: 5, steps: 4 },
+    { name: 'birth 0 (Hintergrund wechselt)', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 0 }, pts: () => soup(256, 256, 0, 0, 0.1, 15), k: 3, steps: 6 },
+    { name: 'birth 0 S8 (Hintergrund bleibt 1)', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 8, bgInv: 1 }, pts: () => soup(256, 256, 0, 0, 0.3, 16), k: 4, steps: 4 },
+    { name: 'birth 0 B0+S0..7', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 7 }, pts: () => [...soup(256, 256, 0, 0, 0.3, 17), ...at(GLIDER, 300, 300)], k: 4, steps: 4 },
+];
+window.runAll = async function (only) {
+    const out = { results: [], used: 0 };
+    let gpu;
+    try { gpu = await G.LifeGpu.create((m) => out.results.push({ name: 'FEHLER', ok: false, why: m })); } catch (e) { return { ok: false, fatal: String(e && e.stack || e), results: [] }; }
+    for (const sc of SC) {
+        if (only && !sc.name.includes(only)) continue;
+        try {
+            const cfg = { ...CONWAY, ...(sc.cfg || {}) };
+            const hy = make(cfg, sc.pts()), ref = make(cfg, sc.pts());
+            let hyb = 0, bad = null;
+            for (let s = 0; s < sc.steps && !bad; s++) {
+                const r = await HY.step(hy, gpu, cfg, sc.k);
+                if (r) hyb++; else hy.step(sc.k);
+                ref.step(sc.k);
+                const a = sig(hy), b = sig(ref);
+                if (!eq(a, b)) bad = { step: s, hybrid: a, ref: b, used: !!r };
+            }
+            out.used += hyb;
+            out.results.push({ name: sc.name, ok: !bad && hyb > 0, hyb, steps: sc.steps, bad, why: !bad && hyb === 0 ? 'Hybrid kam nie zum Zug' : undefined });
+        } catch (e) { out.results.push({ name: sc.name, ok: false, why: String(e && e.stack || e) }); }
+    }
+    out.ok = out.results.length > 0 && out.results.every(r => r.ok);
+    return out;
+};
+</script>

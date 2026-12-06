@@ -586,14 +586,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
 
         // Feldgroesse fuer Kachel-Bounds + Zusatzrechteck (Zellen, einschliesslich) mit Reserve; null wenn es nicht passt
-        _plan(b, need) {
+        _plan(b, need, tight) {
             // b: {tx0, ty0, tx1, ty1} (Kacheln) oder null
             let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;   // Zellen
             if (b) { x0 = b.tx0 * 32; y0 = b.ty0 * 32; x1 = b.tx1 * 32 + 31; y1 = b.ty1 * 32 + 31; }
             if (need) { x0 = Math.min(x0, need.x0); y0 = Math.min(y0, need.y0); x1 = Math.max(x1, need.x1); y1 = Math.max(y1, need.y1); }
             if (x0 === Infinity) { x0 = 0; y0 = 0; x1 = 31; y1 = 31; }
-            const head = Math.max(512, Math.ceil(Math.max(x1 - x0, y1 - y0) / 8));
-            const mx = BAND_W * 32 + head, my = BAND_H + head;
+            // tight (Hybrid): nur eine Kachel Rand, der Aufrufer rechnet mit festem Feld und wertet nur das Innere aus
+            const head = tight ? 0 : Math.max(512, Math.ceil(Math.max(x1 - x0, y1 - y0) / 8));
+            const mx = tight ? 32 : BAND_W * 32 + head, my = tight ? 32 : BAND_H + head;
             const tx0 = Math.floor((x0 - mx) / 32), tx1 = Math.floor((x1 + mx) / 32);
             const ty0 = Math.floor((y0 - my) / 32), ty1 = Math.floor((y1 + my) / 32);
             const wd = tx1 - tx0 + 1, hd = (ty1 - ty0 + 1) * 32;
@@ -603,7 +604,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
         // Welt (Schnappschuss {keys, data, count}) auf die GPU legen. need: Zusatzrechteck in Zellen (Sichtfeld/Fenster).
         // Gibt false zurueck, wenn das Feld nicht in den Speicher passt (dann bleibt es auf der CPU).
-        load(snap, need) {
+        load(snap, need, tight) {
             this.unload();
             let b = null;
             const n = snap.keys.length / 2;
@@ -615,7 +616,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     if (ty < b.ty0) b.ty0 = ty; if (ty > b.ty1) b.ty1 = ty;
                 }
             }
-            const pl = this._plan(b, need);
+            const pl = this._plan(b, need, tight);
             if (pl === null) return false;
             Object.assign(this, pl);
             const dense = new Uint32Array(this.wd * this.hd);
@@ -838,7 +839,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 if (inflight.length < depth) continue;
                 let flags = await harvest();
                 // Wer ins Band gewachsen ist, bekommt Feld (bei Birth 0 waechst nichts ueber das Fenster hinaus)
-                if (flags !== 0 && win === null) {
+                if (flags !== 0 && win === null && !opts.fixed) {
                     while (inflight.length) flags |= await harvest();
                     if (!this._growEdges(flags)) return { done, count, capped, inv, failed: 'platz' };
                     if (win) { base.winX0 = win.x0 - this.ox; base.winX1 = win.x1 - this.ox; base.winY0 = win.y0 - (this.oy >> 5); base.winY1 = win.y1 - (this.oy >> 5); }
@@ -849,7 +850,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             let lateFlags = 0;
             while (inflight.length) lateFlags |= await harvest();
-            if (lateFlags !== 0 && win === null && !this._growEdges(lateFlags)) return { done, count, capped, inv, failed: 'platz' };
+            if (lateFlags !== 0 && win === null && !opts.fixed && !this._growEdges(lateFlags)) return { done, count, capped, inv, failed: 'platz' };
             return { done, count, capped, inv };
         }
 

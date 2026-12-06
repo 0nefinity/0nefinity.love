@@ -373,6 +373,30 @@
             }
         }
 
+        /**
+         * Zellrechteck x0..x1, y0..y1 (einschliesslich, auf Kachelgrenzen) leeren. Knoten ausserhalb bleiben dieselben,
+         * die Arbeit hangelt sich nur an den Rand des Rechtecks entlang.
+         */
+        clearRect(x0, y0, x1, y1) {
+            if ((x0 & 31) || (y0 & 31) || ((x1 + 1) & 31) || ((y1 + 1) & 31)) throw new RangeError('hashlife: clearRect nur auf Kachelgrenzen');
+            const walk = (n, L, x, y) => {
+                if (this.POP[n] === 0) return n;
+                const s = 2 ** L;
+                if (x > x1 || y > y1 || x + s <= x0 || y + s <= y0) return n;
+                if (x >= x0 && y >= y0 && x + s - 1 <= x1 && y + s - 1 <= y1) return this.empty(L);
+                const h = s / 2;
+                return this.join(walk(this.NW[n], L - 1, x, y), walk(this.NE[n], L - 1, x + h, y),
+                    walk(this.SW[n], L - 1, x, y + h), walk(this.SE[n], L - 1, x + h, y + h));
+            };
+            this.root = walk(this.root, this.rootL, this.origin, this.origin);
+        }
+
+        /** Rechteck leeren und den Kachel-Schnappschuss hineinlegen (Hybrid: Ergebnis der Grafikkarte zurueck in den Baum) */
+        replaceRect(x0, y0, x1, y1, snap) {
+            this.clearRect(x0, y0, x1, y1);
+            if (snap.keys.length) this.addTiles(snap.keys, snap.data);
+        }
+
         // Kacheln (Ebene 5) im Zellrechteck, fn(tx, ty, node)
         _tiles(x0, y0, x1, y1, fn) {
             const walk = (n, L, x, y) => {

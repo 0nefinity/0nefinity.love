@@ -12380,7 +12380,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `normales-mandelbrot.html` (`pass()`, `render()`, `preview()`, `keepSnap()`, `zoomAt()`) und `tools/workers/normales-mandelbrot-worker.js` (`self.onmessage`, Nachricht `{id,w,row0,row1,x0,y0,s,k,maxit}`). hardwareConcurrency-1 (max. 8) Worker rechnen z <- k z² + c in 16-Zeilen-Bändern, Mitte zuerst, grober Durchgang (step 4) dann voll; Generationszähler, Snapshot-Canvas als Vorschau, Distanzschätzung `|z| ln|z| / |dz/dc|`, Kardioiden-/Bulb-Test, adaptive maxit nach Zoomtiefe. Ausgefeilt; Worker direkt kopierbar, für andere Pixelfunktionen nur den Rechenkern tauschen.
 
 ### Game of Life unbegrenzt im Worker
-`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn rechnet das unendliche Feld exakt: gespeichert wird nur die Abweichung vom einheitlichen Hintergrund, der je Generation kippt oder bei S8 ab Generation 1 dauerhaft lebt; nur Zufallsregeln mit Geburt 0 bleiben im Sichtfeld), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`; je Regel ein erzeugter Kern mit 8 Generationen in Registern und 2 Durchgängen in Flug, gemessen bis ca. 1,4e12 Zellupdates/s auf RTX 3070). Kachel-Schritt zusätzlich als WASM-SIMD-Kern (`tools/wasm/life-kernel.wat` von Hand geschrieben, `life-kernel.wasm` eingecheckt, same-origin; `node tools/wasm/build.js` baut ihn mit dem npm-Paket wabt, nur zum Bauen; je Schritt 4 Zeilen à 32 Bit in einem 128-Bit-Register, Hash-Zufall im Kern; `LifeCore.useWasm(bytes)` / `noWasm()`, Worker laden ihn beim Start, fehlt er: `console.warn` und die JS-Schleife; Fuzz-Test bitgleich zu JS über alle Regeln inkl. Birth 0, Zufallsleben/-tod, Hash und Math.random-Pfad: `node tests/life-core/wasm.js [Läufe]`, Mutationsprobe schlägt an). Bearbeiten auf der GPU schreibt direkt in den Puffer (`gpu.edit()`, bitgleich getestet auf der echten RTX 3070: `tests/life-gpu/run.js` mit `WIN_CHROME=1`). Eine CPU-Welt über `HASH_PROBE_MAX_CELLS` (150k Zellen) betritt HashLife nicht neu: das Laden in den Baum ist nicht unterbrechbar (dichte Suppe am Handy 4x: 2 s Stille), Test `tests/game0f1ife/suppe-sonde.js` (auf dem Stand davor rot). Panel-Scroll: `_updateBodyHeight()` in `tools/controls.js` stellt scrollTop nach dem Zurücksetzen der Höhe wieder her. Gemessen am Blade (Chromium, ohne WebGPU): Suppe Desktop 364 auf 462 Gen/s, Asche 551 auf 617, Handy 4x Suppe 267 auf 318, Asche 494 auf 479 (Rauschen), Brüter und Birth 0 unverändert (HashLife bzw. Speicher begrenzt).
+`tools/life-core.js` (`CellStore`, `step()`; läuft in Worker, Seite und Node, Test `tests/life-core/run.js`), `tools/workers/game0f1ife-worker.js` (Nachrichten init/config/viewport/step/setCell/setCells/clear; `step` rechnet n Generationen bis zu einem Zeitbudget) und `game0f1ife.html` (`startWorker()`, `requestGenerations()`, `render()`, `gameLoop()`): Bitgrid in 32x32-Kacheln, 32 Zellen je Wortoperation (bit-sliced Nachbarzähler), Welt ohne Rand (Kacheln nach Lage (tx, ty), Koordinaten bis ±MAX_SAFE_INTEGER, dahinter RangeError statt Umwickeln), Regeln 0..8 frei (Geburt aus 0 Nachbarn rechnet das unendliche Feld exakt: gespeichert wird nur die Abweichung vom einheitlichen Hintergrund, der je Generation kippt oder bei S8 ab Generation 1 dauerhaft lebt; nur Zufallsregeln mit Geburt 0 bleiben im Sichtfeld), spontanes Leben und Zufallstod, Schnappschuss als übertragbare Puffer. Seite: Antworten mit seq/epoch (Reset verwirft alte), Änderungen während einer Rechnung werden nachgetragen, Speed ohne Deckel über Generationsschuld, Zeichnen nur bei Änderung und nur lebende Kacheln, Geräte-Pixel mit gerundeten Zellkanten, unbegrenztes Rauszoomen (`renderDensity()`: unter 2 Geräte-Pixeln je Zelle Dichtebild aus den lebenden Kacheln, Blocksummen per popcount, höchstens 2^20 Dichtepixel, Helligkeit nach Belegung mit Mindesthelligkeit), Einstellungen in der URL, Nullen bei kleinen Zellen als `CanvasPattern` aus dem Atlas (ein `fillRect` fürs ganze Bild), unter 4 Geräte-Pixeln und im Dichtebild als Durchschnittsfarbe des 0-Symbols, `resizeCanvas()` setzt die Canvas-Größe nur bei echter Änderung (sonst löscht der Browser das Bild) und zeichnet sofort. Ausgefeilt; Kern direkt importierbar, Browser-Test `tests/game0f1ife/run.js`. Dazu hardware-adaptiv: `tools/hashlife.js` (HashLife, memoisierter Quadtree in Typed Arrays, Sprünge um 2^k Generationen, Test `tests/hashlife/run.js`), Worker misst beide Rechenwege und nimmt den schnelleren, `stepRows()` teilt eine Generation in Zeilenstreifen für Hilfs-Worker je Kern (`tools/workers/game0f1ife-helper.js`), die Welt liegt dabei im `SharedArrayBuffer` (Streifen und Sicherung als Sicht ohne Kopie, `concatRows()`; braucht COOP/COEP aus `.htaccess`, sonst Kopie und `console.warn`, Test `tests/game0f1ife/geteilt.js`), ruhige Kacheln bei festen Regeln (`Quiet`: Nachbarschaft unverändert seit 1 oder 2 Generationen, also auch Blinker, wird kopiert statt gerechnet, bitgenau gegen volles Rechnen getestet), Leere und spontanes Leben nach gemessenem Zeitbudget statt festem Deckel, zur Seite geht nur das Bild (Kacheln mit Rand oder fertiges Dichtebild), Messung `tests/game0f1ife/bench.js`. Große Gebilde: lebende Zellen unter 10 px als ein `Path2D` aus waagrechten Läufen (`pathTile()`, Bit-Läufe per `clz32`) mit dem 1-Symbol als `CanvasPattern` gefüllt statt ein `drawImage` je Zelle, Vorschau als gecachter Lauf-Pfad je Muster und Drehung (`ghostPath()`), Setzen als flaches `Float64Array`, im HashLife-Weg kachelweise per `addTiles()` statt Zelle für Zelle; Messung Long Tasks/fps/Worker/Heap an Desktop und gedrosseltem Handy `tests/game0f1ife/gross.js`. Dichte Gebiete rechnet `tools/life-gpu.js` (WebGPU, bit-gleich zu life-core, Hash-Zufall; Worker wählt Kachel/Hash/GPU nach gemessener ms je Generation, Dichtebild direkt auf der GPU, ohne WebGPU Warnung plus CPU; Test `tests/life-gpu/page.html`; je Regel ein erzeugter Kern mit 8 Generationen in Registern und 2 Durchgängen in Flug, gemessen bis ca. 1,4e12 Zellupdates/s auf RTX 3070). Kachel-Schritt zusätzlich als WASM-SIMD-Kern (`tools/wasm/life-kernel.wat` von Hand geschrieben, `life-kernel.wasm` eingecheckt, same-origin; `node tools/wasm/build.js` baut ihn mit dem npm-Paket wabt, nur zum Bauen; je Schritt 4 Zeilen à 32 Bit in einem 128-Bit-Register, Hash-Zufall im Kern; `LifeCore.useWasm(bytes)` / `noWasm()`, Worker laden ihn beim Start, fehlt er: `console.warn` und die JS-Schleife; Fuzz-Test bitgleich zu JS über alle Regeln inkl. Birth 0, Zufallsleben/-tod, Hash und Math.random-Pfad: `node tests/life-core/wasm.js [Läufe]`, Mutationsprobe schlägt an). Bearbeiten auf der GPU schreibt direkt in den Puffer (`gpu.edit()`, bitgleich getestet auf der echten RTX 3070: `tests/life-gpu/run.js` mit `WIN_CHROME=1`). Eine CPU-Welt über `HASH_PROBE_MAX_CELLS` (150k Zellen) betritt HashLife nicht neu: das Laden in den Baum ist nicht unterbrechbar (dichte Suppe am Handy 4x: 2 s Stille), Test `tests/game0f1ife/suppe-sonde.js` (auf dem Stand davor rot). Panel-Scroll: `_updateBodyHeight()` in `tools/controls.js` stellt scrollTop nach dem Zurücksetzen der Höhe wieder her. Gemessen am Blade (Chromium, ohne WebGPU): Suppe Desktop 364 auf 462 Gen/s, Asche 551 auf 617, Handy 4x Suppe 267 auf 318, Asche 494 auf 479 (Rauschen), Brüter und Birth 0 unverändert (HashLife bzw. Speicher begrenzt). Hybrid HashLife + Grafikkarte: `tools/life-hybrid.js` (`LifeHybrid.step()`, `findHot()`, `cluster()`; Test `tests/life-hybrid/run.js`, 15 Fälle bitgleich auf der RTX 3070): dichte, nie wiederholte Ebene-8-Blöcke (Vielfachheit 1, mindestens 1500 Zellen) rechnet die Karte 2^k Generationen auf dem Lichtkegel (Halo h = n auf 32 aufgerundet, Rechnen auf B+2h, Lesen von B+h), der Baum leert B, springt und nimmt B+h zurück (`clearRect()`/`replaceRect()` in `tools/hashlife.js`, `load(snap, need, tight)` und `opts.fixed` in `tools/life-gpu.js`); Worker-Anschluss in `hybridOk()`/`wantEngine()` von `game0f1ife-worker.js`, ohne WebGPU läuft alles weiter mit lauter Warnung. Gemessen (Blade, Median aus 3 Läufen à 10 s): gemischte Welten ändern sich im Rauschen (Suppe+Guns Desktop 269 auf 278 Gen/s, Suppe 289 auf 291, 60 fps in beiden), der Worker wählt auf solchen Welten weiter Kachel statt Hash+Hybrid; den Hybrid zu bevorzugen ist offen.
 
 ### Life-Musterbibliothek (RLE, gestückelt, faul geladen)
 `tools/life-rle.js` (`parseRLE()`, `decodeBody()`, `encodeBody()`, `isLifeRule()`; Browser und Node, Test `tests/life-rle/run.js`), `tools/life-library.js` (`LifeLibrary.attach({grid, pickerEl, curated, onSelect})`: kuratierte Auswahl als vorab angelegte Knöpfe im Picker-Raster, gefüllt aus `curated.json` (kleine Muster mit Körper, große mit vorgerechnetem Alpha-Icon), dazu `<dialog>`-Modal mit Suche und virtualisierter Liste: feste Zeilenhöhe, wiederverwendete absolut positionierte Zeilen, Icons erst wenn das Scrollen ruht, Icon-Cache; große Muster als Dichtebild) und `tools/import-life-patterns.py` (ZIP mit RLE-Dateien, nur Life, nur typisierte Felder, neu kodiert, dedupliziert, Stücke à ~160 KB nach `assets/life-patterns/`). Browser-Tests `tests/game0f1ife/library.js` und `tests/game0f1ife/stabil.js` (Nullen, Panel-Scroll).
@@ -95377,6 +95377,30 @@ tools/hashlife.js
             }
         }
 
+        /**
+         * Zellrechteck x0..x1, y0..y1 (einschliesslich, auf Kachelgrenzen) leeren. Knoten ausserhalb bleiben dieselben,
+         * die Arbeit hangelt sich nur an den Rand des Rechtecks entlang.
+         */
+        clearRect(x0, y0, x1, y1) {
+            if ((x0 & 31) || (y0 & 31) || ((x1 + 1) & 31) || ((y1 + 1) & 31)) throw new RangeError('hashlife: clearRect nur auf Kachelgrenzen');
+            const walk = (n, L, x, y) => {
+                if (this.POP[n] === 0) return n;
+                const s = 2 ** L;
+                if (x > x1 || y > y1 || x + s <= x0 || y + s <= y0) return n;
+                if (x >= x0 && y >= y0 && x + s - 1 <= x1 && y + s - 1 <= y1) return this.empty(L);
+                const h = s / 2;
+                return this.join(walk(this.NW[n], L - 1, x, y), walk(this.NE[n], L - 1, x + h, y),
+                    walk(this.SW[n], L - 1, x, y + h), walk(this.SE[n], L - 1, x + h, y + h));
+            };
+            this.root = walk(this.root, this.rootL, this.origin, this.origin);
+        }
+
+        /** Rechteck leeren und den Kachel-Schnappschuss hineinlegen (Hybrid: Ergebnis der Grafikkarte zurueck in den Baum) */
+        replaceRect(x0, y0, x1, y1, snap) {
+            this.clearRect(x0, y0, x1, y1);
+            if (snap.keys.length) this.addTiles(snap.keys, snap.data);
+        }
+
         // Kacheln (Ebene 5) im Zellrechteck, fn(tx, ty, node)
         _tiles(x0, y0, x1, y1, fn) {
             const walk = (n, L, x, y) => {
@@ -97825,14 +97849,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
 
         // Feldgroesse fuer Kachel-Bounds + Zusatzrechteck (Zellen, einschliesslich) mit Reserve; null wenn es nicht passt
-        _plan(b, need) {
+        _plan(b, need, tight) {
             // b: {tx0, ty0, tx1, ty1} (Kacheln) oder null
             let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;   // Zellen
             if (b) { x0 = b.tx0 * 32; y0 = b.ty0 * 32; x1 = b.tx1 * 32 + 31; y1 = b.ty1 * 32 + 31; }
             if (need) { x0 = Math.min(x0, need.x0); y0 = Math.min(y0, need.y0); x1 = Math.max(x1, need.x1); y1 = Math.max(y1, need.y1); }
             if (x0 === Infinity) { x0 = 0; y0 = 0; x1 = 31; y1 = 31; }
-            const head = Math.max(512, Math.ceil(Math.max(x1 - x0, y1 - y0) / 8));
-            const mx = BAND_W * 32 + head, my = BAND_H + head;
+            // tight (Hybrid): nur eine Kachel Rand, der Aufrufer rechnet mit festem Feld und wertet nur das Innere aus
+            const head = tight ? 0 : Math.max(512, Math.ceil(Math.max(x1 - x0, y1 - y0) / 8));
+            const mx = tight ? 32 : BAND_W * 32 + head, my = tight ? 32 : BAND_H + head;
             const tx0 = Math.floor((x0 - mx) / 32), tx1 = Math.floor((x1 + mx) / 32);
             const ty0 = Math.floor((y0 - my) / 32), ty1 = Math.floor((y1 + my) / 32);
             const wd = tx1 - tx0 + 1, hd = (ty1 - ty0 + 1) * 32;
@@ -97842,7 +97867,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
         // Welt (Schnappschuss {keys, data, count}) auf die GPU legen. need: Zusatzrechteck in Zellen (Sichtfeld/Fenster).
         // Gibt false zurueck, wenn das Feld nicht in den Speicher passt (dann bleibt es auf der CPU).
-        load(snap, need) {
+        load(snap, need, tight) {
             this.unload();
             let b = null;
             const n = snap.keys.length / 2;
@@ -97854,7 +97879,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     if (ty < b.ty0) b.ty0 = ty; if (ty > b.ty1) b.ty1 = ty;
                 }
             }
-            const pl = this._plan(b, need);
+            const pl = this._plan(b, need, tight);
             if (pl === null) return false;
             Object.assign(this, pl);
             const dense = new Uint32Array(this.wd * this.hd);
@@ -98077,7 +98102,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 if (inflight.length < depth) continue;
                 let flags = await harvest();
                 // Wer ins Band gewachsen ist, bekommt Feld (bei Birth 0 waechst nichts ueber das Fenster hinaus)
-                if (flags !== 0 && win === null) {
+                if (flags !== 0 && win === null && !opts.fixed) {
                     while (inflight.length) flags |= await harvest();
                     if (!this._growEdges(flags)) return { done, count, capped, inv, failed: 'platz' };
                     if (win) { base.winX0 = win.x0 - this.ox; base.winX1 = win.x1 - this.ox; base.winY0 = win.y0 - (this.oy >> 5); base.winY1 = win.y1 - (this.oy >> 5); }
@@ -98088,7 +98113,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             let lateFlags = 0;
             while (inflight.length) lateFlags |= await harvest();
-            if (lateFlags !== 0 && win === null && !this._growEdges(lateFlags)) return { done, count, capped, inv, failed: 'platz' };
+            if (lateFlags !== 0 && win === null && !opts.fixed && !this._growEdges(lateFlags)) return { done, count, capped, inv, failed: 'platz' };
             return { done, count, capped, inv };
         }
 
@@ -98250,6 +98275,144 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     const api = { LifeGpu, denseToTiles, BAND_W, BAND_H, BATCH_MAX };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.LifeGpuCore = api;
+})(typeof self !== 'undefined' ? self : this);
+
+tools/life-hybrid.js
+/**
+ * Hybrid aus HashLife und Grafikkarte (game0f1ife).
+ *
+ * Der HashLife-Baum bleibt die Wahrheit. Wo er nichts gewinnt, weil das Bild dicht und nie wiederholt ist (die Suppe), rechnet
+ * stattdessen die Grafikkarte; alles Wiederholende (Guns, Gleiterstroeme, Stillleben, OTCA-Gitter) bleibt im Baum und springt.
+ *
+ * Genau, nicht genaehert (Lichtkegel). Sprung n = 2^k, Halo h = n auf Kachelgroesse aufgerundet, heisse Region B (Kachelgrenzen):
+ *   G = B + h, P = B + 2h (Rechtecke, je Seite um h bzw. 2h verbreitert).
+ *   1. Aus dem alten Baum die Kacheln in P holen, auf die Karte legen, n Generationen rechnen (festes Feld, kein Wachsen).
+ *      Ausserhalb P fehlt der Inhalt, der Fehler wandert je Generation eine Zelle nach innen: in P - n ist das Ergebnis richtig,
+ *      und P - n enthaelt G.
+ *   2. G lesen. Erst jetzt den Baum anfassen: B leeren, n Generationen HashLife (richtig ausserhalb B + n, weil dort kein
+ *      Lichtkegel B trifft), dann G durch das Ergebnis der Karte ersetzen (G enthaelt B + n).
+ * Scheitert etwas, bevor der Baum angefasst wird (kein Platz, Karte weg), bleibt er unveraendert und der Aufrufer rechnet
+ * reines HashLife. Birth 0: Baum und Karte speichern beide die Abweichung vom Hintergrund und leiten die Regel je Generation
+ * gleich ab; der Hintergrund danach muss uebereinstimmen, sonst bricht der Schritt laut ab.
+ */
+(function (root) {
+    'use strict';
+
+    const LEVEL = 8;            // Bloecke 256 x 256 (8 x 8 Kacheln)
+    const MIN_POP = 1500;       // ab hier lohnt der Block (rund 2 % Dichte; Gleiter und Stillleben liegen darunter)
+    const PAD = 64;             // Rand um heisse Bloecke, damit der Baum an der Kante nicht ausfranst
+
+    /** Heisse Bloecke: Ebene-8-Knoten, die genau einmal vorkommen (nicht cachebar) und dicht genug sind. [{x0, y0, x1, y1}] in Zellen */
+    function findHot(hl, o) {
+        o = o || {};
+        const level = o.level || LEVEL, minPop = o.minPop || MIN_POP;
+        const P = hl.POP;
+        if (P[hl.root] === 0) return [];
+        const s0 = hl.origin;
+        if (hl.rootL <= level) return P[hl.root] >= minPop ? [{ x0: s0, y0: s0, x1: s0 + 2 ** hl.rootL - 1, y1: s0 + 2 ** hl.rootL - 1 }] : [];
+        // Vielfachheit der Knoten je Ebene, von oben nach unten: ein Block mit Vielfachheit 1 ist nirgends wiederholt
+        let cur = new Map([[hl.root, 1]]);
+        for (let L = hl.rootL; L > level; L--) {
+            const next = new Map();
+            for (const [id, m] of cur) {
+                for (const ch of [hl.NW[id], hl.NE[id], hl.SW[id], hl.SE[id]]) {
+                    if (P[ch] === 0) continue;
+                    next.set(ch, (next.get(ch) || 0) + m);
+                }
+            }
+            cur = next;
+        }
+        const hot = new Set();
+        for (const [id, m] of cur) if (m === 1 && P[id] >= minPop) hot.add(id);
+        if (hot.size === 0) return [];
+        const has = new Map();
+        const contains = (id, L) => {
+            if (L === level) return hot.has(id);
+            let r = has.get(id);
+            if (r !== undefined) return r;
+            r = P[id] !== 0 && (contains(hl.NW[id], L - 1) || contains(hl.NE[id], L - 1) || contains(hl.SW[id], L - 1) || contains(hl.SE[id], L - 1));
+            has.set(id, r);
+            return r;
+        };
+        const out = [];
+        const walk = (id, L, x, y) => {
+            if (!contains(id, L)) return;
+            const s = 2 ** L;
+            if (L === level) { out.push({ x0: x, y0: y, x1: x + s - 1, y1: y + s - 1 }); return; }
+            const h = s / 2;
+            walk(hl.NW[id], L - 1, x, y); walk(hl.NE[id], L - 1, x + h, y);
+            walk(hl.SW[id], L - 1, x, y + h); walk(hl.SE[id], L - 1, x + h, y + h);
+        };
+        walk(hl.root, hl.rootL, s0, s0);
+        return out;
+    }
+
+    const grow = (r, d) => ({ x0: r.x0 - d, y0: r.y0 - d, x1: r.x1 + d, y1: r.y1 + d });
+    const meet = (a, b) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+
+    /** Bloecke zu Rechtecken verschmelzen, deren Halo-Zonen (B + h) sich beruehren; Rand PAD. */
+    function cluster(blocks, h) {
+        let rs = blocks.map(b => grow(b, PAD));
+        for (;;) {
+            rs.sort((a, b) => a.x0 - b.x0);
+            const out = [];
+            let merged = false;
+            const dead = new Uint8Array(rs.length);
+            for (let i = 0; i < rs.length; i++) {
+                if (dead[i]) continue;
+                let a = rs[i];
+                for (let j = i + 1; j < rs.length; j++) {
+                    if (dead[j]) continue;
+                    if (rs[j].x0 - h > a.x1 + h) break;     // sortiert nach x0: alle weiteren liegen noch weiter rechts
+                    if (meet(grow(a, h), grow(rs[j], h))) {
+                        a = { x0: Math.min(a.x0, rs[j].x0), y0: Math.min(a.y0, rs[j].y0), x1: Math.max(a.x1, rs[j].x1), y1: Math.max(a.y1, rs[j].y1) };
+                        dead[j] = 1; merged = true;
+                    }
+                }
+                out.push(a);
+            }
+            rs = out;
+            if (!merged) return rs;
+        }
+    }
+
+    /**
+     * Ein Hybrid-Schritt: 2^k Generationen. cfg: Regel (Hintergrund wird aus hl.inv genommen). Gibt null zurueck, wenn es nichts
+     * Heisses gibt oder die Karte es nicht fasst (Baum unberuehrt, der Aufrufer rechnet hl.step(k) selbst); sonst Kennzahlen.
+     */
+    async function step(hl, gpu, cfg, k, o) {
+        o = o || {};
+        const n = 2 ** k, h = Math.ceil(n / 32) * 32;
+        const t0 = performance.now();
+        const blocks = findHot(hl, o);
+        if (blocks.length === 0) return null;
+        const clusters = cluster(blocks, h);
+        const tFind = performance.now();
+        const jobs = [];
+        let cells = 0;
+        const expectInv = (hl.alt && k === 0) ? hl.inv ^ 1 : hl.inv;
+        for (const B of clusters) {
+            const Pr = grow(B, 2 * h), Gr = grow(B, h);
+            const snap = hl.tilesInRect(Pr.x0, Pr.y0, Pr.x1, Pr.y1);
+            if (!gpu.load(snap, Pr, true)) return null;
+            cells += (Pr.x1 - Pr.x0 + 1) * (Pr.y1 - Pr.y0 + 1);
+            const r = await gpu.run({ ...cfg, spontaneousLife: 0, randomDeath: 0, bgInv: hl.inv }, 0, 0, n, { x: 0, y: 0, cols: 1, rows: 1 }, { fixed: true, noFuse: o.noFuse });
+            if (r.failed || r.done !== n) throw new Error('life-hybrid: Karte rechnete ' + r.done + ' von ' + n + ' Generationen (' + (r.failed || 'unvollstaendig') + ')');
+            if ((r.inv ? 1 : 0) !== expectInv) throw new Error('life-hybrid: Hintergrund Karte ' + r.inv + ' gegen Baum ' + expectInv);
+            jobs.push({ B, Gr, snap: await gpu.readRect(Gr.x0, Gr.y0, Gr.x1, Gr.y1) });
+        }
+        const tGpu = performance.now();
+        for (const j of jobs) hl.clearRect(j.B.x0, j.B.y0, j.B.x1, j.B.y1);
+        hl.step(k);
+        if (hl.inv !== expectInv) throw new Error('life-hybrid: Hintergrund Baum ' + hl.inv + ' gegen erwartet ' + expectInv);
+        for (const j of jobs) hl.replaceRect(j.Gr.x0, j.Gr.y0, j.Gr.x1, j.Gr.y1, j.snap);
+        const t1 = performance.now();
+        return { clusters: clusters.length, blocks: blocks.length, cells, ms: t1 - t0, findMs: tFind - t0, gpuMs: tGpu - tFind, treeMs: t1 - tGpu };
+    }
+
+    const api = { step, findHot, cluster, LEVEL, MIN_POP, PAD };
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    else root.LifeHybrid = api;
 })(typeof self !== 'undefined' ? self : this);
 
 tools/life-library.js
@@ -104047,7 +104210,7 @@ tools/workers/game0f1ife-worker.js
  * Zur Seite geht nur, was sie zeigt: die Kacheln im Bild (mit Rand) oder, weit draussen, das fertige Dichtebild.
  */
 
-importScripts('/tools/life-core.js', '/tools/hashlife.js', '/tools/life-gpu.js');
+importScripts('/tools/life-core.js', '/tools/hashlife.js', '/tools/life-gpu.js', '/tools/life-hybrid.js');
 
 // WASM-SIMD-Kern fuer die Kachel-Schritte (tools/wasm/, bitgleich zur JS-Schleife). Fehlt er, laeuft die JS-Schleife, laut gemeldet.
 try {
@@ -104149,6 +104312,10 @@ let hashK = 0;                       // Sprungweite 2^hashK, nach gemessener Spr
 // Die Welt liegt im Gpu-Weg als Bitfeld auf der Grafikkarte. Hineingehen lohnt erst ab GPU_MIN_CELLS Zellen
 // (Hin- und Rueckweg kosten eine Uebertragung), Herausgehen, wenn das Feld fast leer ist (Raumschiffe, Breeder).
 const GPU_MIN_CELLS = 250000, GPU_LEAVE_FILL = 0.003, GPU_BLOCK_MS = 60000, GPU_EDIT_PAUSE_MS = 3000;
+// Hybrid (tools/life-hybrid.js): im HashLife-Weg rechnet die Grafikkarte die dichten, nie wiederholten Bloecke (Suppe), der Baum den Rest.
+// Ab HYB_MIN_POP Zellen, Spruenge hoechstens 2^HYB_MAX_K (der Halo waechst mit der Sprungweite: weiter lohnt die Karte nicht).
+const HYB_MIN_POP = 20000, HYB_MAX_K = 8;
+let hybLast = null;
 let gpu = null, gpuState = 'init';   // 'init' | 'ready' | 'none'
 let gpuBlockedUntil = 0;
 // Zufall der Regel (spontanes Leben, Tod) kommt aus Seed + Generationsnummer + Ort (LC.hashRng), auf jedem Rechenweg gleich.
@@ -104163,7 +104330,7 @@ let genNo = 0;
 const randomOn = (c) => c.spontaneousLife > 0 || c.randomDeath > 0;
 if (!nav.gpu) {
     gpuState = 'none';
-    console.warn('game0f1ife: kein WebGPU (navigator.gpu fehlt): dichte Gebiete laufen auf der CPU');
+    console.warn('game0f1ife: kein WebGPU (navigator.gpu fehlt): dichte Gebiete laufen auf der CPU, HashLife ohne Hybrid (Suppe rechnet dann der Baum allein)');
 } else {
     LifeGpu.create((m) => fatal(m)).then((g) => { gpu = g; gpuState = 'ready'; }).catch((err) => {
         gpuState = 'none';
@@ -104184,7 +104351,9 @@ function wantEngine() {
     // HashLife laedt die Welt zuerst in seinen Baum; das ist nicht unterbrechbar und kostet bei einer dichten Suppe
     // (Handy, 4x gedrosselt: ca. 700k Zellen, 2 s Stille, am Anfang 0 Gen/s). Ab HASH_PROBE_MAX_CELLS betritt eine
     // CPU-Welt HashLife nicht neu; wer schon dort ist, bleibt.
-    const det = hashOk() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS);
+    // Ausnahme: aus dem GPU-Weg (die Karte laedt eh schon, die Welt ist gross) darf HashLife mit Hybrid die Suppe weiterrechnen
+    // und alles Wiederholende springen; gewinnt es nicht, bleibt die Messung beim GPU-Weg.
+    const det = hashOk() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS || (engine === 'gpu' && hybridOk()));
     // Aus HashLife zurueck in Kacheln gibt es nur fuer Welten, die als Zellen in den Speicher passen: ein Breeder oder eine Gun
     // im Hyperspeed hat Milliarden Zellen, die Rueckwandlung (allTiles) liefe ewig und die Seite stuende still.
     const cands = [];
@@ -104202,6 +104371,10 @@ function wantEngine() {
     let best = engine;
     for (const c of cands) if (measuredAt[c] > -Infinity && msPerGen[c] < msPerGen[best] * (c === engine ? 1 : 0.77)) best = c;
     return best;
+}
+
+function hybridOk() {
+    return gpuState === 'ready' && !randomOn(config) && hashOk();
 }
 
 function gpuNeed() {
@@ -104526,12 +104699,18 @@ async function handle(type, data) {
                     const s0 = performance.now();
                     // Am Rand des Zaehlbaren bleibt die Welt, wie sie ist (expand haengt nur leeren Raum an),
                     // die Seite haelt an. Ein Neustart wuerde nur wieder an dieselbe Kante laufen.
-                    try { hl.step(hashK); bgInv = hl.inv; } catch (err) {
+                    const useHyb = hybridOk() && hl.population >= HYB_MIN_POP;
+                    const kUse = useHyb ? Math.min(hashK, HYB_MAX_K) : hashK;
+                    try {
+                        hybLast = useHyb ? await LifeHybrid.step(hl, gpu, rcfg(), kUse) : null;
+                        if (!hybLast) hl.step(kUse);
+                        bgInv = hl.inv;
+                    } catch (err) {
                         if (!(err instanceof RangeError && /Zaehlbare/.test(err.message))) throw err;
                         edge = true;
                         break;
                     }
-                    done = LC.addGen(done, 2 ** hashK);
+                    done = LC.addGen(done, 2 ** kUse);
                     const ms = performance.now() - s0;
                     if (ms > HYPER_STEP_MS * 2 && hashK > 0) { hashK--; break; }
                     if (ms < HYPER_STEP_MS / 8 && hashK < kSpeed) hashK++;

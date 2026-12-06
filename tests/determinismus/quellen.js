@@ -10,7 +10,7 @@ const read = (f) => fs.readFileSync(path.join(root, f), 'utf8').split('\n');
 const code = (f) => read(f).map((l, i) => [i + 1, l.replace(/\/\/.*$/, '')]).filter(([, l]) => l.trim() && !/^\s*\*|^\s*\/\*/.test(l));
 
 // Rechenwege: kein Math.random (der Startwert kommt aus crypto.getRandomValues, nie aus Math.random)
-for (const f of ['tools/workers/game0f1ife-worker.js', 'tools/workers/game0f1ife-helper.js', 'tools/life-gpu.js', 'tools/hashlife.js']) {
+for (const f of ['tools/workers/game0f1ife-worker.js', 'tools/workers/game0f1ife-helper.js', 'tools/life-gpu.js', 'tools/hashlife.js', 'tools/life-hybrid.js']) {
     const hits = code(f).filter(([, l]) => /Math\.random/.test(l));
     assert.deepStrictEqual(hits, [], `${f}: Math.random im Rechenweg: ${JSON.stringify(hits)}`);
 }

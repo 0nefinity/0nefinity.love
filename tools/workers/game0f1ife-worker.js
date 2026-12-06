@@ -14,7 +14,7 @@
  * Zur Seite geht nur, was sie zeigt: die Kacheln im Bild (mit Rand) oder, weit draussen, das fertige Dichtebild.
  */
 
-importScripts('/tools/life-core.js', '/tools/hashlife.js', '/tools/life-gpu.js');
+importScripts('/tools/life-core.js', '/tools/hashlife.js', '/tools/life-gpu.js', '/tools/life-hybrid.js');
 
 // WASM-SIMD-Kern fuer die Kachel-Schritte (tools/wasm/, bitgleich zur JS-Schleife). Fehlt er, laeuft die JS-Schleife, laut gemeldet.
 try {
@@ -116,6 +116,10 @@ let hashK = 0;                       // Sprungweite 2^hashK, nach gemessener Spr
 // Die Welt liegt im Gpu-Weg als Bitfeld auf der Grafikkarte. Hineingehen lohnt erst ab GPU_MIN_CELLS Zellen
 // (Hin- und Rueckweg kosten eine Uebertragung), Herausgehen, wenn das Feld fast leer ist (Raumschiffe, Breeder).
 const GPU_MIN_CELLS = 250000, GPU_LEAVE_FILL = 0.003, GPU_BLOCK_MS = 60000, GPU_EDIT_PAUSE_MS = 3000;
+// Hybrid (tools/life-hybrid.js): im HashLife-Weg rechnet die Grafikkarte die dichten, nie wiederholten Bloecke (Suppe), der Baum den Rest.
+// Ab HYB_MIN_POP Zellen, Spruenge hoechstens 2^HYB_MAX_K (der Halo waechst mit der Sprungweite: weiter lohnt die Karte nicht).
+const HYB_MIN_POP = 20000, HYB_MAX_K = 8;
+let hybLast = null;
 let gpu = null, gpuState = 'init';   // 'init' | 'ready' | 'none'
 let gpuBlockedUntil = 0;
 // Zufall der Regel (spontanes Leben, Tod) kommt aus Seed + Generationsnummer + Ort (LC.hashRng), auf jedem Rechenweg gleich.
@@ -130,7 +134,7 @@ let genNo = 0;
 const randomOn = (c) => c.spontaneousLife > 0 || c.randomDeath > 0;
 if (!nav.gpu) {
     gpuState = 'none';
-    console.warn('game0f1ife: kein WebGPU (navigator.gpu fehlt): dichte Gebiete laufen auf der CPU');
+    console.warn('game0f1ife: kein WebGPU (navigator.gpu fehlt): dichte Gebiete laufen auf der CPU, HashLife ohne Hybrid (Suppe rechnet dann der Baum allein)');
 } else {
     LifeGpu.create((m) => fatal(m)).then((g) => { gpu = g; gpuState = 'ready'; }).catch((err) => {
         gpuState = 'none';
@@ -151,7 +155,9 @@ function wantEngine() {
     // HashLife laedt die Welt zuerst in seinen Baum; das ist nicht unterbrechbar und kostet bei einer dichten Suppe
     // (Handy, 4x gedrosselt: ca. 700k Zellen, 2 s Stille, am Anfang 0 Gen/s). Ab HASH_PROBE_MAX_CELLS betritt eine
     // CPU-Welt HashLife nicht neu; wer schon dort ist, bleibt.
-    const det = hashOk() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS);
+    // Ausnahme: aus dem GPU-Weg (die Karte laedt eh schon, die Welt ist gross) darf HashLife mit Hybrid die Suppe weiterrechnen
+    // und alles Wiederholende springen; gewinnt es nicht, bleibt die Messung beim GPU-Weg.
+    const det = hashOk() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS || (engine === 'gpu' && hybridOk()));
     // Aus HashLife zurueck in Kacheln gibt es nur fuer Welten, die als Zellen in den Speicher passen: ein Breeder oder eine Gun
     // im Hyperspeed hat Milliarden Zellen, die Rueckwandlung (allTiles) liefe ewig und die Seite stuende still.
     const cands = [];
@@ -169,6 +175,10 @@ function wantEngine() {
     let best = engine;
     for (const c of cands) if (measuredAt[c] > -Infinity && msPerGen[c] < msPerGen[best] * (c === engine ? 1 : 0.77)) best = c;
     return best;
+}
+
+function hybridOk() {
+    return gpuState === 'ready' && !randomOn(config) && hashOk();
 }
 
 function gpuNeed() {
@@ -493,12 +503,18 @@ async function handle(type, data) {
                     const s0 = performance.now();
                     // Am Rand des Zaehlbaren bleibt die Welt, wie sie ist (expand haengt nur leeren Raum an),
                     // die Seite haelt an. Ein Neustart wuerde nur wieder an dieselbe Kante laufen.
-                    try { hl.step(hashK); bgInv = hl.inv; } catch (err) {
+                    const useHyb = hybridOk() && hl.population >= HYB_MIN_POP;
+                    const kUse = useHyb ? Math.min(hashK, HYB_MAX_K) : hashK;
+                    try {
+                        hybLast = useHyb ? await LifeHybrid.step(hl, gpu, rcfg(), kUse) : null;
+                        if (!hybLast) hl.step(kUse);
+                        bgInv = hl.inv;
+                    } catch (err) {
                         if (!(err instanceof RangeError && /Zaehlbare/.test(err.message))) throw err;
                         edge = true;
                         break;
                     }
-                    done = LC.addGen(done, 2 ** hashK);
+                    done = LC.addGen(done, 2 ** kUse);
                     const ms = performance.now() - s0;
                     if (ms > HYPER_STEP_MS * 2 && hashK > 0) { hashK--; break; }
                     if (ms < HYPER_STEP_MS / 8 && hashK < kSpeed) hashK++;
