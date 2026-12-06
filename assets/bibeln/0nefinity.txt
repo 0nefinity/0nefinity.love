@@ -97107,12 +97107,18 @@ tools/life-hybrid.js
         for (const B of clusters) {
             const Pr = grow(B, 2 * h), Gr = grow(B, h);
             const snap = hl.tilesInRect(Pr.x0, Pr.y0, Pr.x1, Pr.y1);
-            if (!gpu.load(snap, Pr, true)) return null;
+            // Karte rechnet in 32-Bit-Koordinaten: Cluster kachelgenau an den Ursprung schieben (Welt kann weit ausserhalb liegen)
+            const sx = -Math.floor(Pr.x0 / 32), sy = -Math.floor(Pr.y0 / 32);
+            for (let i = 0; i < snap.keys.length; i += 2) { snap.keys[i] += sy; snap.keys[i + 1] += sx; }
+            const dx = 32 * sx, dy = 32 * sy;
+            if (!gpu.load(snap, { x0: Pr.x0 + dx, y0: Pr.y0 + dy, x1: Pr.x1 + dx, y1: Pr.y1 + dy }, true)) return null;
             cells += (Pr.x1 - Pr.x0 + 1) * (Pr.y1 - Pr.y0 + 1);
             const r = await gpu.run({ ...cfg, spontaneousLife: 0, randomDeath: 0, bgInv: hl.inv }, 0, 0, n, { x: 0, y: 0, cols: 1, rows: 1 }, { fixed: true, noFuse: o.noFuse });
             if (r.failed || r.done !== n) throw new Error('life-hybrid: Karte rechnete ' + r.done + ' von ' + n + ' Generationen (' + (r.failed || 'unvollstaendig') + ')');
             if ((r.inv ? 1 : 0) !== expectInv) throw new Error('life-hybrid: Hintergrund Karte ' + r.inv + ' gegen Baum ' + expectInv);
-            jobs.push({ B, Gr, snap: await gpu.readRect(Gr.x0, Gr.y0, Gr.x1, Gr.y1) });
+            const out = await gpu.readRect(Gr.x0 + dx, Gr.y0 + dy, Gr.x1 + dx, Gr.y1 + dy);
+            for (let i = 0; i < out.keys.length; i += 2) { out.keys[i] -= sy; out.keys[i + 1] -= sx; }
+            jobs.push({ B, Gr, snap: out });
         }
         const tGpu = performance.now();
         for (const j of jobs) hl.clearRect(j.B.x0, j.B.y0, j.B.x1, j.B.y1);
@@ -103168,7 +103174,26 @@ const GPU_MIN_CELLS = 250000, GPU_LEAVE_FILL = 0.003, GPU_BLOCK_MS = 60000, GPU_
 // Hybrid (tools/life-hybrid.js): im HashLife-Weg rechnet die Grafikkarte die dichten, nie wiederholten Bloecke (Suppe), der Baum den Rest.
 // Ab HYB_MIN_POP Zellen, Spruenge hoechstens 2^HYB_MAX_K (der Halo waechst mit der Sprungweite: weiter lohnt die Karte nicht).
 const HYB_MIN_POP = 20000, HYB_MAX_K = 8;
+// Mit Grafikkarte darf eine langsame CPU-Welt (Kacheln unter 125 Gen/s) und die Karten-Welt bis hierher in HashLife probieren
+// (sonst HASH_PROBE_MAX_CELLS): das Laden des Baums ist nicht unterbrechbar, bei 28 Mio. Zellen stand die Seite minutenlang.
+const HASH_PROBE_HYB_MAX_CELLS = 2000000;
 let hybLast = null;
+// Ein neuer Rechenweg bekommt ENGINE_DWELL_MS Zeit, bevor die Messung ihn wieder verwirft: die erste Messung enthaelt Laden,
+// Pipeline-Aufbau, kalten Grafikkartentakt (GPU) bzw. die auf 0 beginnende Sprungweite (HashLife) und ist zu schlecht.
+const ENGINE_DWELL_MS = 2500;
+let engineSince = 0;
+// Hat die Messung HashLife gegen Kacheln verworfen, probiert die grosse CPU-Welt (ueber HASH_PROBE_MAX_CELLS) es erst nach dieser Zeit
+// wieder: jede Probe laedt den ganzen Baum und kostet Bilder.
+const HASH_REJECT_MS = 90000;
+let hashRejectedAt = -Infinity;
+// Hybrid oder reines HashLife: nach gemessener Zeit (Generationen je ms) gewaehlt. Der Hybrid kostet je Sprung eine
+// Karten-Hin-und-Rueck-Fahrt und springt hoechstens 2^HYB_MAX_K: bei Mustern, die der Baum allein sehr weit springt
+// (OTCA, Breeder), verliert er um Groessenordnungen; bei Suppe daneben gewinnt er. Der Verlierer wird alle
+// HYB_REPROBE_MS einmal HYB_PROBE_MS lang neu gemessen, gewechselt wird erst ab HYB_GAIN-fachem Vorsprung.
+// Beide Wege haben eine eigene Sprungweite (kPlain, kHyb), sonst springt die Probe des einen mit der Weite des anderen.
+const HYB_PROBE_MS = 300, HYB_REPROBE_MS = 6000, HYB_GAIN = 1.3, HYB_CEIL = 2 ** 8 / 25;
+const hy = { main: 'plain', cur: 'plain', probing: false, until: 0, rate: { plain: -1, hyb: -1 }, at: { plain: 0, hyb: 0 } };
+let kHyb = 0;
 let gpu = null, gpuState = 'init';   // 'init' | 'ready' | 'none'
 let gpuBlockedUntil = 0;
 // Zufall der Regel (spontanes Leben, Tod) kommt aus Seed + Generationsnummer + Ort (LC.hashRng), auf jedem Rechenweg gleich.
@@ -103206,7 +103231,9 @@ function wantEngine() {
     // CPU-Welt HashLife nicht neu; wer schon dort ist, bleibt.
     // Ausnahme: aus dem GPU-Weg (die Karte laedt eh schon, die Welt ist gross) darf HashLife mit Hybrid die Suppe weiterrechnen
     // und alles Wiederholende springen; gewinnt es nicht, bleibt die Messung beim GPU-Weg.
-    const det = hashOk() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS || (engine === 'gpu' && hybridOk()));
+    const slowTile = engine === 'tile' && measuredAt.tile > -Infinity && msPerGen.tile > 8 && now - hashRejectedAt > HASH_REJECT_MS;
+    const det = hashOk() && (engine === 'hash' || population() <= HASH_PROBE_MAX_CELLS || (engine === 'gpu' && hybridOk() && population() <= HASH_PROBE_HYB_MAX_CELLS)
+        || (slowTile && hybridOk() && population() <= HASH_PROBE_HYB_MAX_CELLS));
     // Aus HashLife zurueck in Kacheln gibt es nur fuer Welten, die als Zellen in den Speicher passen: ein Breeder oder eine Gun
     // im Hyperspeed hat Milliarden Zellen, die Rueckwandlung (allTiles) liefe ewig und die Seite stuende still.
     const cands = [];
@@ -103217,6 +103244,7 @@ function wantEngine() {
     if (engine === 'hash' && !cands.includes('tile')) return engine;
     if (engine === 'tile' && det && measuredAt.tile === -Infinity) return 'hash';
     if (!behind || cands.length === 1) return engine;
+    if ((engine === 'gpu' || engine === 'hash') && now - engineSince < ENGINE_DWELL_MS) return engine;
     for (const other of ['gpu', 'hash', 'tile']) {
         if (other !== engine && cands.includes(other) && now - measuredAt[other] > (other === 'gpu' ? EXPLORE_GPU_MS : EXPLORE_MS)) return other;
     }
@@ -103224,6 +103252,32 @@ function wantEngine() {
     let best = engine;
     for (const c of cands) if (measuredAt[c] > -Infinity && msPerGen[c] < msPerGen[best] * (c === engine ? 1 : 0.77)) best = c;
     return best;
+}
+
+// Welcher Weg rechnet den naechsten Sprung: 'hyb' (Karte fuer dichte Bloecke) oder 'plain' (Baum allein)
+function pickHybMode(now, avail) {
+    if (!avail) { hy.main = hy.cur = 'plain'; hy.probing = false; return 'plain'; }
+    if (hy.probing && now < hy.until) return hy.cur;
+    if (hy.probing) {
+        hy.probing = false;
+        const other = hy.cur, main = hy.main;
+        if (hy.rate[other] > hy.rate[main] * HYB_GAIN) hy.main = other;
+        hy.cur = hy.main;
+    }
+    const other = hy.main === 'hyb' ? 'plain' : 'hyb';
+    // Der Hybrid schafft hoechstens 2^HYB_MAX_K Generationen je Schritt bei ca. 30 ms Grundzeit; laeuft das reine HashLife schneller, lohnt keine Probe (ein Probeschritt kann Sekunden kosten)
+    const hybHopeless = other === 'hyb' && (hy.rate.plain < 0 || hy.rate.plain > HYB_CEIL);
+    if (hybHopeless) hy.cur = hy.main;
+    else if (hy.rate[other] < 0 || now - hy.at[other] > HYB_REPROBE_MS) {
+        hy.probing = true; hy.until = now + HYB_PROBE_MS; hy.cur = other; hy.rate[other] = -1;
+    } else hy.cur = hy.main;
+    return hy.cur;
+}
+function noteHybRate(mode, gens, ms, now) {
+    const r = gens / Math.max(ms, 0.1);
+    // Probe: bester Schritt (die Sprungweite waechst erst waehrend der Probe); Hauptweg: gleitender Mittelwert
+    hy.rate[mode] = hy.probing ? Math.max(hy.rate[mode], r) : (hy.rate[mode] < 0 ? r : hy.rate[mode] * 0.7 + r * 0.3);
+    hy.at[mode] = now;
 }
 
 function hybridOk() {
@@ -103261,7 +103315,7 @@ async function ensureEngine() {
             return;
         }
         cells = null; hl = null;
-        engine = 'gpu';
+        engine = 'gpu'; engineSince = performance.now();
         return;
     }
     if (want === 'hash') {
@@ -103275,8 +103329,9 @@ async function ensureEngine() {
         if (measuredAt.hash === -Infinity) hashK = 0;
     } else {
         cells = LC.CellStore.fromSnapshot(hl.allTiles());
+        if (engine === 'hash') hashRejectedAt = performance.now();
     }
-    engine = want;
+    engine = want; engineSince = performance.now();
 }
 
 // Zellen setzen schreibt auf der GPU direkt in den Puffer (gpu.edit); nur wenn das Feld nicht reicht, sowie Leeren und
@@ -103548,12 +103603,15 @@ async function handle(type, data) {
                 // Speed darf unendlich sein; der weiteste Sprung ist, was die Zahlen noch fassen
                 const kSpeed = hyperK = Math.min(MAX_K, Math.max(0, Math.floor(Math.log2(Math.max(1, speed / 60)))));
                 if (hashK > kSpeed) hashK = kSpeed;
-                for (let g = 0; g < Infinity && g < n; g += 2 ** hashK) {
+                let lastK = hashK;
+                for (let g = 0; g < Infinity && g < n; g += 2 ** lastK) {
                     const s0 = performance.now();
                     // Am Rand des Zaehlbaren bleibt die Welt, wie sie ist (expand haengt nur leeren Raum an),
                     // die Seite haelt an. Ein Neustart wuerde nur wieder an dieselbe Kante laufen.
-                    const useHyb = hybridOk() && hl.population >= HYB_MIN_POP;
-                    const kUse = useHyb ? Math.min(hashK, HYB_MAX_K) : hashK;
+                    const avail = hybridOk() && hl.population >= HYB_MIN_POP;
+                    const useHyb = pickHybMode(s0, avail) === 'hyb';
+                    if (kHyb > kSpeed) kHyb = kSpeed;
+                    const kUse = useHyb ? Math.min(kHyb, HYB_MAX_K) : hashK;
                     try {
                         hybLast = useHyb ? await LifeHybrid.step(hl, gpu, rcfg(), kUse) : null;
                         if (!hybLast) hl.step(kUse);
@@ -103564,10 +103622,18 @@ async function handle(type, data) {
                         break;
                     }
                     done = LC.addGen(done, 2 ** kUse);
+                    lastK = kUse;
                     const ms = performance.now() - s0;
-                    if (ms > HYPER_STEP_MS * 2 && hashK > 0) { hashK--; break; }
-                    if (ms < HYPER_STEP_MS / 8 && hashK < kSpeed) hashK++;
-                    if (performance.now() - t0 > budgetMs) break;
+                    if (avail) noteHybRate(useHyb ? 'hyb' : 'plain', 2 ** kUse, ms, s0 + ms);
+                    if (useHyb) {
+                        if (ms > HYPER_STEP_MS * 2 && kHyb > 0) { kHyb--; break; }
+                        // Hybrid-Spruenge haben eine feste Grundzeit (Kartenfahrt, ca. 30 ms), die Weite kostet kaum: frueher wachsen als reines HashLife
+                        if (ms < HYPER_STEP_MS / 2 && kHyb < Math.min(kSpeed, HYB_MAX_K)) kHyb++;
+                    } else {
+                        if (ms > HYPER_STEP_MS * 2 && hashK > 0) { hashK--; break; }
+                        if (ms < HYPER_STEP_MS / 8 && hashK < kSpeed) hashK++;
+                    }
+                if (performance.now() - t0 > budgetMs) break;
                 }
                 genNo = LC.addGen(genNo, done);
                 capped = false;

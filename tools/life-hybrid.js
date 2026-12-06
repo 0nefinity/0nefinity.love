@@ -114,12 +114,18 @@
         for (const B of clusters) {
             const Pr = grow(B, 2 * h), Gr = grow(B, h);
             const snap = hl.tilesInRect(Pr.x0, Pr.y0, Pr.x1, Pr.y1);
-            if (!gpu.load(snap, Pr, true)) return null;
+            // Karte rechnet in 32-Bit-Koordinaten: Cluster kachelgenau an den Ursprung schieben (Welt kann weit ausserhalb liegen)
+            const sx = -Math.floor(Pr.x0 / 32), sy = -Math.floor(Pr.y0 / 32);
+            for (let i = 0; i < snap.keys.length; i += 2) { snap.keys[i] += sy; snap.keys[i + 1] += sx; }
+            const dx = 32 * sx, dy = 32 * sy;
+            if (!gpu.load(snap, { x0: Pr.x0 + dx, y0: Pr.y0 + dy, x1: Pr.x1 + dx, y1: Pr.y1 + dy }, true)) return null;
             cells += (Pr.x1 - Pr.x0 + 1) * (Pr.y1 - Pr.y0 + 1);
             const r = await gpu.run({ ...cfg, spontaneousLife: 0, randomDeath: 0, bgInv: hl.inv }, 0, 0, n, { x: 0, y: 0, cols: 1, rows: 1 }, { fixed: true, noFuse: o.noFuse });
             if (r.failed || r.done !== n) throw new Error('life-hybrid: Karte rechnete ' + r.done + ' von ' + n + ' Generationen (' + (r.failed || 'unvollstaendig') + ')');
             if ((r.inv ? 1 : 0) !== expectInv) throw new Error('life-hybrid: Hintergrund Karte ' + r.inv + ' gegen Baum ' + expectInv);
-            jobs.push({ B, Gr, snap: await gpu.readRect(Gr.x0, Gr.y0, Gr.x1, Gr.y1) });
+            const out = await gpu.readRect(Gr.x0 + dx, Gr.y0 + dy, Gr.x1 + dx, Gr.y1 + dy);
+            for (let i = 0; i < out.keys.length; i += 2) { out.keys[i] -= sy; out.keys[i + 1] -= sx; }
+            jobs.push({ B, Gr, snap: out });
         }
         const tGpu = performance.now();
         for (const j of jobs) hl.clearRect(j.B.x0, j.B.y0, j.B.x1, j.B.y1);

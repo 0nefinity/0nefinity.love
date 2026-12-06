@@ -55,6 +55,9 @@ const SC = [
     { name: 'highlife B36/S23', cfg: { birthCount: 6 }, pts: () => [...soup(256, 256, 0, 0, 0.3, 14), ...at(GLIDER, 270, 270)], k: 5, steps: 4 },
     { name: 'birth 0 (Hintergrund wechselt)', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 0 }, pts: () => soup(256, 256, 0, 0, 0.1, 15), k: 3, steps: 6 },
     { name: 'birth 0 S8 (Hintergrund bleibt 1)', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 8, bgInv: 1 }, pts: () => soup(256, 256, 0, 0, 0.3, 16), k: 4, steps: 4 },
+    { name: 'birth 0 S2-3 kippt (k=0, Hintergrund wechselt jede Generation)', cfg: { birthCount: 0, survivalMin: 2, survivalMax: 3 }, pts: () => soup(120, 120, 0, 0, 0.4, 71), k: 0, steps: 6 },
+    { name: 'birth 0 S2-3 kippt (k=1)', cfg: { birthCount: 0, survivalMin: 2, survivalMax: 3 }, pts: () => soup(120, 120, 0, 0, 0.4, 71), k: 1, steps: 5 },
+    { name: 'birth 0 S2-3 kippt (k=3, zwei Suppen weit auseinander)', cfg: { birthCount: 0, survivalMin: 2, survivalMax: 3 }, pts: () => [...soup(120, 120, 0, 0, 0.4, 71), ...soup(90, 90, -5000000000, 3000000000, 0.35, 72)], k: 3, steps: 5 },
     { name: 'birth 0 B0+S0..7', cfg: { birthCount: 0, survivalMin: 0, survivalMax: 7 }, pts: () => [...soup(256, 256, 0, 0, 0.3, 17), ...at(GLIDER, 300, 300)], k: 4, steps: 4 },
 ];
 window.runAll = async function (only) {
