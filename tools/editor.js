@@ -2417,13 +2417,24 @@
     render();
   }
 
+  // live was changed behind the editor: retrying finds the same state, so stop and say so (no retry loop)
+  function publishFinal(msg) {
+    pubRetrying = false;
+    pubRetryN = 0;
+    st.live = true;
+    render();
+    showToast('nicht veröffentlicht: auf live wurde direkt geändert (' + msg + '), bitte erst abgleichen', null, null, 0, 'error');
+  }
+
   function pollPublish(n) {
     clearTimeout(pubPoll);
     pubPoll = setTimeout(async () => {
       let r;
       try { r = await request('GET', 'status'); } catch (e) { publishFailed(e.message); return; }
-      const j = r.publish || {};
-      if (j.state === 'error') publishFailed(j.error || 'unbekannter Fehler', j.deps);
+      // state per file: another page's failure or success is not ours (old servers send only r.publish)
+      const j = r.publishes ? (r.publishes[CFG.draft ? '*' : pagePath] || {}) : (r.publish || {});
+      if (j.state === 'error' && j.final) publishFinal(j.error || 'unbekannter Fehler');
+      else if (j.state === 'error') publishFailed(j.error || 'unbekannter Fehler', j.deps);
       else if ((j.state === 'queued' || j.state === 'running') && n < 120) pollPublish(n + 1);
       else if (j.state === 'queued' || j.state === 'running') publishFailed('dauert ungewöhnlich lange');
       else {
