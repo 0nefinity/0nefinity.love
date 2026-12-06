@@ -92686,9 +92686,15 @@ tools/editor.js
     syncPause();
     try {
       if (!leave && !(await flushed())) throw new Error('Änderungen noch nicht gespeichert');
+      let pubFile = '*';
       if (CFG.draft) await api('POST', 'publish-all', {});
-      else await api('POST', 'publish', { path: pagePath, with_deps: pubWithDeps });
-      pollPublish(0);
+      else {
+        // the server stores the state under the resolved file (unfoldingPi.html), not under location.pathname
+        const res = await api('POST', 'publish', { path: pagePath, with_deps: pubWithDeps });
+        pubFile = res && res.file;
+        if (!pubFile) throw new Error('Antwort ohne Datei');
+      }
+      pollPublish(0, pubFile);
     } catch (e) { publishFailed(e.message); }
   }
 
@@ -92720,16 +92726,22 @@ tools/editor.js
     showToast('nicht veröffentlicht: auf live wurde direkt geändert (' + msg + '), bitte erst abgleichen', null, null, 0, 'error');
   }
 
-  function pollPublish(n) {
+  function publishEntry(r, file) {
+    if (!r.publishes) return r.publish || {};
+    return r.publishes[file] || null;
+  }
+
+  function pollPublish(n, pubFile) {
     clearTimeout(pubPoll);
     pubPoll = setTimeout(async () => {
       let r;
       try { r = await request('GET', 'status'); } catch (e) { publishFailed(e.message); return; }
       // state per file: another page's failure or success is not ours (old servers send only r.publish)
-      const j = r.publishes ? (r.publishes[CFG.draft ? '*' : pagePath] || {}) : (r.publish || {});
+      const j = publishEntry(r, pubFile);
+      if (!j) { publishFailed('Status der Seite fehlt'); return; }
       if (j.state === 'error' && j.final) publishFinal(j.error || 'unbekannter Fehler');
       else if (j.state === 'error') publishFailed(j.error || 'unbekannter Fehler', j.deps);
-      else if ((j.state === 'queued' || j.state === 'running') && n < 120) pollPublish(n + 1);
+      else if ((j.state === 'queued' || j.state === 'running') && n < 120) pollPublish(n + 1, pubFile);
       else if (j.state === 'queued' || j.state === 'running') publishFailed('dauert ungewöhnlich lange');
       else {
         if (pubRetrying) { pubRetrying = false; pubRetryN = 0; render(); }
