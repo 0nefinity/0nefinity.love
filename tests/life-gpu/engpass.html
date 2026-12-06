@@ -1,0 +1,140 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>life-gpu Engpass-Messung</title>
+<script src="/tools/life-core.js"></script>
+<script src="/tools/life-gpu.js"></script>
+<script>
+// Messung des reinen Kerns (ohne Seite, ohne Auslesen): window.kernelBench({size, K, R, WX, G, secs, chunk, mask, ts}) und
+// des Ganzen (LifeGpu.run, wie der Worker es nutzt): window.runBench(size, gens). Aufruf: tests/life-gpu/engpass.js
+const G = self.LifeGpuCore, LC = self.LifeCore;
+let shared = null;
+async function mkGpu() {
+    if (shared) return shared;
+    const nav = navigator;
+    let adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const ai = adapter.info || {};
+    const sgOk = adapter.features.has('subgroups') && ai.subgroupMinSize === 32 && ai.subgroupMaxSize === 32;
+    const want = Math.min((2 ** 26) * 4, adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize);
+    const feats = [];
+    if (sgOk) feats.push('subgroups');
+    const tsOk = adapter.features.has('timestamp-query');
+    if (tsOk) feats.push('timestamp-query');
+    const device = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: want, maxBufferSize: want }, requiredFeatures: feats });
+    const g = new G.LifeGpu(device, adapter, want / 4, (m) => { throw new Error(m); });
+    g.subgroups = sgOk; if (sgOk) g.fastCfg.sg = true;
+    g.tsOk = tsOk;
+    g.info = { vendor: ai.vendor, arch: ai.architecture, sg: sgOk, ts: tsOk, sgMin: ai.subgroupMinSize, sgMax: ai.subgroupMaxSize };
+    shared = g;
+    return g;
+}
+function fillRandom(gpu, wd, hd, seed) {
+    // Zufallswoerter (jedes Bit 1 mit Wahrscheinlichkeit ~0.35 wie die Suppe: UND/ODER-Mischung), blockweise hochgeladen
+    let s = seed >>> 0;
+    const rnd = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s; };
+    const rows = 256, buf = new Uint32Array(wd * rows);
+    for (let y0 = 0; y0 < hd; y0 += rows) {
+        const n = Math.min(rows, hd - y0);
+        for (let i = 0; i < wd * n; i++) buf[i] = (rnd() | (rnd() & rnd())) & (rnd() | rnd()) ? (rnd() & (rnd() | rnd())) : rnd() & rnd();
+        gpu.device.queue.writeBuffer(gpu.bufs[0], y0 * wd * 4, buf.buffer, 0, wd * n * 4);
+    }
+}
+function useField(gpu, size) {
+    gpu.unload();
+    const wd = size / 32, hd = size;
+    Object.assign(gpu, { ox: 0, oy: 0, wd, hd });
+    gpu.bufs = gpu._alloc(wd, hd); gpu.cur = 0; gpu.population = 1;
+    gpu._groups();
+    fillRandom(gpu, wd, hd, 12345);
+}
+const med = (a) => { const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; };
+const q = (a, f) => { const b = [...a].sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.floor(f * b.length))]; };
+
+window.kernelBench = async function (o) {
+    const gpu = await mkGpu();
+    const d = gpu.device;
+    const size = o.size, K = o.K || 8;
+    Object.assign(gpu.fastCfg, { K, R: o.R || 32, WX: o.WX || 32, G: o.G || 1, stream: !!o.stream });
+    gpu.mask = !!o.mask; gpu.maskAutoOff = false;
+    if (!gpu.bufs || gpu.wd !== size / 32 || gpu.hd !== size) useField(gpu, size);
+    const seq = Array.from({ length: K }, () => ({ bm: 8, sm: 12 }));
+    const pipe = gpu._fastPipe(seq);
+    gpu._ensureFlags();
+    gpu._slot(0, { bm: 8, sm: 12, flags: 0 });
+    gpu.u32[6] = gpu._maskOn() ? 1 : 0;
+    d.queue.writeBuffer(gpu.uni, 0, gpu.uniData, 0, 256);
+    d.queue.writeBuffer(gpu.flagBuf, 0, new Uint32Array(1));
+    const fg = gpu.fastGrid();
+    const chunk = o.chunk || 16;
+    const useTs = gpu.tsOk && o.ts !== false;
+    let qs = null, qb = null, rb = null;
+    if (useTs) {
+        qs = d.createQuerySet({ type: 'timestamp', count: 2 });
+        qb = d.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+        rb = d.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    }
+    const wall = [], gputs = [];
+    const t0 = performance.now();
+    let it = 0, cur = gpu.cur;
+    while (performance.now() - t0 < o.secs * 1000) {
+        const cmd = d.createCommandEncoder();
+        const pass = cmd.beginComputePass(useTs ? { timestampWrites: { querySet: qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined);
+        for (let i = 0; i < chunk; i++) {
+            pass.setPipeline(pipe);
+            pass.setBindGroup(0, cur === 0 ? gpu.bgAB : gpu.bgBA, [0]);
+            pass.dispatchWorkgroups(fg[0], fg[1]);
+            cur = 1 - cur;
+        }
+        pass.end();
+        if (useTs) { cmd.resolveQuerySet(qs, 0, 2, qb, 0); cmd.copyBufferToBuffer(qb, 0, rb, 0, 16); }
+        const a = performance.now();
+        d.queue.submit([cmd.finish()]);
+        if (useTs) {
+            await rb.mapAsync(GPUMapMode.READ);
+            const v = new BigUint64Array(rb.getMappedRange().slice(0)); rb.unmap();
+            gputs.push(Number(v[1] - v[0]) / 1e6);
+        } else await d.queue.onSubmittedWorkDone();
+        wall.push(performance.now() - a);
+        it++;
+    }
+    gpu.cur = cur;
+    const upd = size * size * K * chunk;   // Zellupdates je Chunk (roh, Halo-Mehrarbeit nicht mitgezaehlt)
+    const rate = (ms) => upd / (ms / 1000);
+    const skip = Math.floor(wall.length / 3);   // Takt hochlaufen lassen
+    const w = wall.slice(skip), g = gputs.slice(skip);
+    const out = { size, K, R: gpu.fastCfg.R, WX: gpu.fastCfg.WX, G: gpu.fastCfg.G || 1, mask: gpu._maskOn(), chunks: it, grid: fg,
+        wallMsMed: +med(w).toFixed(3), rateWallMed: Math.round(rate(med(w))), rateWallMin: Math.round(rate(q(w, 0.95))), rateWallMax: Math.round(rate(q(w, 0.05))) };
+    if (useTs) Object.assign(out, { gpuMsMed: +med(g).toFixed(3), rateGpuMed: Math.round(rate(med(g))), rateGpuLo: Math.round(rate(q(g, 0.95))), rateGpuHi: Math.round(rate(q(g, 0.05))) });
+    return out;
+};
+// Bytes je Zellupdate rechnerisch: je Dispatch liest jeder Thread H Zeilen, schreibt R Zeilen (je 4 Byte = 32 Zellen)
+window.bytesModel = (K, R, WX) => { const H = R + 2 * K; const readW = H * WX, writeW = R * (WX - 2), outCells = R * (WX - 2) * 32 * K; return { H, bytesPerUpd: ((readW + writeW) * 4) / outCells, rowEff: R / H, readOverhead: readW / (R * (WX - 2)) }; };
+
+// Das Ganze (wie der Worker): LifeGpu.run mit Rueckmeldung je Stapel
+window.runBench = async function (size, gens, o) {
+    o = o || {};
+    const gpu = await mkGpu();
+    gpu.device.pushErrorScope('validation');
+    Object.assign(gpu.fastCfg, { K: 8, R: 32, WX: 32, G: 1 }, o.cfg || {});
+    gpu.mask = o.mask !== false; gpu.maskAutoOff = false;
+    if (o.pipe) gpu.pipe = o.pipe;
+    useField(gpu, size);
+    const cfg = { birthCount: 3, survivalMin: 2, survivalMax: 3, spontaneousLife: 0, randomDeath: 0 };
+    const vp = { x: 0, y: 0, cols: 64, rows: 64 };
+    await gpu.run(cfg, 1, 0, 64, vp, { fixed: true });
+    await gpu.run(cfg, 1, 64, 2000, vp, { fixed: true });
+    const rates = [], mss = [];
+    let gbase = 2064;
+    for (let rep = 0; rep < (o.reps || 1); rep++) {
+        const t0 = performance.now();
+        let done = 0;
+        while (done < gens) { const r = await gpu.run(cfg, 1, gbase + done, gens - done, vp, { fixed: true }); if (r.failed) return { failed: r.failed }; done += r.done; }
+        const ms = performance.now() - t0;
+        gbase += done; mss.push(Math.round(ms)); rates.push(Math.round(size * size * done * 1000 / ms));
+    }
+    const err = await gpu.device.popErrorScope();
+    const sr = [...rates].sort((x, y) => x - y);
+    return { size, gens, ms: mss, rates, rateMed: sr[sr.length >> 1], rateMin: sr[0], rateMax: sr[sr.length - 1], mask: gpu._maskOn(), fast: gpu.fast, pop: gpu.population, stepMs: +gpu.stepMs.toFixed(4), err: err ? err.message.slice(0, 200) : null };
+};
+window.info = async () => { const g = await mkGpu(); return g.info; };
+</script>

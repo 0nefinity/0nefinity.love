@@ -21,7 +21,7 @@
     const LC = root.LifeCore || (typeof require === 'function' ? require('./life-core.js') : null);
     if (!LC) throw new Error('life-gpu: LifeCore fehlt (life-core.js zuerst laden)');
 
-    const BAND_W = 4, BAND_H = 128, BATCH_MAX = 100, PIPE_M = 48, SLOT = 256, SLOTS = BATCH_MAX + 4;
+    const BAND_W = 16, BAND_H = 512, BATCH_MAX = 100, SLOT = 256, SLOTS = BATCH_MAX + 4;
     // Mehrschritt (temporal blocking): FUSE_K Generationen je Durchgang im Workgroup-Speicher, Kachel FUSE_TW x FUSE_TH Woerter
     // plus je 1 Wort links/rechts und FUSE_K Zeilen oben/unten als Rand (32 Woerter x 64 Zeilen, zwei Puffer = 16 KiB)
     const FUSE_K = 8, FUSE_TW = 30, FUSE_TH = 48;
@@ -474,7 +474,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             this.fuse = true;          // Mehrschritt-Durchgang (zum Vergleichen abschaltbar)
             this.fusedDispatches = 0;
             this.fast = true;          // regelspezifischer Schnellweg (abschaltbar zum Vergleichen)
-            this.pipe = { depth: 2, m: 48 };
+            this.pipe = { depth: 4, m: 64 };
             this.fastCfg = { K: 8, R: 32, WX: 32 };
             this.subgroups = false;
             this.fastPipes = new Map();
@@ -720,7 +720,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 winY0: win ? win.y0 - (this.oy >> 5) : 0, winY1: win ? win.y1 - (this.oy >> 5) : 0,
             };
             // Zwei Durchgaenge gleichzeitig in der Warteschlange (nur schneller Pfad): die Grafikkarte wartet nicht auf das Auslesen.
-            // Zwei Durchgaenge zu je <= PIPE_M Generationen bleiben unter BAND_H, ein Randkontakt geht also nie verloren.
+            // depth Durchgaenge zu je <= pipe.m Generationen bleiben unter BAND_H (depth x m < BAND_H), ein Randkontakt geht also nie verloren.
             const piped = this.fast && opts.noFast !== true && !rnd && !win;
             const maxM = piped ? this.pipe.m : BATCH_MAX, depth = piped ? this.pipe.depth : 1;
             const inflight = [];

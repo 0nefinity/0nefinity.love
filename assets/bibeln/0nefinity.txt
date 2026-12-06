@@ -12013,7 +12013,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 `B1bli0thek/kern.js` (`InfElement`): Web-Component-Basis, die Kopien eines beliebigen Elements auf einen gekrümmten, skalierten Pfad legt (Fluchtpunkt, Bogen, Spirale), mit Gesten (ziehen, zwei Finger krümmen/spreizen, Rad, Tasten), Zustand als Attribute und Ereignis `inf-change`; neues Element = eine Datei mit `baueKopie(i)`, Liste in `B1bli0thek/alle.js`; ab der zweiten Periode nur noch gespiegelt: ein Schnappschuss der echten Kopie (SVG-`foreignObject` als Textur-Array mit Mipmaps), per WebGL2-Instancing an Zehntausende Orte gezeichnet (`B1bli0thek/faltung.js`), Kopienzahl geregelt nach gemessenem Bildtakt statt Pauschale; periodische Pfade in geschlossener Form im Vertex-Shader (Ort aus Instanz-Nummer, nur das sichtbare Fenster, Kreis mod 360°), deckungsgleicher Stapel per Fragment-Shader als 1−(1−a)ᵐ bis m = ∞. Brauchbar.
 
 ### Life-GPU: Subgruppen-Kern und Aktivitätsmaske
-`tools/life-gpu.js`: Standardkern mit `subgroupShuffle` (Randzellen zwischen Nachbarn ohne Workgroup-Speicher, laute Warnung und Rückfall ohne Subgruppen), dazu Aktivitätsmaske: eine Kachel wird übersprungen, wenn sie und ihre 8 Nachbarn im vorigen Durchgang mit derselben Regelfolge unverändert waren (doppelt gepufferte Flags, bei Eingriff/Laden/Wachsen/Regelwechsel ungültig; bei dichten Feldern, über 97 % berechnete Kacheln, schaltet sie sich selbst ab und prüft nach 600 Läufen neu). Roh (Zellupdates/s) und wirksam (Zellgenerationen/s) werden getrennt gemessen, nie vermischt; Fuzz gegen die Referenz in `tests/life-gpu/run.js` (`runMask`). Gemessen auf RTX 3070 (Netzbetrieb): dicht roh 2,7e12, dünn wirksam ca. 8-9e12. Brauchbar. Kern-Operationen je 32 Zellen (Conway, `fastWgsl()`): rund 28 ALU (11 Zeilensumme, 13 Kombination, 4 Regel) plus 2 Shuffles. Eine Regelvariante ohne n2/n3 (genau eines der vier Gewicht-2-Bits) sparte rechnerisch 2 Ops, maß aber nur +1,8 % bei 4096² (Median 1,917 gegen 1,882e12 Zellupdates/s, Streuung 1,46 bis 1,94), also im Rauschen, und wurde nicht übernommen; der Kern liegt bei rund 1,9e12 und ist vermutlich nicht ALU-begrenzt.
+`tools/life-gpu.js`: Standardkern mit `subgroupShuffle` (Randzellen zwischen Nachbarn ohne Workgroup-Speicher, laute Warnung und Rückfall ohne Subgruppen), dazu Aktivitätsmaske: eine Kachel wird übersprungen, wenn sie und ihre 8 Nachbarn im vorigen Durchgang mit derselben Regelfolge unverändert waren (doppelt gepufferte Flags, bei Eingriff/Laden/Wachsen/Regelwechsel ungültig; bei dichten Feldern, über 97 % berechnete Kacheln, schaltet sie sich selbst ab und prüft nach 600 Läufen neu). Roh (Zellupdates/s) und wirksam (Zellgenerationen/s) werden getrennt gemessen, nie vermischt; Fuzz gegen die Referenz in `tests/life-gpu/run.js` (`runMask`). Gemessen auf RTX 3070 (Netzbetrieb): dicht roh 2,7e12, dünn wirksam ca. 8-9e12. Brauchbar. Kern-Operationen je 32 Zellen (Conway, `fastWgsl()`): rund 28 ALU (11 Zeilensumme, 13 Kombination, 4 Regel) plus 2 Shuffles. Eine Regelvariante ohne n2/n3 (genau eines der vier Gewicht-2-Bits) sparte rechnerisch 2 Ops, maß aber nur +1,8 % bei 4096² (Median 1,917 gegen 1,882e12 Zellupdates/s, Streuung 1,46 bis 1,94), also im Rauschen, und wurde nicht übernommen; der Kern liegt bei rund 1,9e12 und ist vermutlich nicht ALU-begrenzt. Engpassmessung (Dez 2026, `tests/life-gpu/engpass.html`, timestamp-query je Pass): der Kern allein schafft roh dicht 2,7e12 (4096²), 4,4e12 (8192²), 4,8e12 (16384²); er hängt am Leistungslimit (Software-Power-Cap 90 W, Takt 1530-1710 statt 2100 MHz) und ist ALU-nah, Faktor 2-3 am Kern ist nicht erreichbar. R=32 ist die Registergrenze (ab R 36 Spill, 5-20x langsamer, ebenso K>8); ein Streaming-Kern mit rollierenden Registern war langsamer (3,1-3,8e12) und wurde verworfen. Die Seite verlor bei kleinen Feldern Zeit durch die Auslese-Latenz (rund 2,7 ms) bei nur 96 Generationen in Flug. Behoben: `BAND_H` 512 und `BAND_W` 16 (Randband, Obergrenze Tiefe x Stapel), Standard `pipe` {depth 4, m 64}. Seite roh dicht, Median aus 5 Läufen, vorher gegen nachher: 4096² 0,61 gegen 1,97e12, 8192² 2,4 gegen 3,81e12, 16384² 3,98 gegen 4,07e12. Rückweg: `git revert`.
 --------------------
 
 1c0de.html
@@ -95996,7 +95996,7 @@ tools/life-gpu.js
     const LC = root.LifeCore || (typeof require === 'function' ? require('./life-core.js') : null);
     if (!LC) throw new Error('life-gpu: LifeCore fehlt (life-core.js zuerst laden)');
 
-    const BAND_W = 4, BAND_H = 128, BATCH_MAX = 100, PIPE_M = 48, SLOT = 256, SLOTS = BATCH_MAX + 4;
+    const BAND_W = 16, BAND_H = 512, BATCH_MAX = 100, SLOT = 256, SLOTS = BATCH_MAX + 4;
     // Mehrschritt (temporal blocking): FUSE_K Generationen je Durchgang im Workgroup-Speicher, Kachel FUSE_TW x FUSE_TH Woerter
     // plus je 1 Wort links/rechts und FUSE_K Zeilen oben/unten als Rand (32 Woerter x 64 Zeilen, zwei Puffer = 16 KiB)
     const FUSE_K = 8, FUSE_TW = 30, FUSE_TH = 48;
@@ -96449,7 +96449,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             this.fuse = true;          // Mehrschritt-Durchgang (zum Vergleichen abschaltbar)
             this.fusedDispatches = 0;
             this.fast = true;          // regelspezifischer Schnellweg (abschaltbar zum Vergleichen)
-            this.pipe = { depth: 2, m: 48 };
+            this.pipe = { depth: 4, m: 64 };
             this.fastCfg = { K: 8, R: 32, WX: 32 };
             this.subgroups = false;
             this.fastPipes = new Map();
@@ -96695,7 +96695,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 winY0: win ? win.y0 - (this.oy >> 5) : 0, winY1: win ? win.y1 - (this.oy >> 5) : 0,
             };
             // Zwei Durchgaenge gleichzeitig in der Warteschlange (nur schneller Pfad): die Grafikkarte wartet nicht auf das Auslesen.
-            // Zwei Durchgaenge zu je <= PIPE_M Generationen bleiben unter BAND_H, ein Randkontakt geht also nie verloren.
+            // depth Durchgaenge zu je <= pipe.m Generationen bleiben unter BAND_H (depth x m < BAND_H), ein Randkontakt geht also nie verloren.
             const piped = this.fast && opts.noFast !== true && !rnd && !win;
             const maxM = piped ? this.pipe.m : BATCH_MAX, depth = piped ? this.pipe.depth : 1;
             const inflight = [];
