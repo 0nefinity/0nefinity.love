@@ -3038,8 +3038,11 @@ html.oe-editing #interactionLayer{pointer-events:none!important}
   async function checkPublishError() {
     try {
       const r = await request('GET', 'status');
-      const j = r.publish || {};
-      if (j.state === 'error' && j.file === source?.file && Date.now() / 1000 - (j.at || 0) < 600) publishFailed(j.error || 'unbekannter Fehler', j.deps);
+      const j = publishEntry(r, source?.file) || {};
+      if (j.state === 'error' && (!j.file || j.file === source?.file) && Date.now() / 1000 - (j.at || 0) < 600) {
+        if (j.final) publishFinal(j.error || 'unbekannter Fehler');
+        else publishFailed(j.error || 'unbekannter Fehler', j.deps);
+      }
     } catch (e) { /* kein Fehlerbild: der Status ist nur eine Zusatzabfrage */ }
   }
 
