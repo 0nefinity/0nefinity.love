@@ -63557,7 +63557,7 @@ mic.html
 #mic canvas { display: block; width: 100%; flex: 0 0 auto; touch-action: none; }
 #welle { height: 15%; cursor: crosshair; }
 #mod   { height: 9%;  cursor: pointer; }
-#sg    { flex: 1 1 auto !important; min-height: 0; cursor: pointer; }
+#sg    { flex: 1 1 auto !important; min-height: 6.5rem; cursor: pointer; }
 #sg.malt { cursor: crosshair; touch-action: none; }
 #sg.wackel { animation: wackeln 0.3s; }
 #spek  { height: 16%; }
@@ -63642,8 +63642,8 @@ mic.html
 #daumen { position: absolute; top: 0.2rem; bottom: 0.2rem; background: color-mix(in srgb, var(--text-color) 55%, transparent); border-radius: 9999px; min-width: 0.6rem; pointer-events: none; }
 #toast { position: absolute; left: 50%; bottom: 5rem; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 0.8rem; padding: 0.4rem 0.5rem 0.4rem 1rem; border: 1px solid var(--text-color); border-radius: 9999px; background: var(--bg-color); color: var(--text-color); font-family: var(--font-family); font-size: 0.9rem; }
 #datei { display: none; }
-#noten { flex: 0 0 auto; font-family: var(--font-family); font-size: 0.85rem; line-height: 1.3; color: var(--text-color); border-top: 1px solid color-mix(in srgb, var(--text-color) 20%, transparent); }
-#notenkopf { display: flex; align-items: center; gap: 0.6rem; padding: 0.2rem 0.75rem; min-height: 2.4rem; }
+#noten { flex: 0 1 auto; min-height: 2.4rem; display: flex; flex-direction: column; overflow: hidden; font-family: var(--font-family); font-size: 0.85rem; line-height: 1.3; color: var(--text-color); border-top: 1px solid color-mix(in srgb, var(--text-color) 20%, transparent); }
+#notenkopf { flex: none; display: flex; align-items: center; gap: 0.6rem; padding: 0.2rem 0.75rem; min-height: 2.4rem; }
 #notenzu { flex: none; display: flex; align-items: center; gap: 0.5rem; font: inherit; color: inherit; background: transparent; border: 0; padding: 0.4rem 0.2rem; min-height: 2.4rem; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 #notenzu svg { width: 0.9rem; height: 0.9rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.2s; }
 #notenzu[aria-expanded="true"] svg { transform: rotate(180deg); }
@@ -63652,11 +63652,11 @@ mic.html
 #notenlegende i { display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; margin-right: 0.3rem; background: var(--k); }
 #notenkopf a, #notenkopf button.wort { flex: none; font: inherit; color: inherit; text-decoration: none; background: transparent; border: 1px solid color-mix(in srgb, var(--text-color) 30%, transparent); border-radius: 9999px; padding: 0.4rem 0.8rem; min-height: 2.4rem; display: inline-flex; align-items: center; cursor: pointer; -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
 #noten.fehl #notenmeta { opacity: 1; }
-#notenkoerper { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.22s ease; }
+#notenkoerper { flex: 1 1 auto; min-height: 0; display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.22s ease; }
 #noten.offen #notenkoerper { grid-template-rows: 1fr; }
 #notenscroll { min-height: 0; overflow: hidden auto; max-height: 36vh; overscroll-behavior: contain; touch-action: pan-y; }
 #notensvg { padding: 0 0.75rem 0.5rem; color: var(--text-color); }
-#notensvg svg { display: block; width: 100%; height: auto; }
+#notensvg svg { fill: currentColor; display: block; width: 100%; height: auto; }
 #notensvg .measure { cursor: pointer; }
 #notensvg .measure.jetzt { color: var(--ton-akzent, #e8b04a); }
 #marken { position: absolute; pointer-events: none; z-index: 2; }
