@@ -44,6 +44,171 @@ let out = null;                     // {ch:[Float32Array], sr}
 let ab = 0;                         // 0 original, 1 verändert
 let f = 0;                          // Abspielposition 0..1 im hörbaren Puffer
 
+// ---------- Noten: Erkennung im Hintergrund ----------
+// Jeder Clip wird nach dem Laden oder Aufnehmen ohne Knopf ausgewertet (Dienst /api/noten/). Die Oberfläche wartet nie darauf:
+// ein leiser Punkt in der Leiste, bei Treffern Marken im Spektrogramm und ein einklappbarer Notenbereich. Fehler stehen sichtbar
+// im Notenbereich, mit "nochmal".
+const NOTEN_API = '/api/noten';
+const NOTEN_MAX_S = 360;
+const KLASSEN = { silbe: '#e8b04a', hell: '#6fc3d9', klick: '#b48ee0', tief: '#e0735e' };
+const notenStand = new WeakMap();   // Clip-Daten -> {status: laeuft|fertig|leer|fehler, res, meldung, midiUrl, xmlUrl, nr}
+let notenAkt = null, notenTimer = 0, notenNr = 0, markenKey = '', notenSvgFuer = null;
+const notenOffenLesen = () => { try { const v = localStorage.getItem('mic.noten'); if (v === '1' || v === '0') return v === '1'; } catch (e) { /* kein Speicher: Vorgabe */ } return innerWidth > 768; };
+let notenOffen = notenOffenLesen();
+
+function notenLayout() {
+  const t0 = performance.now();
+  const go = () => { layout(); if (performance.now() - t0 < 320) requestAnimationFrame(go); };
+  go();
+}
+async function monoWav16k(x, rate) {
+  const n = Math.max(1, Math.round(x.length * 16000 / rate));
+  const oc = new OfflineAudioContext(1, n, 16000);
+  const b = oc.createBuffer(1, x.length, rate); b.copyToChannel(x, 0);
+  const s = oc.createBufferSource(); s.buffer = b; s.connect(oc.destination); s.start();
+  const r = await oc.startRendering();
+  return wavBauen([r.getChannelData(0)], 16000);
+}
+async function notenJson(url, opt) {
+  const r = await fetch(url, opt);
+  let j = null; try { j = await r.json(); } catch (e) { /* kein JSON */ }
+  if (!r.ok) throw new Error((j && j.fehler) || ('Dienst antwortet ' + r.status));
+  return j;
+}
+async function notenLaufen(data, rate, st) {
+  try {
+    st.status = 'laeuft'; notenAnzeigen();
+    if (data.length / rate > NOTEN_MAX_S) throw new Error('Aufnahme zu lang für die Notenerkennung (höchstens 6 Minuten)');
+    const wav = await monoWav16k(data, rate);
+    const breite = Math.max(300, Math.min(1600, Math.round(stage.clientWidth)));
+    const { id } = await notenJson(NOTEN_API + '/analyse?breite=' + breite, { method: 'POST', body: wav, headers: { 'Content-Type': 'audio/wav' } });
+    for (let i = 0; ; i++) {
+      if (i > 400) throw new Error('Auswertung dauert zu lange');
+      await new Promise(r => setTimeout(r, i < 4 ? 600 : 1500));
+      const j = await notenJson(NOTEN_API + '/job/' + id);
+      if (j.status === 'fehler') throw new Error(j.meldung || 'Auswertung fehlgeschlagen');
+      if (j.status === 'fertig') { st.res = j.ergebnis; break; }
+    }
+    if (!st.res.leer) {
+      const hol = async art => URL.createObjectURL(await (await fetch(NOTEN_API + '/job/' + id + '/' + art)).blob());
+      [st.midiUrl, st.xmlUrl] = await Promise.all([hol('midi'), hol('musicxml')]);
+    }
+    st.status = st.res.leer ? 'leer' : 'fertig';
+  } catch (e) {
+    console.error('mic noten', e);
+    st.status = 'fehler'; st.meldung = (e && e.message) || String(e);
+  }
+  st.nr = ++notenNr;
+  if (notenAkt === st) { notenAnzeigen(); zeichneAlles(true); }
+}
+function notenStart(sofort) {
+  clearTimeout(notenTimer);
+  const c = aktuell();
+  if (!c || !c.data.length) { notenAkt = null; notenAnzeigen(); return; }
+  const alt = notenStand.get(c.data);
+  if (alt && alt.status !== 'wartet') { notenAkt = alt; notenAnzeigen(); return; }
+  const st = { status: 'wartet' };
+  notenStand.set(c.data, st); notenAkt = st; notenAnzeigen();
+  // Mehrere Bearbeitungsschritte hintereinander lösen nur eine Auswertung aus.
+  notenTimer = setTimeout(() => notenLaufen(c.data, c.sr, st), sofort ? 0 : 700);
+}
+function notenErneut() {
+  const c = aktuell(); if (!c) return;
+  notenStand.delete(c.data); notenStart(true);
+}
+function notenSvgSetzen(st) {
+  const box = $('notensvg');
+  if (notenSvgFuer === st) return;
+  notenSvgFuer = st;
+  box.textContent = '';
+  const dok = new DOMParser().parseFromString(st.res.svg, 'image/svg+xml');
+  const svg = dok.documentElement;
+  if (!svg || svg.nodeName !== 'svg') throw new Error('Notenbild unlesbar');
+  svg.setAttribute('viewBox', '0 0 ' + parseFloat(svg.getAttribute('width')) + ' ' + parseFloat(svg.getAttribute('height')));
+  svg.removeAttribute('width'); svg.removeAttribute('height');
+  box.appendChild(document.importNode(svg, true));
+}
+function notenAnzeigen() {
+  const st = notenAkt, n = $('noten');
+  const war = !n.hidden, zeigt = !!st && (st.status === 'fertig' || st.status === 'fehler');
+  $('notenpunkt').hidden = !(st && (st.status === 'laeuft'));
+  n.hidden = !zeigt;
+  n.classList.toggle('fehl', !!st && st.status === 'fehler');
+  if (zeigt) {
+    const fertig = st.status === 'fertig';
+    n.classList.toggle('offen', fertig && notenOffen);
+    $('notenzu').hidden = !fertig;
+    $('notenzu').setAttribute('aria-expanded', String(fertig && notenOffen));
+    $('dlmidi').hidden = $('dlxml').hidden = !fertig;
+    $('notenerneut').hidden = fertig;
+    $('notenlegende').hidden = !fertig;
+    if (fertig) {
+      const r = st.res;
+      $('dlmidi').href = st.midiUrl; $('dlxml').href = st.xmlUrl;
+      $('notenmeta').textContent = [r.ereignisse.length + ' Ereignisse', r.takte.length + ' Takte', r.bpm ? Math.round(r.bpm) + ' bpm' : '', r.melodie.length ? 'Melodie' : ''].filter(Boolean).join(' · ');
+      try { notenSvgSetzen(st); } catch (e) { st.status = 'fehler'; st.meldung = e.message; console.error('mic noten', e); return notenAnzeigen(); }
+      const lg = $('notenlegende');
+      if (!lg.childNodes.length) for (const [k, farbe] of Object.entries(KLASSEN)) {
+        const s = document.createElement('span'), i = document.createElement('i');
+        i.style.setProperty('--k', farbe); s.append(i, k); lg.appendChild(s);
+      }
+    } else {
+      $('notenmeta').textContent = 'Noten konnten nicht erkannt werden: ' + st.meldung;
+      notenSvgFuer = null; $('notensvg').textContent = '';
+    }
+  } else if (st && st.status !== 'fertig') { notenSvgFuer = null; $('notensvg').textContent = ''; }
+  if (war !== !n.hidden) notenLayout();
+}
+function notenUmschalten() {
+  notenOffen = !notenOffen;
+  try { localStorage.setItem('mic.noten', notenOffen ? '1' : '0'); } catch (e) { /* ohne Speicher gilt es nur für diese Sitzung */ }
+  $('noten').classList.toggle('offen', notenOffen);
+  $('notenzu').setAttribute('aria-expanded', String(notenOffen));
+  notenLayout();
+}
+$('notenzu').addEventListener('click', notenUmschalten);
+$('notenerneut').addEventListener('click', notenErneut);
+$('notensvg').addEventListener('click', e => {
+  const m = e.target.closest && e.target.closest('.measure'), st = notenAkt;
+  if (!m || !st || !st.res || !src.length) return;
+  const idx = [...$('notensvg').querySelectorAll('.measure')].indexOf(m), t = st.res.takte[idx];
+  if (!t) return;
+  const q = t.t0 * sr / src.length, a = sel ? sel.a : 0, b = sel ? sel.b : 1;
+  const g = Math.min(1, Math.max(0, (q - a) / Math.max(1e-9, b - a)));
+  spulen(P.rueck ? 1 - g : g);
+});
+
+// Marken im Spektrogramm: je Ereignis ein Strich in der Farbe seiner Klasse, Melodietöne als Balken. Nur beim Original ohne Krebs,
+// dort liegt die Zeit des Clips 1:1 auf der Breite.
+function markenZeichnen() {
+  const c = $('marken'), st = notenAkt;
+  const ok = st && st.status === 'fertig' && !rec && ab === 0 && !P.krebs && src.length;
+  if (!ok) { if (!c.hidden) c.hidden = true; markenKey = ''; return; }
+  const W = cS.clientWidth, H = cS.clientHeight, d = dpr();
+  const key = [W, H, d, cS.offsetTop, cS.offsetLeft, st.nr, sel ? sel.a + ',' + sel.b : '', P.rueck, src.length].join('|');
+  if (key === markenKey && !c.hidden) return;
+  markenKey = key; c.hidden = false;
+  c.style.left = cS.offsetLeft + 'px'; c.style.top = cS.offsetTop + 'px'; c.style.width = W + 'px'; c.style.height = H + 'px';
+  c.width = Math.max(1, Math.round(W * d)); c.height = Math.max(1, Math.round(H * d));
+  const x = c.getContext('2d'), cw = c.width, ch = c.height, dauerS = src.length / sr, a = sel ? sel.a : 0, b = sel ? sel.b : 1;
+  const px = t => { let u = (t / dauerS - a) / Math.max(1e-9, b - a); if (P.rueck) u = 1 - u; return u < 0 || u > 1 ? -1 : Math.round(u * cw); };
+  const lw = Math.max(1, Math.round(d)), cap = Math.round(9 * d);
+  for (const e of st.res.ereignisse) {
+    const p = px(e.t); if (p < 0) continue;
+    x.fillStyle = KLASSEN[e.k] || '#fff';
+    x.globalAlpha = e.g ? 0.12 : 0.28; x.fillRect(p, 0, lw, ch);
+    x.globalAlpha = e.g ? 0.5 : 1; x.fillRect(p, 0, lw + (e.g ? 0 : 1), e.g ? cap * 0.5 : cap);
+  }
+  x.globalAlpha = 0.9; x.fillStyle = rgb(FG, 1);
+  for (const m of st.res.melodie) {
+    const p0 = px(m.t), p1 = px(m.ende); if (p0 < 0) continue;
+    const y = ch * (1 - (m.midi - 36) / 48);
+    x.fillRect(Math.min(p0, p1 < 0 ? cw : p1), y - lw, Math.max(lw * 2, Math.abs((p1 < 0 ? cw : p1) - p0)), lw * 2);
+  }
+  x.globalAlpha = 1;
+}
+
+
 let ac = null, anaIn = null, anaOut = null;
 let rec = null;                     // {stream, node, chunks, n, mins, maxs, cur, curN}
 let wiedergabe = null;              // {quelle, t0, dur}
@@ -637,6 +802,7 @@ function ladeAktuell(cursor) {
   const sp = view.b - view.a, mn = Math.min(1, 64 / Math.max(1, src.length));
   view = { a: Math.max(0, Math.min(1 - Math.max(sp, mn), view.a)), b: 0 }; view.b = Math.min(1, view.a + Math.max(sp, mn));
   planen(); clipsZeichnen(); editKnoepfe(); knoepfe(); zeichneAlles(); scrollZeichnen();
+  notenStart();
 }
 function aendern(fn, cursor, nurListe) {
   undoSt.push(snap()); if (undoSt.length > VERLAUF) undoSt.shift(); redoSt = [];
@@ -1472,6 +1638,7 @@ function lesungRuhe() {
 
 function zeichneAlles(nurBild) {
   zeichneWelle();
+  markenZeichnen();
   if (rec) return;
   zeichneAnalyse(nurBild);
 }
