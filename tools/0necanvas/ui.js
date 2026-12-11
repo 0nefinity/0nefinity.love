@@ -1118,9 +1118,13 @@
   var DRAW_MAX_PTS = 200;     // control point cap after decimation
 
   // Ramer-Douglas-Peucker on a flat [x,y,...] list (iterative, order kept)
-  function rdpDecimate(pts, tol) {
+  // pw/pwOut (optional): per-point pressure, filtered along with the points
+  function rdpDecimate(pts, tol, pw, pwOut) {
     var n = pts.length >> 1;
-    if (n <= 2) return pts.slice();
+    if (n <= 2) {
+      if (pw) for (var z = 0; z < pw.length; z++) pwOut.push(pw[z]);
+      return pts.slice();
+    }
     var keep = new Uint8Array(n);
     keep[0] = 1;
     keep[n - 1] = 1;
@@ -1154,14 +1158,17 @@
     }
     var out = [];
     for (var k = 0; k < n; k++) {
-      if (keep[k]) out.push(pts[2 * k], pts[2 * k + 1]);
+      if (keep[k]) {
+        out.push(pts[2 * k], pts[2 * k + 1]);
+        if (pw) pwOut.push(pw[k]);
+      }
     }
     return out;
   }
 
   // stroke starts: create the pfad block immediately so the line is live
   // while drawing (points are world coords, block origin stays at 0/0)
-  function beginDraw(world) {
+  function beginDraw(world, pressure) {
     if (!scene.defs.has('pfad')) {
       console.warn('0necanvas ui: draw tool has no "pfad" block type available');
       return null;
@@ -1171,6 +1178,7 @@
     block.params.y = 0;
     block.params.rot = 0;
     block.params.pts = [world[0], world[1]];
+    block.params.pw = pressure == null ? [] : [pressure];
     return block;
   }
 
@@ -1198,16 +1206,27 @@
       touchState();
       return;
     }
-    var dec = rdpDecimate(raw, DRAW_TOL_PX / s);
+    var rawPw = block.params.pw && block.params.pw.length === raw.length / 2 ? block.params.pw : null;
+    if (rawPw && rawPw.length >= 8 && rawPw.every(function (v) { return v === 0.5; })) {
+      // pen said "pen" but sends the fixed 0.5 of pressure-less hardware: say so, draw plain
+      console.warn('0necanvas ui: pen stroke with constant pressure 0.5 (device sends no real pressure)');
+      rawPw = null;
+    }
+    var decPw = rawPw ? [] : null;
+    var dec = rdpDecimate(raw, DRAW_TOL_PX / s, rawPw, decPw);
     var n = dec.length >> 1;
     if (n > DRAW_MAX_PTS) { // stride resample keeps endpoints
       var res = [];
+      var resPw = decPw ? [] : null;
       for (var r = 0; r < DRAW_MAX_PTS - 1; r++) {
         var idx = Math.floor(r * (n - 1) / (DRAW_MAX_PTS - 1));
         res.push(dec[2 * idx], dec[2 * idx + 1]);
+        if (resPw) resPw.push(decPw[idx]);
       }
       res.push(dec[2 * n - 2], dec[2 * n - 1]);
+      if (resPw) resPw.push(decPw[n - 1]);
       dec = res;
+      decPw = resPw;
       n = dec.length >> 1;
     }
     var cx = 0, cy = 0, i;
@@ -1219,6 +1238,7 @@
       dec[i + 1] = Math.round((dec[i + 1] - cy) * 10) / 10;
     }
     block.params.pts = dec;
+    block.params.pw = decPw ? decPw.map(function (v) { return Math.round(v * 20) / 20; }) : [];
     block.params.x = cx;
     block.params.y = cy;
     // Tims Kernpunkt: Gezeichnetes muss unter die obersten Kräfte rutschen,
@@ -1353,8 +1373,41 @@
     };
   }
 
+  // pressure 0..1 of a pen event; contact with 0 still draws (hairline)
+  function penPressure(ev) {
+    var v = Number(ev.pressure);
+    if (!isFinite(v)) {
+      console.error('0necanvas ui: pen event without usable pressure', ev.pressure);
+      return 0.5;
+    }
+    return Math.min(1, Math.max(0.02, v));
+  }
+
+  // wordless pressure gauge: a ring appears as soon as the browser reports
+  // a pen at all, the inner disc follows the pressure. No ring while using
+  // the stylus = the browser does not deliver it as a pen.
+  function initPressureGauge() {
+    var host = els.canvas.parentNode;
+    var gauge = document.createElement('div');
+    gauge.id = 'oc-pressure';
+    var disc = document.createElement('i');
+    gauge.appendChild(disc);
+    host.appendChild(gauge);
+    function show(ev) {
+      if (ev.pointerType !== 'pen') return;
+      gauge.classList.add('on');
+      var down = ev.type !== 'pointerup' && ev.type !== 'pointercancel' && ev.buttons > 0;
+      disc.style.transform = 'scale(' + (down ? penPressure(ev) : 0) + ')';
+    }
+    ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach(function (t) {
+      window.addEventListener(t, show, { capture: true, passive: true });
+    });
+  }
+
   function onCanvasDown(ev) {
     ev.preventDefault();
+    // Handballen neben dem Stift: waehrend ein Stiftstrich laeuft, zaehlt Touch nicht
+    if (ev.pointerType === 'touch' && gesture && gesture.mode === 'draw' && gesture.pen) return;
     var pt = canvasPoint(ev);
     pointers.set(ev.pointerId, { x: pt.x, y: pt.y });
     try { els.canvas.setPointerCapture(ev.pointerId); } catch (e) { /* noop */ }
@@ -1372,9 +1425,10 @@
     var world = scene.screenToWorld(pt.x, pt.y);
 
     if (tool === 'draw') {
-      var db = beginDraw(world);
+      var isPen = ev.pointerType === 'pen';
+      var db = beginDraw(world, isPen ? penPressure(ev) : null);
       gesture = db
-        ? { mode: 'draw', block: db }
+        ? { mode: 'draw', block: db, pen: isPen }
         : { mode: 'pan', last: { x: pt.x, y: pt.y }, moved: false, emptyTap: false };
       return;
     }
@@ -1441,13 +1495,21 @@
     }
 
     if (gesture.mode === 'draw') {
-      var dw = scene.screenToWorld(pt.x, pt.y);
       var rawPts = gesture.block.params.pts;
-      var lx = rawPts[rawPts.length - 2];
-      var ly = rawPts[rawPts.length - 1];
+      var rawPw = gesture.block.params.pw;
       var minStep = DRAW_MIN_STEP_PX / Math.max(1e-6, scene.camera.scale);
-      if (Math.hypot(dw[0] - lx, dw[1] - ly) >= minStep) {
-        rawPts.push(dw[0], dw[1]);
+      // coalesced events: the stylus samples faster than the frame rate
+      var evs = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : null;
+      if (!evs || !evs.length) evs = [ev];
+      for (var ci = 0; ci < evs.length; ci++) {
+        var cp = canvasPoint(evs[ci]);
+        var dw = scene.screenToWorld(cp.x, cp.y);
+        var lx = rawPts[rawPts.length - 2];
+        var ly = rawPts[rawPts.length - 1];
+        if (Math.hypot(dw[0] - lx, dw[1] - ly) >= minStep) {
+          rawPts.push(dw[0], dw[1]);
+          if (gesture.pen) rawPw.push(penPressure(evs[ci]));
+        }
       }
       return;
     }
@@ -2025,6 +2087,8 @@
 
     // tools (Panel-ButtonGroup ist gebaut — aktiv-Markierung setzen)
     setTool('move');
+
+    initPressureGauge();
 
     // canvas gestures
     els.canvas.addEventListener('pointerdown', onCanvasDown);
