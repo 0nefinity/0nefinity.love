@@ -1,0 +1,215 @@
+// Tests der 0nedraw-Mathematik (tools/0nedraw/0nedraw-mathe.js). Aufruf: node tests/0nedraw/mathe.js
+"use strict";
+var M = require("../../tools/0nedraw/0nedraw-mathe.js");
+var fehler = 0, faelle = 0;
+function pruefe(ok, text) { faelle++; if (!ok) { fehler++; console.error("FEHLER: " + text); } }
+function nah(a, b, tol, text) { pruefe(Math.abs(a - b) <= tol, text + ": " + a + " statt " + b + " (Toleranz " + tol + ")"); }
+function test(name, f) { try { f(); } catch (e) { fehler++; console.error("FEHLER in " + name + ": " + (e && e.stack || e)); } }
+
+function sammle(c, W, H, st) {
+  var s = { kreise: [], polys: [] };
+  s.modus = M.strichZeichnen(c, W, H, st, { kreis: function (x, y, r) { s.kreise.push([x, y, r]); }, poly: function (q) { s.polys.push(q); } });
+  return s;
+}
+function drin(s, x, y) {
+  for (var i = 0; i < s.kreise.length; i++) { var k = s.kreise[i]; if ((x - k[0]) * (x - k[0]) + (y - k[1]) * (y - k[1]) <= k[2] * k[2]) return true; }
+  for (i = 0; i < s.polys.length; i++) {
+    var q = s.polys[i], inn = false;
+    for (var a = 0, b = q.length - 2; a < q.length; b = a, a += 2) {
+      if ((q[a + 1] > y) !== (q[b + 1] > y) && x < (q[b] - q[a]) * (y - q[a + 1]) / (q[b + 1] - q[a + 1]) + q[a]) inn = !inn;
+    }
+    if (inn) return true;
+  }
+  return false;
+}
+var W = 412, H = 900, ZEHN100 = Math.log2(10) * 100;   // 10^100 = 2^332,19...
+
+test("helfer", function () {
+  pruefe(M.bitlen(0n) === 0 && M.bitlen(1n) === 1 && M.bitlen(255n) === 8 && M.bitlen(-256n) === 9, "bitlen");
+  nah(M.zuZahl(3n << 400n, 401), 1.5, 0, "zuZahl gross");
+  nah(M.zuZahl(-5n, -3), -40, 0, "zuZahl negativ");
+  nah(M.quotient(1n << 700n, 3n << 700n), 1 / 3, 1e-16, "quotient");
+  var n = (1n << 500n) + 12345n, r = M.isqrt(n);
+  pruefe(r * r <= n && (r + 1n) * (r + 1n) > n, "isqrt");
+});
+
+test("normieren ist exakt", function () {
+  var c = M.kamera(0, 5n, -7n, 0.375, 0.625, 300), m0 = M.mitteExakt(c);
+  M.zoome(c, Math.pow(2, 50), 0, 0);   // Zoom um die Mitte: Mitte muss bitgenau bleiben
+  var m1 = M.mitteExakt(c);
+  pruefe((m0.X << BigInt(m1.L - m0.L)) === m1.X && (m0.Y << BigInt(m1.L - m0.L)) === m1.Y, "Mitte nach 2^50-Zoom exakt");
+  M.zoome(c, Math.pow(2, -50), 0, 0);
+  pruefe(M.gleich(c, M.kamera(0, 5n, -7n, 0.375, 0.625, 300)), "Zoom hin und zurueck bitgleich");
+});
+
+test("10^100 hinein, zeichnen, hinaus", function () {
+  var c = M.kamera(0, 0n, 0n, 0.3, 0.7, 300), z0 = M.stufe(c);
+  // Strich A auf Startebene
+  var A = M.strichAnfang(c, -120, 40, 128, 4);
+  [[-80, 60], [-20, 30], [40, 80], [100, 20]].forEach(function (p) { M.strichPunkt(c, A, p[0], p[1], 128); });
+  var vorher = sammle(c, W, H, A);
+  pruefe(vorher.modus === "float" && vorher.kreise.length === 5, "Strich A sichtbar");
+  var RAST = 300 / 65536 / 2 + 1e-9; nah(vorher.kreise[0][0], -120, RAST, "A Punkt 0 x"); nah(vorher.kreise[4][1], 20, RAST, "A Punkt 4 y");
+  // hinein zoomen, Zeiger bei (37.25, -12.5), in 1,07er-Schritten wie ein Mausrad
+  var cur = [37.25, -12.5], schritte = 0, Pz = M.strichAnfang(c, cur[0], cur[1], 128, 1);
+  while (M.stufe(c) - z0 < ZEHN100 + 3) { M.zoome(c, 1.07, cur[0], cur[1]); schritte++; }
+  pruefe(c.k > 330, "Kameraebene tief: " + c.k);
+  // Weltpunkt unter dem Zeiger steht still (bis auf Rasterung 1/65536 Einheit der Startebene, also ~0 bei Tiefe)
+  var tiefC = M.kopie(c);
+  var B = M.strichAnfang(c, -30, -30, 200, 3), punkte = [[-30, -30], [0, 10], [25, -5], [60, 45]];
+  punkte.slice(1).forEach(function (p) { M.strichPunkt(c, B, p[0], p[1], 200); });
+  var b1 = sammle(c, W, H, B);
+  pruefe(b1.modus === "float", "B in der Tiefe float-Modus: " + b1.modus);
+  punkte.forEach(function (p, i) { nah(b1.kreise[i][0], p[0], c.s / 65536 / 2 + 1e-9, "B Punkt " + i + " x"); nah(b1.kreise[i][1], p[1], c.s / 65536 / 2 + 1e-9, "B Punkt " + i + " y"); });
+  // Zittern: 1000 Mini-Verschiebungen um 0,01 px, Lage muss linear folgen
+  for (var i = 0; i < 1000; i++) M.verschiebe(c, 0.01, -0.01);
+  var b2 = sammle(c, W, H, B);
+  nah(b2.kreise[0][0], b1.kreise[0][0] + 10, 1e-6, "B nach 1000 x 0,01 px x");
+  nah(b2.kreise[0][1], b1.kreise[0][1] - 10, 1e-6, "B nach 1000 x 0,01 px y");
+  M.verschiebe(c, -10, 10);
+  var b3 = sammle(c, W, H, B);
+  nah(b3.kreise[2][0], b1.kreise[2][0], 1e-9, "B zurueck x");
+  // Zeigerpunkt der Startebene liegt noch unter dem Zeiger (Abstand in Startpixeln winzig)
+  var pz = sammle(c, W, H, M.vorbereiten(Pz));
+  pruefe(pz.modus === "bigint", "Startpunkt ist in der Tiefe riesig (BigInt-Modus): " + pz.modus);
+  pruefe(drin(pz, cur[0], cur[1]), "Zeigerpunkt bedeckt weiter den Zeiger");
+  // hinaus
+  for (i = 0; i < schritte; i++) M.zoome(c, 1 / 1.07, cur[0], cur[1]);
+  nah(M.stufe(c), z0, 1e-9, "Stufe zurueck");
+  var nachher = sammle(c, W, H, A);
+  for (i = 0; i < 5; i++) { nah(nachher.kreise[i][0], vorher.kreise[i][0], 1e-6, "A Punkt " + i + " x unveraendert"); nah(nachher.kreise[i][1], vorher.kreise[i][1], 1e-6, "A Punkt " + i + " y unveraendert"); }
+  pruefe(sammle(c, W, H, B).modus === "winzig", "B aus der Startsicht unsichtbar klein");
+  // wieder hinein per Flug auf B: B muss wieder exakt erscheinen
+  var mx2 = 2n * B.ax + BigInt(B.bb[0] + B.bb[2]), my2 = 2n * B.ay + BigInt(B.bb[1] + B.bb[3]);
+  var ziel = M.kameraFuer(B.L, mx2, my2, B.ext, W, H, 0.6), f = M.flug(c, ziel, W);
+  var letzte = M.stufe(c), maxSprung = 0;
+  for (i = 1; i <= 200; i++) {
+    var k = f.bei(i / 200), st = M.stufe(k);
+    pruefe(isFinite(st) && isFinite(k.fx) && isFinite(k.fy), "Flug endlich bei " + i);
+    maxSprung = Math.max(maxSprung, Math.abs(st - letzte)); letzte = st;
+  }
+  pruefe(maxSprung < 6, "Flug ohne Zoomsprung (max " + maxSprung.toFixed(2) + " Zweierpotenzen je 1/200)");
+  var bz = sammle(ziel, W, H, B);
+  pruefe(bz.modus === "float", "B am Flugziel sichtbar");
+  var bbx = Math.max.apply(null, bz.kreise.map(function (k) { return k[0]; })) - Math.min.apply(null, bz.kreise.map(function (k) { return k[0]; }));
+  nah(bbx, 0.6 * W, 1, "B passt auf 60 % der Breite");
+  // relative Form identisch zur Zeichnung: Abstand Punkt0-Punkt3 skaliert exakt mit dem Zoomverhaeltnis
+  var skal = Math.pow(2, M.stufe(ziel) - M.stufe(tiefC));
+  nah(bz.kreise[3][0] - bz.kreise[0][0], (60 - -30) * skal, skal * tiefC.s / 65536 + 1e-9, "Form von B exakt");
+});
+
+test("Rand eines Strichs bei 2^60, 2^200, 2^340", function () {
+  var c0 = M.kamera(0, 0n, 0n, 0, 0, 256);
+  var A = M.strichAnfang(c0, -100, 0, 128, 20);   // Radius 10 px
+  M.strichPunkt(c0, A, 100, 0, 128);
+  [60, 200, 340].forEach(function (e) {
+    var c = M.kopie(c0);
+    // in Schritten von 2^30, Zeiger genau auf dem Rand (0, 10)
+    var rest = e;
+    while (rest > 0) { var s = Math.min(30, rest); M.zoome(c, Math.pow(2, s), 0, 10); rest -= s; }
+    var g = sammle(c, W, H, A);
+    pruefe(g.modus === (e > 30 ? "bigint" : "float"), "Modus bei 2^" + e + ": " + g.modus);
+    pruefe(drin(g, 0, 9.5) && drin(g, -150, 9.5) && drin(g, 150, -400), "innen bedeckt bei 2^" + e);
+    pruefe(!drin(g, 0, 10.5) && !drin(g, 150, 10.5) && !drin(g, -150, 400), "aussen frei bei 2^" + e);
+  });
+});
+
+test("Flug ueber 10^100 bei reinem Zoom und weitem Weg", function () {
+  var a = M.kamera(0, 0n, 0n, 0.5, 0.5, 300), b = M.kopie(a);
+  M.zoome(b, Math.pow(2, 333), 13, 17);
+  [[a, b], [b, a]].forEach(function (ab) {
+    var f = M.flug(ab[0], ab[1], W), z = [];
+    for (var i = 0; i <= 100; i++) z.push(M.stufe(f.bei(i / 100)));
+    pruefe(isFinite(f.weg) && f.weg > 100, "Weglaenge " + f.weg);
+    for (i = 1; i <= 100; i++) pruefe(Math.abs(z[i] - z[i - 1]) < 6, "kein Sprung bei " + i);
+    nah(z[100], M.stufe(ab[1]), 1e-9, "Endstufe");
+  });
+  var weit = M.kamera(0, 1n << 400n, -(1n << 399n), 0.1, 0.9, 400), f2 = M.flug(a, weit, W);
+  var mitte = f2.bei(0.5);
+  pruefe(M.stufe(mitte) < -390, "weiter Weg zoomt zuerst hinaus: " + M.stufe(mitte));
+  pruefe(M.gleich(f2.bei(1), weit) && M.gleich(f2.bei(0), a), "Endpunkte exakt");
+  // Anfang des Flugs: Mitte bewegt sich am Start nur um Pixel, nicht um Weltweiten
+  var k1 = f2.bei(0.002), dx = M.bildX(a, M.mitteExakt(k1).L, M.mitteExakt(k1).X);
+  pruefe(Math.abs(dx) < 50, "Start weich: " + dx + " px");
+});
+
+test("Text und Gitter", function () {
+  var c = M.kamera(-5, 123456789012345678901234567890n, -42n, 0.25, 0.5, 333.5);
+  pruefe(M.gleich(M.kameraAusText(M.kameraText(c)), c), "kameraText rundlaufend");
+  pruefe(M.kameraAusText("1,2,x,0,0,300") === null && M.kameraAusText("") === null, "kaputter Text abgelehnt");
+  var gi = M.gitter(c);
+  pruefe(gi.length >= 2 && gi.every(function (e) { return isFinite(e.x0) && e.abstand >= 14; }), "Gitter");
+  var t = M.zoomText(M.kamera(0, 0n, 0n, 0, 0, 256));
+  pruefe(t.basis === "1x" && t.hoch === "", "Zoomtext 1x: " + JSON.stringify(t));
+  var tief = M.kamera(0, 0n, 0n, 0, 0, 256); M.zoome(tief, Math.pow(2, 333), 0, 0);
+  pruefe(M.zoomText(tief).hoch === "100", "Zoomtext 10^100: " + JSON.stringify(M.zoomText(tief)));
+});
+
+// ---- Objektansicht und Zoom-Knoepfe ------------------------------------------------
+function objektStrich(c, id, sx, sy, len, w) {
+  var st = M.strichAnfang(c, sx, sy, 128, w || 3);
+  M.strichPunkt(c, st, sx + len, sy + len * 0.5, 128);
+  st.o = id; return st;
+}
+test("Rahmen, Ansicht, Ring fuer Kleines, Rand fuer Draussen", function () {
+  var c = M.kamera(0, 0n, 0n, 0.5, 0.5, 300), striche = [];
+  striche.push(objektStrich(c, "gross", -200, -150, 300, 6));   // ~300 px, gut sichtbar
+  striche.push(objektStrich(c, "klein", 150, 120, 4, 1));       // ~5 px
+  var weit = M.kopie(c); M.verschiebe(weit, -5000, 0);           // Objekt 5000 px rechts ausserhalb
+  striche.push(objektStrich(weit, "draussen", 0, 0, 40, 3));
+  var tief = M.kopie(c); M.zoome(tief, Math.pow(2, 200), -100, 50); // Objekt 10^60 kleiner bei (-100, 50)
+  striche.push(objektStrich(tief, "tief", 0, 0, 200, 3));
+  var R = M.rahmenAlle(striche);
+  pruefe(R.size === 4, "4 Rahmen");
+  var b = M.objektBild(c, R.get("gross"));
+  nah(b.gr, 300 + 6 * M.druckFaktor(128), 2, "Groesse gross");
+  var A = M.ansicht(c, R, 1280, 800, 56), byId = {};
+  A.forEach(function (e) { byId[e.id] = e; });
+  pruefe(byId.gross.drin && !byId.gross.klein, "gross: drin, kein Ring-Klein");
+  pruefe(byId.klein.drin && byId.klein.klein, "klein: drin, klein");
+  pruefe(byId.tief.drin && byId.tief.klein && byId.tief.gr < 1e-50, "tief: drin, winzig " + byId.tief.gr);
+  nah(byId.tief.x, -100, 1e-6, "tief liegt exakt unter dem Zoompunkt x");
+  pruefe(!byId.draussen.drin && Math.abs(byId.draussen.rx - (640 - 56)) < 1e-6 && Math.abs(byId.draussen.ry) < 60, "draussen am rechten Rand: " + byId.draussen.rx + "," + byId.draussen.ry);
+  pruefe(A[A.length - 1].id === "draussen", "draussen zuletzt");
+  // im Objekt drinstecken (Bild ganz im Objekt): fehlt in der Ansicht
+  var innen = M.kopie(c); M.zoome(innen, 1000, -50, -75);
+  pruefe(!M.ansicht(innen, R, 1280, 800, 56).some(function (e) { return e.id === "gross"; }), "umschliessendes Objekt fehlt");
+});
+test("randPunkt mit unendlicher Richtung", function () {
+  var p = M.randPunkt(-Infinity, 3, 100, 50, 10);
+  nah(p[0], -90, 1e-9, "links"); nah(p[1], 0, 1e-9, "mittig");
+  p = M.randPunkt(1e308, 1e308, 100, 50, 10);
+  nah(p[1], 40, 1e-9, "Ecke y"); nah(p[0], 40, 1e-9, "Ecke x diagonal");
+});
+test("Plus zoomt auf naechstes Objekt, passt am Ende ein", function () {
+  var W2 = 1280, H2 = 800, c = M.kamera(0, 0n, 0n, 0.5, 0.5, 300), striche = [];
+  striche.push(objektStrich(c, "nah", 60, 40, 6, 1));
+  striche.push(objektStrich(c, "fern", -500, -300, 6, 1));
+  var R = M.rahmenAlle(striche);
+  pruefe(M.zielWaehlen(c, R, W2, H2) === "nah", "naechstes gewaehlt");
+  var z0 = M.stufe(c), schritte = 0, k = c;
+  while (schritte < 20) {
+    var id = M.zielWaehlen(k, R, W2, H2);
+    if (id !== "nah") break;
+    k = M.zoomRein(k, R.get("nah"), W2, H2, 4); schritte++;
+  }
+  var b = M.objektBild(k, R.get("nah"));
+  nah(b.x, 0, 1e-6, "Ziel in der Mitte x"); nah(b.y, 0, 1e-6, "Ziel in der Mitte y");
+  nah(b.gr, 0.6 * H2, 1e-6, "am Ende eingepasst");
+  pruefe(schritte >= 2 && schritte <= 5, "wenige Schritte: " + schritte);
+  pruefe(M.stufe(k) > z0, "naeher");
+  // ohne Objekt: 2x um die Mitte; raus: 4x
+  var leer = M.zoomRein(c, null, W2, H2, 4);
+  nah(M.stufe(leer) - z0, 1, 1e-12, "leer: 2x"); nah(M.stufe(M.zoomRaus(c, 4)) - z0, -2, 1e-12, "raus: 4x");
+  // in 10^100 Tiefe dasselbe
+  var tief = M.kopie(c); M.zoome(tief, Math.pow(2, 333), 0, 0);
+  var T = M.rahmenAlle([objektStrich(tief, "t", 30, 30, 8, 1)]);
+  var kt = M.zoomRein(tief, T.get("t"), W2, H2, 4), bt = M.objektBild(kt, T.get("t"));
+  nah(bt.x, 0, 1e-6, "tief: Mitte"); nah(M.stufe(kt) - M.stufe(tief), 2, 1e-9, "tief: 4x");
+  // Flug dorthin endet exakt am Ziel
+  var f = M.flug(c, kt, 800);
+  pruefe(M.gleich(f.bei(1), kt), "Flugende = Ziel");
+});
+
+console.log(JSON.stringify({ faelle: faelle, fehler: fehler }));
+process.exit(fehler ? 1 : 0);

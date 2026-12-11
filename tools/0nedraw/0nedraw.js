@@ -1,0 +1,757 @@
+/* 0nedraw: ein Zeichenraum mit unendlichem Zoom. Eingabe, Darstellung, Speichern, Objektansicht, Zoom-Knoepfe.
+   Mathematik in 0nedraw-mathe.js. Die Seite, die das einbindet, liefert nur <body> mit optionalen data-Feldern:
+     data-api       Pfad eines Aenderungsprotokolls (GET <api>/daten, POST <api>/aendern); ohne: nur im Browser gespeichert
+     data-csrf      Token fuer POST, data-anmelden  Adresse bei 401 (bekommt die eigene Adresse angehaengt)
+     data-zurueck   Ziel des Zurueck-Pfeils (ohne: kein Pfeil)
+   Aufbau dieser Datei: Einstellungen, Oberflaeche, Zustand, Darstellung, Stift/Finger/Maus, Rueckgaengig, Speichern,
+   Farbe, Objektansicht, Objektliste, Flug und Zoom-Knoepfe, Start. */
+(function () {
+  "use strict";
+  var M = window.ZeichnenMathe;
+  var $ = function (i) { return document.getElementById(i); };
+  var KONF = document.body.dataset;
+
+  // ---- Einstellungen (zum Anpassen auf Zuruf) --------------------------------------
+  var FARBEN = ["#e8e6e3", "#8ab4f8", "#81c995", "#fdd663", "#f28b82", "#c58af9"];
+  var BREITEN = [1.6, 3.5, 9];          // Bildschirm-Pixel beim Zeichnen; der Strich gehoert der aktuellen Zoomstufe
+  var HINTERGRUND = "#000";
+  var OBJEKT_PAUSE_MS = 60000;          // nach dieser Pause oder jeder Kamerabewegung beginnt ein neues Objekt
+  var MAX_PUNKTE = 3990;                // laengere Striche werden nahtlos geteilt (Protokoll-Grenze 4000)
+  var STAPEL_ZEICHEN = 45000;           // eine Anfrage bleibt unter 64 kB
+  var DRUCK_GLAETTUNG = 0.45;           // Anteil des neuen Druckwerts (Rest: voriger), gegen Perlenketten
+  var VORSCHAU_PX = 84;                 // vergroesserte Vorschau in der Objektansicht
+  var MAX_VORSCHAUEN = 24;
+  var ZOOM_FAKTOR = 4;                  // je Druck auf + oder -
+
+  // ---- Oberflaeche (baut sich selbst, damit jede Seite exakt dieselbe bekommt) -------
+  var ICON = {
+    zurueck: '<path d="M15 5l-7 7 7 7"/>',
+    rueck: '<path d="M9 7L4 12l5 5"/><path d="M4 12h10a6 6 0 0 1 0 12h-1" transform="translate(0 -6)"/>',
+    vor: '<path d="M15 7l5 5-5 5"/><path d="M20 12H10a6 6 0 0 0 0 12h1" transform="translate(0 -6)"/>',
+    objekte: '<circle cx="7" cy="7" r="3"/><circle cx="17.5" cy="6.5" r="1.5"/><circle cx="16" cy="16" r="4.5"/><circle cx="6" cy="17.5" r="1"/>',
+    liste: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".6"/><circle cx="4.5" cy="12" r=".6"/><circle cx="4.5" cy="18" r=".6"/>',
+    zu: '<path d="M6 6l12 12M18 6L6 18"/>',
+    rein: '<path d="M12 5v14M5 12h14"/>',
+    raus: '<path d="M5 12h14"/>'
+  };
+  function svg(name) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICON[name] + "</svg>"; }
+  function knopfHtml(id, label, icon, extra) {
+    return '<button class="knopf" id="' + id + '" type="button" aria-label="' + label + '"' + (extra || "") + ">" + svg(icon) + "</button>";
+  }
+  function oberflaeche() {
+    var z = KONF.zurueck ? '<a class="knopf" id="zurueck" href="' + encodeURI(KONF.zurueck) + '" aria-label="Zurück">' + svg("zurueck") + "</a>" : "";
+    var html =
+      '<canvas id="basis"></canvas><canvas id="live"></canvas><canvas id="vorschau"></canvas>' +
+      '<div class="uebersicht" id="uebersicht" hidden><svg class="faeden" id="faeden" aria-hidden="true"></svg></div>' +
+      '<div class="leiste" id="leiste">' + z +
+        '<button class="knopf" id="farbe" type="button" aria-label="Farbe und Breite" aria-expanded="false"><span class="farbpunkt" id="farbpunkt"></span></button>' +
+        '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' +
+        knopfHtml("rueck", "Rückgängig", "rueck", " disabled") + knopfHtml("vor", "Wiederholen", "vor", " disabled") +
+        knopfHtml("objekteknopf", "Objekte", "objekte", ' aria-expanded="false"') +
+      "</div>" +
+      '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
+      '<button class="knopf schwebe" id="liste" type="button" aria-label="Objektliste" aria-expanded="false" hidden>' + svg("liste") + "</button>" +
+      '<div class="pop" id="palette" hidden></div>' +
+      '<aside class="objekte" id="objekte" hidden aria-label="Objekte"><div class="objektkopf"><span>Objekte</span>' +
+        knopfHtml("objektezu", "Objekte schließen", "zu") + '</div><div class="objektliste" id="objektliste"></div></aside>' +
+      '<div class="meldung" id="meldung" role="status" hidden><span id="meldungtext"></span><button type="button" id="meldungknopf"></button></div>' +
+      '<div class="mess" id="mess" hidden></div>';
+    var huelle = document.createElement("div");
+    huelle.className = "nulldraw"; huelle.innerHTML = html;
+    document.body.appendChild(huelle);
+  }
+  oberflaeche();
+
+  // ---- Zustand ---------------------------------------------------------------------
+  var basis = $("basis"), live = $("live"), vorschau = $("vorschau");
+  var cb = basis.getContext("2d", { alpha: false });
+  var cl = live.getContext("2d", { desynchronized: true });
+  var cv = vorschau.getContext("2d", { desynchronized: true });
+  var W = 0, H = 0, DPR = 1;
+  var cam = startKamera(), kamStand = 0;
+  var striche = new Map();              // id -> Strich (Reihenfolge = Zeichenreihenfolge)
+  var objekte = new Map();              // id -> { id, kamera, t }
+  var stricheStand = 0, rahmenCache = null, rahmenCacheStand = -1;
+  var rueck = [], vor = [];
+  var einst = lesenLokal("zeichnen-einstellung", { farbe: FARBEN[0], breite: 1 });
+  var aktObjekt = null;                 // { id, kamStand, zuletzt }
+  var geplant = false, flugAktiv = null;
+  var messen = /[?&]mess\b/.test(location.search);
+  var latenz = { handler: [], frame: [] };
+
+  function lesenLokal(k, standard) {
+    try { var v = JSON.parse(localStorage.getItem(k) || "null"); return v == null ? standard : v; }
+    catch (e) { console.error("localStorage " + k + " unlesbar: " + e.message); return standard; }
+  }
+  function schreibenLokal(k, v) {
+    try { localStorage.setItem(k, JSON.stringify(v)); return true; }
+    catch (e) { zeigeMeldung("Lokales Zwischenspeichern fehlgeschlagen: " + e.message, null); return false; }
+  }
+  function startKamera() {
+    var h = location.hash.match(/k=([^&]+)/);
+    var c = h && M.kameraAusText(decodeURIComponent(h[1]));
+    if (c) return c;
+    c = M.kameraAusText(lesenLokal("zeichnen-kamera", ""));
+    return c || M.kamera(0, 0n, 0n, 0.5, 0.5, M.S0);
+  }
+  function neueId() {
+    var a = new Uint8Array(9); crypto.getRandomValues(a);
+    return Array.prototype.map.call(a, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+  }
+  function rahmen() {
+    if (rahmenCacheStand !== stricheStand) { rahmenCache = M.rahmenAlle(striche); rahmenCacheStand = stricheStand; }
+    return rahmenCache;
+  }
+  function stricheGeaendert() { stricheStand++; }
+
+  // ---- Darstellung -----------------------------------------------------------------
+  function groesse() {
+    DPR = Math.min(window.devicePixelRatio || 1, 3);
+    W = window.innerWidth; H = window.innerHeight;
+    [basis, live, vorschau].forEach(function (c) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); });
+    [cb, cl, cv].forEach(mitteSetzen);
+    zeichneBasis();
+  }
+  function mitteSetzen(ctx) { ctx.setTransform(DPR, 0, 0, DPR, W / 2 * DPR, H / 2 * DPR); }
+  function leeren(ctx) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height); ctx.restore(); }
+  function pfadSenke(ctx) {
+    return {
+      kreis: function (x, y, r) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, 2 * Math.PI); },
+      poly: function (q) { ctx.moveTo(q[0], q[1]); for (var i = 2; i < q.length; i += 2) ctx.lineTo(q[i], q[i + 1]); ctx.closePath(); }
+    };
+  }
+  function strichMalen(ctx, c, w, h, st) {
+    ctx.beginPath();
+    var modus = M.strichZeichnen(c, w, h, st, pfadSenke(ctx));
+    if (modus === "float" || modus === "bigint") { ctx.fillStyle = st.c; ctx.fill("nonzero"); }
+    return modus;
+  }
+  function gitterMalen() {
+    var lagen = M.gitter(cam), hw = W / 2, hh = H / 2;
+    for (var i = 0; i < lagen.length; i++) {
+      var g = lagen[i], d = g.abstand, r = 0.9;
+      cb.fillStyle = "rgba(255,255,255," + g.alpha.toFixed(3) + ")";
+      cb.beginPath();
+      var x0 = g.x0 - Math.ceil((g.x0 + hw) / d) * d, y0 = g.y0 - Math.ceil((g.y0 + hh) / d) * d;
+      for (var y = y0; y <= hh + d; y += d) for (var x = x0; x <= hw + d; x += d) cb.rect(x - r, y - r, 2 * r, 2 * r);
+      cb.fill();
+    }
+  }
+  function zeichneBasis() {
+    cb.save(); cb.setTransform(1, 0, 0, 1, 0, 0); cb.fillStyle = HINTERGRUND; cb.fillRect(0, 0, basis.width, basis.height); cb.restore();
+    gitterMalen();
+    striche.forEach(function (st) { strichMalen(cb, cam, W, H, st); });
+    zoomAnzeigen();
+    if (uebersichtOffen) uebersichtSetzen();
+  }
+  function planen() {
+    if (geplant) return;
+    geplant = true;
+    requestAnimationFrame(function () { geplant = false; zeichneBasis(); });
+  }
+  var zoomAlt = "";
+  function zoomAnzeigen() {
+    var t = M.zoomText(cam), schluessel = t.basis + "|" + t.hoch;
+    if (schluessel === zoomAlt) return;
+    zoomAlt = schluessel; $("zoombasis").textContent = t.basis; $("zoomhoch").textContent = t.hoch;
+  }
+  var hashUhr = 0;
+  function kameraGeaendert() {
+    kamStand++;
+    planen();
+    clearTimeout(hashUhr);
+    hashUhr = setTimeout(function () {
+      var t = M.kameraText(cam);
+      history.replaceState(null, "", location.pathname + location.search + "#k=" + encodeURIComponent(t));
+      schreibenLokal("zeichnen-kamera", t);
+    }, 250);
+  }
+
+  // ---- Stift, Finger, Maus ---------------------------------------------------------
+  var zeiger = new Map();               // pointerId -> { typ, x, y, x0, y0, t0 }
+  var stiftGesehen = lesenLokal("zeichnen-stift", false);
+  var strich = null;                    // laufender Strich { st, pid, lx, ly, lr, dg }
+  var geste = null;                     // { art: "pinch"|"pan", ... }
+
+  function bildpunkt(e) { return [e.clientX - W / 2, e.clientY - H / 2]; }
+  function druckRoh(e) {
+    if (e.pointerType !== "pen") return 128;
+    return Math.max(10, Math.min(255, Math.round((e.pressure || 0.5) * 255)));
+  }
+  // geglaetteter Druck: Stifte melden 4096 Stufen mit Rauschen, das sonst als Perlenkette sichtbar wird
+  function druck(e) {
+    var d = druckRoh(e);
+    if (!strich || e.pointerType !== "pen") return d;
+    strich.dg = strich.dg + DRUCK_GLAETTUNG * (d - strich.dg);
+    return Math.round(strich.dg);
+  }
+  function radiusPx(d) { return BREITEN[einst.breite] * M.druckFaktor(d) / 2; }
+
+  function strichBeginnen(e) {
+    flugAbbrechen();
+    var p = bildpunkt(e), d = druckRoh(e), jetzt = Date.now();
+    if (!aktObjekt || aktObjekt.kamStand !== kamStand || jetzt - aktObjekt.zuletzt > OBJEKT_PAUSE_MS) {
+      var o = { id: neueId(), kamera: M.kopie(cam), t: jetzt };
+      objekte.set(o.id, o);
+      aendern({ op: "objekt", o: { id: o.id, kamera: M.kameraText(o.kamera), t: jetzt } });
+      aktObjekt = { id: o.id, kamStand: kamStand, zuletzt: jetzt };
+    }
+    var st = M.strichAnfang(cam, p[0], p[1], d, BREITEN[einst.breite]);
+    st.id = neueId(); st.o = aktObjekt.id; st.c = einst.farbe; st.t = jetzt;
+    strich = { st: st, pid: e.pointerId, lx: p[0], ly: p[1], lr: radiusPx(d), t0: performance.now(), dg: d };
+    cl.fillStyle = st.c; cl.beginPath(); pfadSenke(cl).kreis(p[0], p[1], strich.lr); cl.fill();
+  }
+  function stueckMalen(ctx, ax, ay, ra, bx, by, rb) {
+    var dx = bx - ax, dy = by - ay, l = Math.sqrt(dx * dx + dy * dy);
+    ctx.moveTo(bx + rb, by); ctx.arc(bx, by, rb, 0, 2 * Math.PI);
+    if (l > 0) {
+      var nx = -dy / l, ny = dx / l, q = [ax + nx * ra, ay + ny * ra, bx + nx * rb, by + ny * rb, bx - nx * rb, by - ny * rb, ax - nx * ra, ay - ny * ra];
+      if (M.flaeche(q) < 0) q = [q[6], q[7], q[4], q[5], q[2], q[3], q[0], q[1]];
+      ctx.moveTo(q[0], q[1]); ctx.lineTo(q[2], q[3]); ctx.lineTo(q[4], q[5]); ctx.lineTo(q[6], q[7]); ctx.closePath();
+    }
+  }
+  function strichWeiter(e) {
+    var liste = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    if (!liste.length) liste = [e];
+    cl.fillStyle = strich.st.c; cl.beginPath();
+    for (var i = 0; i < liste.length; i++) {
+      var ev = liste[i], p = bildpunkt(ev), d = druck(ev);
+      if (!M.strichPunkt(cam, strich.st, p[0], p[1], d)) continue;
+      var r = radiusPx(d);
+      stueckMalen(cl, strich.lx, strich.ly, strich.lr, p[0], p[1], r);
+      strich.lx = p[0]; strich.ly = p[1]; strich.lr = r;
+    }
+    cl.fill("nonzero");
+    // Vorhersage: nur Vorschau-Ebene, wird bei jedem Ereignis neu gemalt
+    leeren(cv);
+    var vorher = e.getPredictedEvents ? e.getPredictedEvents() : [];
+    if (vorher.length) {
+      cv.fillStyle = strich.st.c; cv.beginPath();
+      var lx = strich.lx, ly = strich.ly, lr = strich.lr;
+      for (i = 0; i < vorher.length; i++) { var q = bildpunkt(vorher[i]); stueckMalen(cv, lx, ly, lr, q[0], q[1], lr); lx = q[0]; ly = q[1]; }
+      cv.fill("nonzero");
+    }
+    latenzMessen(e.timeStamp);
+    if (strich.st.p.length >= MAX_PUNKTE * 3) { var weiter = e; strichBeenden(); strichBeginnen(weiter); }
+  }
+  function strichBeenden() {
+    var st = strich.st;
+    strich = null;
+    delete st.rx0; delete st.ry0;
+    striche.set(st.id, st); stricheGeaendert();
+    aktObjekt.zuletzt = Date.now();
+    rueck.push({ art: "neu", st: st }); vor.length = 0; knoepfe();
+    aendern({ op: "strich", s: strichDaten(st) });
+    strichMalen(cb, cam, W, H, st);   // gleiche Bildschirmzeit: kein Aufblitzen zwischen Live- und Basisebene
+    leeren(cl); leeren(cv);
+  }
+  function strichVerwerfen() { strich = null; leeren(cl); leeren(cv); }
+
+  function latenzMessen(t0) {
+    var jetzt = performance.now();
+    reihe(latenz.handler, jetzt - t0);
+    requestAnimationFrame(function () { reihe(latenz.frame, performance.now() - t0); if (messen) messAnzeigen(); });
+  }
+  function reihe(a, v) { a.push(v); if (a.length > 400) a.shift(); }
+  function quantil(a, q) { if (!a.length) return null; var s = a.slice().sort(function (x, y) { return x - y; }); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; }
+  function messAnzeigen() {
+    var m = $("mess"); m.hidden = false;
+    m.textContent = "Eingabe bis gemalt  p50 " + fmt(quantil(latenz.handler, 0.5)) + "  p95 " + fmt(quantil(latenz.handler, 0.95)) +
+      "\nEingabe bis Frame   p50 " + fmt(quantil(latenz.frame, 0.5)) + "  p95 " + fmt(quantil(latenz.frame, 0.95));
+  }
+  function fmt(v) { return v == null ? "-" : v.toFixed(1) + " ms"; }
+
+  function zeichnet(e) { return e.pointerType === "pen" || (e.pointerType === "mouse" && e.button === 0 && !leertaste) || (e.pointerType === "touch" && !stiftGesehen); }
+  function stiftAktiv() { var ja = false; zeiger.forEach(function (z) { if (z.typ === "pen") ja = true; }); return ja; }
+  function fingerZahl() { var n = 0; zeiger.forEach(function (z) { if (z.typ === "touch") n++; }); return n; }
+
+  vorschau.addEventListener("pointerdown", function (e) {
+    if (e.pointerType === "touch" && stiftAktiv()) return;   // Handballen bei aktivem Stift
+    if (e.pointerType === "pen" && !stiftGesehen) { stiftGesehen = true; schreibenLokal("zeichnen-stift", true); }
+    if (e.pointerType === "pen") {   // Stift setzt auf: laufende Finger-Gesten enden, Handballen zaehlen nicht mehr
+      zeiger.forEach(function (z, id) { if (z.typ === "touch") zeiger.delete(id); });
+      geste = null;
+    }
+    flugAbbrechen();
+    var p = { typ: e.pointerType, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: performance.now() };
+    zeiger.set(e.pointerId, p);
+    try { vorschau.setPointerCapture(e.pointerId); } catch (err) { console.error("setPointerCapture: " + err.message); }
+    e.preventDefault();
+    if (e.pointerType === "touch" && fingerZahl() >= 2) {
+      if (strich && strich.st.p.length < 30 && performance.now() - strich.t0 < 300) strichVerwerfen();   // zweiter Finger: es war eine Geste
+      else if (strich && zeiger.has(strich.pid) && zeiger.get(strich.pid).typ === "touch") strichBeenden();
+      gesteStarten();
+      return;
+    }
+    if (strich) return;
+    // offene Objektansicht: ein Tipp, der malen wuerde, schliesst sie nur
+    if (uebersichtOffen && zeichnet(e)) { uebersichtZu(); zeiger.delete(e.pointerId); return; }
+    if (zeichnet(e)) strichBeginnen(e);
+    else { geste = { art: "pan" }; vorschau.classList.add("zieht"); }
+  });
+  vorschau.addEventListener("pointermove", function (e) {
+    var z = zeiger.get(e.pointerId);
+    if (!z) return;
+    if (strich && strich.pid === e.pointerId) { strichWeiter(e); return; }
+    var dx = e.clientX - z.x, dy = e.clientY - z.y;
+    z.x = e.clientX; z.y = e.clientY;
+    if (geste && geste.art === "pinch") { gesteWeiter(); return; }
+    if (geste && geste.art === "pan") { M.verschiebe(cam, dx, dy); kameraGeaendert(); }
+  });
+  function zeigerEnde(e) {
+    var z = zeiger.get(e.pointerId);
+    if (!z) return;
+    if (strich && strich.pid === e.pointerId) {
+      if (e.type === "pointercancel" && strich.st.p.length < 6) strichVerwerfen(); else strichBeenden();
+    }
+    zeiger.delete(e.pointerId);
+    if (geste && geste.art === "pinch") {
+      if (fingerZahl() === 0) { tippGeste(); geste = null; }
+      else if (fingerZahl() === 1) geste = { art: "pan", nachPinch: geste };
+    } else if (geste && zeiger.size === 0) {
+      if (geste.nachPinch) { geste = geste.nachPinch; tippGeste(); }
+      geste = null;
+    }
+    if (!zeiger.size) vorschau.classList.remove("zieht");
+  }
+  vorschau.addEventListener("pointerup", zeigerEnde);
+  vorschau.addEventListener("pointercancel", zeigerEnde);
+  vorschau.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+  function finger() { var a = []; zeiger.forEach(function (z) { if (z.typ === "touch") a.push(z); }); return a; }
+  function gesteStarten() {
+    var f = finger(), n = f.length;
+    geste = { art: "pinch", n: n, t0: performance.now(), weg: 0, mitte: mitteVon(f), abstand: abstandVon(f), skal: 1 };
+  }
+  function mitteVon(f) { var x = 0, y = 0; f.forEach(function (z) { x += z.x; y += z.y; }); return [x / f.length, y / f.length]; }
+  function abstandVon(f) { return f.length < 2 ? 0 : Math.hypot(f[0].x - f[1].x, f[0].y - f[1].y); }
+  function gesteWeiter() {
+    var f = finger();
+    if (f.length < 2) return;
+    if (f.length !== geste.n && f.length > geste.n) geste.n = f.length;
+    var m = mitteVon(f), a = abstandVon(f);
+    var dx = m[0] - geste.mitte[0], dy = m[1] - geste.mitte[1];
+    geste.weg += Math.hypot(dx, dy);
+    M.verschiebe(cam, dx, dy);
+    if (geste.abstand > 0 && a > 0) {
+      var fak = a / geste.abstand;
+      geste.skal *= fak;
+      M.zoome(cam, fak, m[0] - W / 2, m[1] - H / 2);
+    }
+    geste.mitte = m; geste.abstand = a;
+    kameraGeaendert();
+  }
+  // kurzes Tippen mit zwei Fingern = rueckgaengig, mit drei = wiederholen
+  function tippGeste() {
+    if (!geste || geste.art !== "pinch") return;
+    var dauer = performance.now() - geste.t0;
+    if (dauer < 280 && geste.weg < 14 && Math.abs(Math.log(geste.skal)) < 0.06) {
+      if (geste.n === 2) rueckgaengig(); else if (geste.n >= 3) wiederholen();
+    }
+  }
+
+  vorschau.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    if (strich) return;
+    flugAbbrechen();
+    var px = e.clientX - W / 2, py = e.clientY - H / 2, faktor = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+    var dy = e.deltaY * faktor, dx = e.deltaX * faktor;
+    var trackpadSchieben = !e.ctrlKey && e.deltaMode === 0 && (dx !== 0 || Math.abs(dy) < 40 && dy !== Math.round(dy));
+    if (trackpadSchieben) M.verschiebe(cam, -dx, -dy);
+    else M.zoome(cam, Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0022)), px, py);
+    kameraGeaendert();
+  }, { passive: false });
+
+  var leertaste = false;
+  document.addEventListener("keydown", function (e) {
+    var mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); rueckgaengig(); }
+    else if (mod && ((e.shiftKey && e.key.toLowerCase() === "z") || e.key.toLowerCase() === "y")) { e.preventDefault(); wiederholen(); }
+    else if (e.key === " " && !e.repeat && e.target === document.body) { leertaste = true; vorschau.classList.add("zieht"); }
+    else if (e.key === "Escape") { paletteZu(); objekteZu(); uebersichtZu(); }
+    else if (!mod && (e.key === "+" || e.key === "=") && e.target === document.body) zoomKnopf(1);
+    else if (!mod && e.key === "-" && e.target === document.body) zoomKnopf(-1);
+  });
+  document.addEventListener("keyup", function (e) { if (e.key === " ") { leertaste = false; if (!zeiger.size) vorschau.classList.remove("zieht"); } });
+
+  // ---- Rueckgaengig ----------------------------------------------------------------
+  function nachInhaltsAenderung() {
+    stricheGeaendert(); knoepfe(); zeichneBasis();
+    if (!$("objekte").hidden) objekteFuellen();
+  }
+  function rueckgaengig() {
+    var a = rueck.pop(); if (!a) return;
+    if (a.art === "neu") { striche.delete(a.st.id); aendern({ op: "weg", id: a.st.id }); }
+    vor.push(a); nachInhaltsAenderung();
+  }
+  function wiederholen() {
+    var a = vor.pop(); if (!a) return;
+    if (a.art === "neu") { striche.set(a.st.id, a.st); aendern({ op: "strich", s: strichDaten(a.st) }); }
+    rueck.push(a); nachInhaltsAenderung();
+  }
+  function knoepfe() { $("rueck").disabled = !rueck.length; $("vor").disabled = !vor.length; }
+  $("rueck").addEventListener("click", rueckgaengig);
+  $("vor").addEventListener("click", wiederholen);
+
+  // ---- Speichern -------------------------------------------------------------------
+  // Mit data-api: Warteschlange im localStorage, nacheinander an den Server gesendet, nichts geht bei Funkloch verloren.
+  // Ohne: das Aenderungsprotokoll liegt nur im Browser (jeder Besucher hat seinen eigenen Raum).
+  var API = KONF.api || "";
+  var schlange = API ? lesenLokal("zeichnen-schlange", []) : [], sendetGerade = false, fehlversuche = 0, wiederUhr = 0;
+  var protokoll = API ? null : lesenLokal("0nedraw-protokoll", []);
+  function strichDaten(st) { return { id: st.id, o: st.o, L: st.L, ax: st.ax.toString(), ay: st.ay.toString(), w: st.w, c: st.c, p: st.p, t: st.t }; }
+  function strichAusDaten(d) {
+    return M.vorbereiten({ id: d.id, o: d.o, L: d.L, ax: BigInt(d.ax), ay: BigInt(d.ay), w: d.w, c: d.c, p: d.p, t: d.t });
+  }
+  function aendern(op) {
+    if (!API) { protokoll.push(op); schreibenLokal("0nedraw-protokoll", protokoll); return; }
+    schlange.push(op); schreibenLokal("zeichnen-schlange", schlange); senden();
+  }
+  function anmelden() {
+    if (KONF.anmelden) location.href = KONF.anmelden + encodeURIComponent(location.pathname + location.hash);
+    throw new Error("abgemeldet");
+  }
+  function senden() {
+    if (!API || sendetGerade || !schlange.length) return;
+    var stapel = [], laenge = 0;
+    for (var i = 0; i < schlange.length && stapel.length < 400; i++) {
+      var l = JSON.stringify(schlange[i]).length;
+      if (stapel.length && laenge + l > STAPEL_ZEICHEN) break;
+      stapel.push(schlange[i]); laenge += l;
+    }
+    sendetGerade = true;
+    fetch(API + "/aendern", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF": KONF.csrf || "" },
+      body: JSON.stringify({ ops: stapel })
+    }).then(function (r) {
+      if (r.status === 401) anmelden();
+      if (!r.ok) return r.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.fehler || "HTTP " + r.status); });
+      schlange.splice(0, stapel.length); schreibenLokal("zeichnen-schlange", schlange);
+      sendetGerade = false; fehlversuche = 0;
+      if (meldungArt === "speichern") meldungZu();
+      senden();
+    }).catch(function (err) {
+      sendetGerade = false; fehlversuche++;
+      console.error("0nedraw speichern: " + err.message);
+      zeigeMeldung("Nicht gespeichert (" + err.message + "). Bleibt auf dem Gerät, neuer Versuch läuft.", "Jetzt senden", function () { clearTimeout(wiederUhr); senden(); }, "speichern");
+      clearTimeout(wiederUhr);
+      wiederUhr = setTimeout(senden, Math.min(30000, 1500 * Math.pow(2, fehlversuche - 1)));
+    });
+  }
+  window.addEventListener("online", senden);
+
+  var meldungArt = null;
+  function zeigeMeldung(text, knopf, aktion, art) {
+    meldungArt = art || null;
+    $("meldungtext").textContent = text;
+    var b = $("meldungknopf");
+    b.hidden = !knopf; b.textContent = knopf || ""; b.onclick = aktion || null;
+    $("meldung").hidden = false;
+  }
+  function meldungZu() { $("meldung").hidden = true; meldungArt = null; }
+
+  // faltet ein Aenderungsprotokoll in die Karten (gleiche Regeln wie der Server)
+  function falten(ops, neu) {
+    ops.forEach(function (op) {
+      if (op.op === "strich") { neu.delete(op.s.id); neu.set(op.s.id, strichAusDaten(op.s)); }
+      else if (op.op === "weg") neu.delete(op.id);
+      else if (op.op === "objekt") { var k = M.kameraAusText(op.o.kamera); if (k) objekte.set(op.o.id, { id: op.o.id, kamera: k, t: op.o.t }); }
+    });
+  }
+  function uebernehmen(neu) {
+    striche.forEach(function (st, id) { if (!neu.has(id)) neu.set(id, st); });   // waehrend des Ladens gezeichnet
+    striche = neu; stricheGeaendert();
+    document.body.dataset.geladen = "1";
+    zeichneBasis();
+  }
+  function laden() {
+    if (!API) {
+      var neu = new Map();
+      falten(protokoll, neu);
+      // verdichten: nur der Stand bleibt (Rueckgaengig-Spuren fallen weg), damit das Protokoll nicht endlos waechst
+      var dicht = [];
+      objekte.forEach(function (o) { dicht.push({ op: "objekt", o: { id: o.id, kamera: M.kameraText(o.kamera), t: o.t } }); });
+      neu.forEach(function (st) { dicht.push({ op: "strich", s: strichDaten(st) }); });
+      if (dicht.length < protokoll.length) { protokoll = dicht; schreibenLokal("0nedraw-protokoll", protokoll); }
+      uebernehmen(neu);
+      return;
+    }
+    fetch(API + "/daten", { credentials: "same-origin", cache: "no-store" }).then(function (r) {
+      if (r.status === 401) anmelden();
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) {
+      var neu = new Map();
+      d.striche.forEach(function (s) { neu.set(s.id, strichAusDaten(s)); });
+      d.objekte.forEach(function (o) { var k = M.kameraAusText(o.kamera); if (k) objekte.set(o.id, { id: o.id, kamera: k, t: o.t }); });
+      falten(schlange, neu);   // noch nicht gesendete eigene Aenderungen obendrauf
+      uebernehmen(neu);
+      if (meldungArt === "laden") meldungZu();
+    }).catch(function (err) {
+      console.error("0nedraw laden: " + err.message);
+      zeigeMeldung("Zeichnung nicht geladen (" + err.message + ").", "Erneut laden", function () { meldungZu(); laden(); }, "laden");
+    });
+  }
+
+  // ---- Farbe und Breite ------------------------------------------------------------
+  function paletteBauen() {
+    var p = $("palette"); p.textContent = "";
+    p.setAttribute("role", "menu");
+    FARBEN.forEach(function (f) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "wahl"; b.setAttribute("role", "menuitemradio");
+      b.setAttribute("aria-label", "Farbe " + f); b.setAttribute("aria-checked", String(einst.farbe === f));
+      var s = document.createElement("span"); s.className = "punkt"; s.style.background = f; b.appendChild(s);
+      b.addEventListener("click", function () { einst.farbe = f; einstGeaendert(); });
+      p.appendChild(b);
+    });
+    var t = document.createElement("div"); t.className = "trenner"; p.appendChild(t);
+    BREITEN.forEach(function (w, i) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "wahl"; b.setAttribute("role", "menuitemradio");
+      b.setAttribute("aria-label", ["Dünn", "Mittel", "Breit"][i]); b.setAttribute("aria-checked", String(einst.breite === i));
+      var s = document.createElement("span"); s.className = "linie"; s.style.height = Math.max(2, Math.round(w)) + "px"; b.appendChild(s);
+      b.addEventListener("click", function () { einst.breite = i; einstGeaendert(); });
+      p.appendChild(b);
+    });
+  }
+  function einstGeaendert() { schreibenLokal("zeichnen-einstellung", einst); $("farbpunkt").style.background = einst.farbe; paletteBauen(); }
+  function paletteZu() { $("palette").hidden = true; $("farbe").setAttribute("aria-expanded", "false"); }
+  $("farbe").addEventListener("click", function () {
+    var auf = $("palette").hidden;
+    if (auf) { paletteBauen(); $("palette").hidden = false; objekteZu(); uebersichtZu(); } else paletteZu();
+    $("farbe").setAttribute("aria-expanded", String(auf));
+  });
+  document.addEventListener("pointerdown", function (e) {
+    if (!$("palette").hidden && !$("palette").contains(e.target) && !$("farbe").contains(e.target)) {
+      paletteZu();
+      if (e.target === vorschau) { e.stopPropagation(); e.preventDefault(); }   // Tipp zum Schliessen malt keinen Punkt
+    }
+  }, true);
+
+  // ---- Vorschaubild eines Objekts ----------------------------------------------------
+  var bildCache = new Map();            // id -> { stand, url }  (Vorschauen nur neu, wenn sich Striche aendern)
+  function vorschauCanvas(id, r, px, nurEigene) {
+    var c = document.createElement("canvas"), dpr = Math.min(window.devicePixelRatio || 1, 3);
+    c.width = Math.round(px * dpr); c.height = Math.round(px * dpr);
+    var ctx = c.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, px / 2 * dpr, px / 2 * dpr);
+    var k = M.kameraFuer(r.L, r.mx2, r.my2, r.ext, px, px, 0.8);
+    striche.forEach(function (st) { if (!nurEigene || st.o === id) strichMalen(ctx, k, px, px, st); });
+    return c;
+  }
+  function vorschauBild(id, r) {
+    var e = bildCache.get(id);
+    if (!e || e.stand !== stricheStand) {
+      e = { stand: stricheStand, url: vorschauCanvas(id, r, VORSCHAU_PX, true).toDataURL() };
+      bildCache.set(id, e);
+    }
+    return e.url;
+  }
+
+  // ---- Objektansicht ---------------------------------------------------------------
+  // In der aktuellen Zoomstufe: kleine Objekte bekommen einen Ring und daneben eine groessere Vorschau, Objekte
+  // ausserhalb des Bildes stehen als Vorschau am Rand in ihrer Richtung. Antippen zoomt hin (kein Sprung).
+  var uebersichtOffen = false;
+  var knotenCache = new Map();          // id -> { ring, karte, img }
+  function uebersichtAuf() {
+    paletteZu(); objekteZu();
+    uebersichtOffen = true;
+    $("uebersicht").hidden = false; $("liste").hidden = false;
+    $("objekteknopf").setAttribute("aria-expanded", "true");
+    uebersichtSetzen();
+  }
+  function uebersichtZu() {
+    if (!uebersichtOffen) return;
+    uebersichtOffen = false;
+    $("uebersicht").hidden = true; $("liste").hidden = true;
+    $("objekteknopf").setAttribute("aria-expanded", "false");
+  }
+  function knoten(id) {
+    var k = knotenCache.get(id);
+    if (k) return k;
+    var ring = document.createElement("button"); ring.type = "button"; ring.className = "ring"; ring.setAttribute("aria-label", "Zum Objekt zoomen");
+    var karte = document.createElement("button"); karte.type = "button"; karte.className = "karte"; karte.setAttribute("aria-label", "Zum Objekt zoomen");
+    var img = document.createElement("img"); img.alt = ""; img.draggable = false; karte.appendChild(img);
+    var hin = function () { zuObjekt(id); };
+    ring.addEventListener("click", hin); karte.addEventListener("click", hin);
+    k = { ring: ring, karte: karte, img: img };
+    knotenCache.set(id, k);
+    $("uebersicht").appendChild(ring); $("uebersicht").appendChild(karte);
+    return k;
+  }
+  function ueberlappt(a, liste) {
+    for (var i = 0; i < liste.length; i++) {
+      var b = liste[i];
+      if (a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]) return true;
+    }
+    return false;
+  }
+  function uebersichtSetzen() {
+    var R = rahmen(), hw = W / 2, hh = H / 2, oben = 56 - hh, unten = hh - 8;
+    var liste = M.ansicht(cam, R, W, H, VORSCHAU_PX / 2 + 10);
+    var belegt = [[-hw, -hh, hw, oben]], faeden = "", gesehen = {}, karten = 0;
+    var zb = $("zoomknoepfe").getBoundingClientRect();
+    belegt.push([zb.left - hw - 6, zb.top - hh - 6, zb.right - hw + 6, zb.bottom - hh + 6]);
+    var ringe = [];
+    liste.forEach(function (e) {
+      gesehen[e.id] = true;
+      var k = knoten(e.id), r = R.get(e.id);
+      // Ring: um kleine Objekte und um sichtbare grosse (dort als Rahmen um das Ganze)
+      var rr = Math.max(14, e.gr * 0.62 + 8);
+      if (e.drin) {
+        k.ring.hidden = false;
+        k.ring.classList.toggle("gross", !e.klein);
+        k.ring.style.cssText = "left:" + (hw + e.x - rr).toFixed(1) + "px;top:" + (hh + e.y - rr).toFixed(1) + "px;width:" + (2 * rr).toFixed(1) + "px;height:" + (2 * rr).toFixed(1) + "px";
+        ringe.push([e.x - rr, e.y - rr, e.x + rr, e.y + rr]);
+      } else k.ring.hidden = true;
+      // vergroesserte Vorschau: fuer Kleines im Bild und fuer alles ausserhalb, hoechstens MAX_VORSCHAUEN
+      var brauchtKarte = (e.drin ? e.klein : true) && karten < MAX_VORSCHAUEN;
+      if (!brauchtKarte) { k.karte.hidden = true; return; }
+      var g = VORSCHAU_PX, pos = null;
+      if (e.drin) {
+        // Plaetze rund um den Ring, nach aussen zuerst (weg von der Bildmitte)
+        var w0 = Math.atan2(e.y || 1e-9, e.x || 1e-9), d = rr + 10 + g / 2;
+        for (var i = 0; i < 12 && !pos; i++) {
+          var w = w0 + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * Math.PI / 6;
+          var cx = e.x + Math.cos(w) * d, cy = e.y + Math.sin(w) * d;
+          var box = [cx - g / 2, cy - g / 2, cx + g / 2, cy + g / 2];
+          if (box[0] < -hw + 4 || box[2] > hw - 4 || box[1] < oben || box[3] > unten) continue;
+          if (ueberlappt(box, belegt)) continue;
+          pos = box;
+        }
+      } else {
+        var b0 = [e.rx - g / 2, e.ry - g / 2, e.rx + g / 2, e.ry + g / 2];
+        if (b0[1] < oben) { b0[3] += oben - b0[1]; b0[1] = oben; }
+        if (!ueberlappt(b0, belegt)) pos = b0;
+      }
+      if (!pos) { k.karte.hidden = true; return; }
+      belegt.push(pos); karten++;
+      k.karte.hidden = false;
+      k.karte.classList.toggle("draussen", !e.drin);
+      k.karte.style.left = (hw + pos[0]).toFixed(1) + "px"; k.karte.style.top = (hh + pos[1]).toFixed(1) + "px";
+      k.karte.style.width = g + "px"; k.karte.style.height = g + "px";
+      var url = vorschauBild(e.id, r);
+      if (k.img.getAttribute("src") !== url) k.img.src = url;
+      // Faden vom Ring (bzw. Rand in Richtung des Objekts) zur Vorschau
+      var mx = (pos[0] + pos[2]) / 2, my = (pos[1] + pos[3]) / 2;
+      if (e.drin) {
+        var dx = mx - e.x, dy = my - e.y, l = Math.hypot(dx, dy) || 1;
+        var x1 = e.x + dx / l * rr, y1 = e.y + dy / l * rr;
+        var t = Math.min(Math.abs((g / 2) / (dx || 1e-9)), Math.abs((g / 2) / (dy || 1e-9)));
+        var x2 = mx - dx * t, y2 = my - dy * t;
+        faeden += '<line x1="' + (hw + x1).toFixed(1) + '" y1="' + (hh + y1).toFixed(1) + '" x2="' + (hw + x2).toFixed(1) + '" y2="' + (hh + y2).toFixed(1) + '"/>';
+      } else {
+        // Pfeilspitze an der Kante der Vorschau, die zum Objekt zeigt
+        var ux = isFinite(e.x) ? e.x : Math.sign(e.x), uy = isFinite(e.y) ? e.y : Math.sign(e.y), ul = Math.hypot(ux, uy) || 1;
+        ux /= ul; uy /= ul;
+        var tt = Math.min(Math.abs((g / 2 + 7) / (ux || 1e-9)), Math.abs((g / 2 + 7) / (uy || 1e-9)));
+        var px2 = mx + ux * tt, py2 = my + uy * tt, nx = -uy, ny = ux;
+        faeden += '<path class="spitze" d="M' + (hw + px2 + ux * 5).toFixed(1) + " " + (hh + py2 + uy * 5).toFixed(1) +
+          "L" + (hw + px2 + nx * 4).toFixed(1) + " " + (hh + py2 + ny * 4).toFixed(1) + "L" + (hw + px2 - nx * 4).toFixed(1) + " " + (hh + py2 - ny * 4).toFixed(1) + 'Z"/>';
+      }
+    });
+    knotenCache.forEach(function (k, id) { if (!gesehen[id]) { k.ring.hidden = true; k.karte.hidden = true; } });
+    $("faeden").innerHTML = faeden;
+    $("uebersicht").dataset.anzahl = String(liste.length);
+  }
+  $("objekteknopf").addEventListener("click", function () { if (uebersichtOffen) uebersichtZu(); else uebersichtAuf(); });
+
+  // ---- Objektliste (alle Objekte mit Vorschau, Zoomstufe und Zeit) -------------------
+  function objekteFuellen() {
+    var liste = $("objektliste"); liste.textContent = "";
+    var eintraege = [], R = rahmen();
+    objekte.forEach(function (o) { var r = R.get(o.id); if (r) eintraege.push({ o: o, r: r }); });
+    eintraege.sort(function (a, b) { return b.o.t - a.o.t; });
+    if (!eintraege.length) { var leer = document.createElement("div"); leer.className = "leer"; liste.appendChild(leer); return; }
+    eintraege.forEach(function (e, i) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "objekt";
+      var c = vorschauCanvas(e.o.id, e.r, 64, false);
+      var t = document.createElement("span"), name = document.createElement("span"), info = document.createElement("span");
+      name.className = "name"; name.textContent = "Objekt " + (eintraege.length - i);
+      var z = M.zoomText(e.o.kamera);
+      info.className = "info"; info.textContent = "Zoom " + z.basis;
+      if (z.hoch) { var sup = document.createElement("sup"); sup.textContent = z.hoch; info.appendChild(sup); }
+      info.appendChild(document.createTextNode(" · " + new Date(e.o.t).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })));
+      t.appendChild(name); t.appendChild(info);
+      b.appendChild(c); b.appendChild(t);
+      b.addEventListener("click", function () {
+        if (window.matchMedia("(max-width: 599px)").matches) objekteZu();
+        zuObjekt(e.o.id);
+      });
+      liste.appendChild(b);
+    });
+  }
+  function objekteZu() { $("objekte").hidden = true; $("liste").setAttribute("aria-expanded", "false"); }
+  $("liste").addEventListener("click", function () {
+    if ($("objekte").hidden) { paletteZu(); objekteFuellen(); $("objekte").hidden = false; $("liste").setAttribute("aria-expanded", "true"); }
+    else objekteZu();
+  });
+  $("objektezu").addEventListener("click", objekteZu);
+
+  // ---- Flug und Zoom-Knoepfe -------------------------------------------------------
+  // Jeder Ortswechsel ist ein Flug (van Wijk/Nuij): beschleunigt, gleitet, bremst. Ist das Ziel weit, zoomt er erst
+  // heraus und dann hinein, sodass man sieht, wohin es geht. Die Zoomanzeige zeigt dabei rein/raus.
+  function zuObjekt(id) {
+    var r = rahmen().get(id);
+    if (!r) return;
+    uebersichtZu();
+    fliegeZu(M.kameraFuer(r.L, r.mx2, r.my2, r.ext, W, H, M.PASSEND));
+  }
+  function zoomKnopf(richtung) {
+    uebersichtZu();
+    var von = flugAktiv ? flugAktiv.ziel : cam;   // mehrfach druecken: vom Ziel des laufenden Flugs weiter
+    if (richtung < 0) { fliegeZu(M.zoomRaus(von, ZOOM_FAKTOR), true); return; }
+    var id = M.zielWaehlen(von, rahmen(), W, H);
+    fliegeZu(M.zoomRein(von, id ? rahmen().get(id) : null, W, H, ZOOM_FAKTOR), true);
+  }
+  $("zoomrein").addEventListener("click", function () { zoomKnopf(1); });
+  $("zoomraus").addEventListener("click", function () { zoomKnopf(-1); });
+
+  function fliegeZu(ziel, kurz) {
+    var start = performance.now(), vonCam = M.kopie(cam);
+    if (flugAktiv) { flugAktiv = null; }
+    var f = M.flug(vonCam, ziel, Math.min(W, H));
+    var ruhig = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var dauer = ruhig ? 0 : kurz ? Math.min(900, 380 + 160 * Math.sqrt(Math.max(0, f.weg)))
+                               : Math.min(2600, 450 + 240 * Math.sqrt(Math.max(0, f.weg)));
+    var flug = { ziel: ziel };
+    flugAktiv = flug;
+    var zAlt = M.stufe(vonCam), zoomEl = $("zoom");
+    function schritt(jetzt) {
+      if (flugAktiv !== flug) { zoomEl.classList.remove("rein", "raus"); return; }
+      var t = dauer ? Math.min(1, (jetzt - start) / dauer) : 1;
+      var e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      cam = f.bei(e); kamStand++;
+      var z = M.stufe(cam);
+      if (Math.abs(z - zAlt) > 1e-4) { zoomEl.classList.toggle("rein", z > zAlt); zoomEl.classList.toggle("raus", z < zAlt); }
+      zAlt = z;
+      zeichneBasis();
+      if (t < 1) requestAnimationFrame(schritt);
+      else { flugAktiv = null; cam = M.kopie(ziel); zoomEl.classList.remove("rein", "raus"); kameraGeaendert(); }
+    }
+    requestAnimationFrame(schritt);
+  }
+  function flugAbbrechen() { if (flugAktiv) { flugAktiv = null; $("zoom").classList.remove("rein", "raus"); kameraGeaendert(); } }
+
+  // ---- Start -----------------------------------------------------------------------
+  window.addEventListener("resize", groesse);
+  einstGeaendert();
+  paletteZu();
+  knoepfe();
+  groesse();
+  laden();
+  senden();
+  // fuer Tests und Messung (Playwright): nur lesend plus Flug und Zoom
+  window.__zeichnen = {
+    latenz: function () { return { handler: { p50: quantil(latenz.handler, 0.5), p95: quantil(latenz.handler, 0.95), n: latenz.handler.length },
+                                   frame: { p50: quantil(latenz.frame, 0.5), p95: quantil(latenz.frame, 0.95), n: latenz.frame.length } }; },
+    kamera: function () { return M.kameraText(cam); },
+    stufe: function () { return M.stufe(cam); },
+    anzahl: function () { return striche.size; },
+    schlange: function () { return API ? schlange.length : 0; },
+    fliegt: function () { return !!flugAktiv; },
+    zoome: function (f, px, py) { M.zoome(cam, f, px || 0, py || 0); kameraGeaendert(); },
+    ansicht: function () { return M.ansicht(cam, rahmen(), W, H, VORSCHAU_PX / 2 + 10).map(function (e) { return { id: e.id, x: e.x, y: e.y, gr: e.gr, drin: e.drin, klein: e.klein }; }); },
+    fliegeZuObjekt: function (i) { objekteFuellen(); var b = document.querySelectorAll(".objekt")[i]; if (b) b.click(); }
+  };
+})();
