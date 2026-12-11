@@ -82677,7 +82677,38 @@ tools/0nedraw/0nedraw-mathe.js
   }
   function zoomRaus(c, faktor) { var k = kopie(c); return zoome(k, 1 / (faktor || 4), 0, 0); }
 
+  // Zoom-Knopf gedrueckt halten: Tempo in Zoomstufen (log2) je Sekunde nach t Sekunden. Laeuft weich an (quadratisch
+  // bis HALTE_V0) und beschleunigt dann weich bis HALTE_VMAX, damit man fein anfangen und weit reisen kann.
+  var HALTE_V0 = 1.6, HALTE_VMAX = 7, HALTE_ANLAUF = 0.18, HALTE_BESCHL = 2.4, ZIEHEN = 0.7;
+  function glatt(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
+  function halteTempo(t) {
+    if (!(t > 0)) return 0;
+    var a = Math.min(1, t / HALTE_ANLAUF);
+    return HALTE_V0 * a * a + (HALTE_VMAX - HALTE_V0) * glatt((t - HALTE_ANLAUF) / HALTE_BESCHL);
+  }
+  // Ein Stueck Zoom um d Stufen (d < 0: heraus, um die Bildmitte). Hinein mit Zielobjekt: um das Objekt herum, und das
+  // Objekt wandert dabei sanft zur Bildmitte (nach 1/ZIEHEN Stufen halber Weg). Viele kleine Stuecke = ein grosses.
+  function zoomSchritt(c, r, d) {
+    var k = kopie(c);
+    if (!(d > 0) || !r) return zoome(k, pow2(d), 0, 0);
+    var b = objektBild(k, r);
+    if (!isFinite(b.x) || !isFinite(b.y)) return zoome(k, pow2(d), 0, 0);
+    zoome(k, pow2(d), b.x, b.y);
+    var a = 1 - pow2(-d * ZIEHEN);
+    return verschiebe(k, -b.x * a, -b.y * a);
+  }
+  // Kurzes Tippen: kleiner Schritt; waechst das Ziel dabei ueber PASSEND, wird es genau eingepasst.
+  function zoomTippen(c, r, d, W, H) {
+    var k = zoomSchritt(c, r, d);
+    if (r && d > 0) {
+      var m = PASSEND * Math.min(W, H);
+      if (objektBild(c, r).gr < m && objektBild(k, r).gr >= m) return kameraFuer(r.L, r.mx2, r.my2, r.ext, W, H, PASSEND);
+    }
+    return k;
+  }
+
   var M = {
+    halteTempo: halteTempo, zoomSchritt: zoomSchritt, zoomTippen: zoomTippen, HALTE_VMAX: HALTE_VMAX,
     rahmenAlle: rahmenAlle, objektBild: objektBild, randPunkt: randPunkt, ansicht: ansicht, zielWaehlen: zielWaehlen,
     zoomRein: zoomRein, zoomRaus: zoomRaus, KLEIN: KLEIN, PASSEND: PASSEND,
     S0: S0, FEIN: FEIN, BF: BF, BOX: BOX, FLOAT_GRENZE: FLOAT_GRENZE,
@@ -82722,7 +82753,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#e6e6e6;fon
 .zoom.raus::before{border-top:6px solid #d6d6d6}
 
 .zoomknoepfe{position:fixed;z-index:3;right:max(12px,env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:0;border-radius:10px;background:rgba(0,0,0,.72);border:1px solid #1c1c20;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-.zoomknoepfe .knopf{width:48px;height:48px}
+.zoomknoepfe .knopf{width:48px;height:48px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .zoomknoepfe .knopf+.knopf{border-top:1px solid #1c1c20;border-radius:0 0 9px 9px}
 .zoomknoepfe .knopf:first-child{border-radius:9px 9px 0 0}
 .schwebe{position:fixed;z-index:3;top:calc(56px + env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));background:rgba(0,0,0,.72);border:1px solid #1c1c20}
@@ -82795,7 +82826,9 @@ tools/0nedraw/0nedraw.js
   var STAPEL_ZEICHEN = 45000;           // eine Anfrage bleibt unter 64 kB
   var VORSCHAU_PX = 84;                 // vergroesserte Vorschau in der Objektansicht
   var MAX_VORSCHAUEN = 24;
-  var ZOOM_FAKTOR = 4;                  // je Druck auf + oder -
+  var TIPP_STUFEN = 0.6;                // kurzes Tippen auf + oder -: 2^0,6 = 1,5x
+  var HALTE_MS = 220;                   // laenger gedrueckt = Halten (stufenlos, beschleunigt)
+  var AUSLAUF_S = 0.15;                 // nach dem Loslassen gleitet der Zoom so lange weiter (weich abbremsen)
 
   // ---- Oberflaeche (baut sich selbst, damit jede Seite exakt dieselbe bekommt) -------
   var ICON = {
@@ -83543,22 +83576,76 @@ tools/0nedraw/0nedraw.js
     uebersichtZu();
     fliegeZu(M.kameraFuer(r.L, r.mx2, r.my2, r.ext, W, H, M.PASSEND));
   }
+  // Tastatur (+/-, Enter auf dem Knopf): ein kleiner Schritt; mehrfach: vom Ziel des laufenden Flugs weiter.
   function zoomKnopf(richtung) {
     uebersichtZu();
-    var von = flugAktiv ? flugAktiv.ziel : cam;   // mehrfach druecken: vom Ziel des laufenden Flugs weiter
-    if (richtung < 0) { fliegeZu(M.zoomRaus(von, ZOOM_FAKTOR), true); return; }
-    var id = M.zielWaehlen(von, rahmen(), W, H);
-    fliegeZu(M.zoomRein(von, id ? rahmen().get(id) : null, W, H, ZOOM_FAKTOR), true);
+    var von = flugAktiv ? flugAktiv.ziel : cam;
+    var id = richtung > 0 ? M.zielWaehlen(von, rahmen(), W, H) : null;
+    fliegeZu(M.zoomTippen(von, id ? rahmen().get(id) : null, richtung * TIPP_STUFEN, W, H), true);
   }
-  $("zoomrein").addEventListener("click", function () { zoomKnopf(1); });
-  $("zoomraus").addEventListener("click", function () { zoomKnopf(-1); });
+  // Knopf gedrueckt: sofort stufenlos zoomen, weich anlaufend und beschleunigend (rAF, zeitbasiert). Kurz getippt:
+  // der Schritt wird auf TIPP_STUFEN vervollstaendigt. Losgelassen: gleitet weich aus. Hinein zielt auf das naechste
+  // Objekt; ist es gross genug, auf das naechste kleinere darin (oder die Bildmitte).
+  var halten = null;
+  function halteZiel(h, jetzt) {
+    if (h.richtung < 0) return null;
+    var R = rahmen(), r = h.ziel && R.get(h.ziel);
+    if (r && M.objektBild(cam, r).gr < M.PASSEND * Math.min(W, H)) return r;
+    if (jetzt - h.gesucht < 250) return null;   // ohne Ziel nur viermal je Sekunde neu suchen
+    h.gesucht = jetzt; h.ziel = M.zielWaehlen(cam, R, W, H);
+    return h.ziel ? R.get(h.ziel) : null;
+  }
+  function halteStart(richtung, pointerId) {
+    uebersichtZu();
+    flugAktiv = null;
+    var jetzt = performance.now();
+    var h = { richtung: richtung, id: pointerId, t0: jetzt, letzt: jetzt, weg: 0, v: 0, ziel: null, gesucht: -1e9 };
+    halten = h;
+    var zoomEl = $("zoom");
+    zoomEl.classList.toggle("rein", richtung > 0); zoomEl.classList.toggle("raus", richtung < 0);
+    function schritt(t) {
+      if (halten !== h) return;
+      var dt = Math.min(0.05, Math.max(0, t - h.letzt) / 1000); h.letzt = t;
+      h.v = M.halteTempo((t - h.t0) / 1000);
+      zoomEl.classList.add(h.richtung > 0 ? "rein" : "raus");
+      var d = h.v * dt;
+      if (d > 0) { cam = M.zoomSchritt(cam, halteZiel(h, t), h.richtung * d); h.weg += d; kamStand++; zeichneBasis(); }
+      requestAnimationFrame(schritt);
+    }
+    requestAnimationFrame(schritt);
+  }
+  function halteEnde() {
+    var h = halten;
+    if (!h) return;
+    halten = null;
+    var jetzt = performance.now(), r = halteZiel(h, jetzt), v = Math.max(h.v, 0.05), ziel;
+    if (jetzt - h.t0 < HALTE_MS) ziel = M.zoomTippen(cam, r, h.richtung * Math.max(0, TIPP_STUFEN - h.weg), W, H);
+    else ziel = M.zoomSchritt(cam, r, h.richtung * h.v * AUSLAUF_S);
+    var rest = Math.abs(M.stufe(ziel) - M.stufe(cam));
+    // Auslauf mit Anfangstempo = letztes Haltetempo: x(t) = rest * (1 - (1 - t)^2) hat Anfangstempo 2 * rest / dauer
+    fliegeZu(ziel, true, { dauer: Math.max(140, Math.min(420, 2000 * rest / v)), auslauf: true });
+  }
+  [["zoomrein", 1], ["zoomraus", -1]].forEach(function (a) {
+    var b = $(a[0]), richtung = a[1];
+    b.addEventListener("pointerdown", function (e) {
+      if (e.button > 0 || halten) return;
+      e.preventDefault();
+      b.setPointerCapture(e.pointerId);
+      halteStart(richtung, e.pointerId);
+    });
+    ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (typ) {
+      b.addEventListener(typ, function (e) { if (halten && halten.id === e.pointerId) halteEnde(); });
+    });
+    b.addEventListener("click", function (e) { if (e.detail === 0) zoomKnopf(richtung); });   // nur Tastatur
+    b.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  });
 
-  function fliegeZu(ziel, kurz) {
+  function fliegeZu(ziel, kurz, wie) {
     var start = performance.now(), vonCam = M.kopie(cam);
     if (flugAktiv) { flugAktiv = null; }
     var f = M.flug(vonCam, ziel, Math.min(W, H));
     var ruhig = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    var dauer = ruhig ? 0 : kurz ? Math.min(900, 380 + 160 * Math.sqrt(Math.max(0, f.weg)))
+    var dauer = ruhig ? 0 : wie && wie.dauer ? wie.dauer : kurz ? Math.min(900, 380 + 160 * Math.sqrt(Math.max(0, f.weg)))
                                : Math.min(2600, 450 + 240 * Math.sqrt(Math.max(0, f.weg)));
     var flug = { ziel: ziel };
     flugAktiv = flug;
@@ -83566,7 +83653,7 @@ tools/0nedraw/0nedraw.js
     function schritt(jetzt) {
       if (flugAktiv !== flug) { zoomEl.classList.remove("rein", "raus"); return; }
       var t = dauer ? Math.min(1, (jetzt - start) / dauer) : 1;
-      var e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      var e = wie && wie.auslauf ? 1 - (1 - t) * (1 - t) : t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
       cam = f.bei(e); kamStand++;
       var z = M.stufe(cam);
       if (Math.abs(z - zAlt) > 1e-4) { zoomEl.classList.toggle("rein", z > zAlt); zoomEl.classList.toggle("raus", z < zAlt); }

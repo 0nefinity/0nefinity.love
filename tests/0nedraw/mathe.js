@@ -255,5 +255,42 @@ test("Kurve: geht durch jeden Punkt, Live-Bild = Endbild, Kreis ohne Ecken", fun
   });
 });
 
+test("Halten: Tempo laeuft weich an, beschleunigt, bleibt begrenzt", function () {
+  pruefe(M.halteTempo(0) === 0, "Start bei 0");
+  var alt = 0, sprung = 0;
+  for (var t = 0.005; t < 5; t += 0.005) {
+    var v = M.halteTempo(t);
+    pruefe(v >= alt - 1e-12, "steigt monoton bei " + t);
+    sprung = Math.max(sprung, v - alt); alt = v;
+  }
+  pruefe(sprung < 0.1, "kein Sprung je 5 ms: " + sprung);
+  pruefe(M.halteTempo(0.1) < 1, "am Anfang fein: " + M.halteTempo(0.1));
+  nah(M.halteTempo(10), M.HALTE_VMAX, 1e-9, "Hoechsttempo");
+});
+test("Zoom-Schritt: Stuecke ergeben das Ganze, Ziel wandert zur Mitte", function () {
+  var W2 = 1280, H2 = 800, c = M.kamera(0, 0n, 0n, 0.5, 0.5, 300);
+  var R = M.rahmenAlle([objektStrich(c, "o", 200, -100, 4, 1)]), r = R.get("o");
+  var b0 = M.objektBild(c, r), k = c;
+  for (var i = 0; i < 100; i++) k = M.zoomSchritt(k, r, 0.01);
+  var g = M.zoomSchritt(c, r, 1), bk = M.objektBild(k, r), bg = M.objektBild(g, r);
+  nah(M.stufe(k) - M.stufe(c), 1, 1e-9, "100 x 0,01 = 1 Stufe");
+  nah(bk.x, bg.x, 1e-6, "Stuecke = Ganzes x"); nah(bk.y, bg.y, 1e-6, "Stuecke = Ganzes y");
+  nah(bk.x, b0.x * Math.pow(2, -0.7), 1e-6, "Ziel ruckt nach Plan zur Mitte");
+  pruefe(Math.abs(bk.gr - 2 * b0.gr) < 1e-6, "Ziel doppelt so gross");
+  var raus = M.zoomSchritt(c, r, -1);
+  nah(M.stufe(raus) - M.stufe(c), -1, 1e-12, "raus 1 Stufe um die Mitte");
+  nah(M.objektBild(raus, r).x, b0.x / 2, 1e-6, "raus: um die Bildmitte");
+  // Tippen passt ein, wenn das Ziel zu gross wuerde
+  var nahC = M.kopie(c); M.zoome(nahC, 0.6 * H2 / b0.gr * 0.9, b0.x, b0.y);
+  var tp = M.zoomTippen(nahC, r, 0.6, W2, H2), bt = M.objektBild(tp, r);
+  nah(bt.gr, 0.6 * H2, 1e-6, "Tippen passt ein"); nah(bt.x, 0, 1e-6, "eingepasst mittig");
+  // in 10^100 Tiefe
+  var tief = M.kopie(c); M.zoome(tief, Math.pow(2, 333), 0, 0);
+  var T = M.rahmenAlle([objektStrich(tief, "t", 30, 30, 8, 1)]), kt = tief;
+  for (i = 0; i < 50; i++) kt = M.zoomSchritt(kt, T.get("t"), 0.02);
+  nah(M.stufe(kt) - M.stufe(tief), 1, 1e-9, "tief: 1 Stufe");
+  pruefe(Math.abs(M.objektBild(kt, T.get("t")).x) < Math.abs(M.objektBild(tief, T.get("t")).x), "tief: Ziel naeher zur Mitte");
+});
+
 console.log(JSON.stringify({ faelle: faelle, fehler: fehler }));
 process.exit(fehler ? 1 : 0);
