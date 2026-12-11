@@ -1114,8 +1114,8 @@
   /* ---------- draw tool (freehand -> pfad block) ---------- */
 
   var DRAW_MIN_STEP_PX = 2.5; // css px between recorded stroke points
-  var DRAW_TOL_PX = 0.4;      // RDP decimation tolerance (css px): shape stays as drawn
-  var DRAW_MAX_PTS = 400;     // control point cap after decimation
+  var DRAW_TOL_PX = 0.15;     // RDP tolerance (css px), below visibility: the stroke stays as drawn
+  var DRAW_MAX_PTS = 3000;    // control point cap after decimation
 
   // Ramer-Douglas-Peucker on a flat [x,y,...] list (iterative, order kept)
   // pw/pwOut (optional): per-point pressure, filtered along with the points
@@ -1234,6 +1234,7 @@
     }
     var real = scene.add('pfad');
     real.params.rot = 0;
+    real.params.glaettung = 0; // Rohstrich: nichts wird nachträglich geglättet
     block = real;
     block.params.pts = dec;
     block.params.pw = decPw ? decPw.map(function (v) { return Math.round(v * 20) / 20; }) : [];
