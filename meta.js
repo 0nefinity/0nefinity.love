@@ -19,10 +19,10 @@ function resolveTabLabel() {
             }
         }
         if (!label) label = sessionStorage.getItem('tabLabel');
-        return label || location.hostname;
+        return label || location.hostname.replace(/^www\./, '');
     } catch (err) {
         console.error('meta.js: Tab-Label nicht aus sessionStorage lesbar/schreibbar', err);
-        return label || location.hostname;
+        return label || location.hostname.replace(/^www\./, '');
     }
 }
 function tabPath() {
