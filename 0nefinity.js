@@ -301,7 +301,10 @@ canvas {
     interactionLayer.addEventListener('mouseleave', () => { interactionLayer.style.cursor = 'grab'; });
 
     // Klick aufs Symbol togglet Sichtbarkeit der Controls-Leiste (Drag/Zoom > 5px = kein Toggle)
-    let panelHiddenByTap = window.innerWidth <= 768; // Mobil startet das Panel versteckt
+    // Startseite (Tim, 2026-12-11): beim Start nur Symbol und Text, Panel erst per Klick aufs Symbol.
+    // Andere Seiten mit diesem Skript wie bisher: mobil versteckt, Desktop offen.
+    const isStartPage = /^\/(index(\.html)?)?$/.test(location.pathname);
+    let panelHiddenByTap = isStartPage || window.innerWidth <= 768;
     let panelHiddenByScroll = false;
     let panelOpenOnShow = false;
     let settingsPanel = null;
