@@ -349,6 +349,41 @@
     typeSections.push({ type: def.type, def: def, entries: entries });
   }
 
+  // 0nedraw als Vollflaeche ueber der Leinwand: Dateien erst beim ersten Klick laden, dieselbe Zeichnung wie /0nedraw.
+  var nulldraw = null, nulldrawLaedt = null;
+  function nulldrawLaden() {
+    if (window.Nulldraw) return Promise.resolve();
+    if (nulldrawLaedt) return nulldrawLaedt;
+    document.body.dataset.nulldraw = 'manuell';   // kein Selbststart von 0nedraw auf dieser Seite
+    function datei(tag, attr, url) {
+      return new Promise(function (ok, fehler) {
+        var el = document.createElement(tag);
+        if (tag === 'link') el.rel = 'stylesheet';
+        el[attr] = url;
+        el.onload = ok;
+        el.onerror = function () { fehler(new Error(url + ' nicht geladen')); };
+        document.head.appendChild(el);
+      });
+    }
+    nulldrawLaedt = Promise.all([
+      datei('link', 'href', '/tools/0nedraw/0nedraw.css'),
+      datei('script', 'src', '/tools/0nedraw/0nedraw-mathe.js').then(function () {
+        return datei('script', 'src', '/tools/0nedraw/0nedraw.js');
+      })
+    ]).catch(function (e) { nulldrawLaedt = null; throw e; });
+    return nulldrawLaedt;
+  }
+  function nulldrawZu() { if (nulldraw) { nulldraw.unmount(); nulldraw = null; } }
+  function nulldrawUmschalten() {
+    if (nulldraw) { nulldrawZu(); return; }
+    nulldrawLaden().then(function () {
+      if (!nulldraw) nulldraw = window.Nulldraw.mount({ gast: true, schliessen: nulldrawZu });
+    }).catch(function (e) {
+      console.error('0necanvas: 0nedraw ' + e.message);
+      toast('0nedraw nicht geladen: ' + e.message, { action: 'Erneut', onAction: nulldrawUmschalten, ms: 8000 });
+    });
+  }
+
   function buildPanel() {
     if (!window.Controls || typeof Controls.createPanel !== 'function') {
       console.warn('0necanvas ui: tools/controls.js fehlt — kein Controls-Panel');
@@ -360,6 +395,9 @@
     // auf Mobile den zentrierten Drag-Griff ueberdecken (Buttons sind
     // rechts absolut positioniert, 40px breit)
     panel.addResetButton({ icon: '∅', title: 'Neu — Szene leeren', onClick: onNewScene });
+    // Tim, 11.12.2026: "0nedraw [...] als saubere API in 0necanvas verfügbar [...] über einen Zeichen-Button,
+    // der oben im Panel als kleiner Button stehen soll"
+    panel.addHeaderButton({ icon: '✎', title: '0nedraw', className: 'oc-nulldraw-btn', onClick: nulldrawUmschalten });
 
     // Status ueber dem Panel: Zoom / fps / Instanzen (Original-Overlay)
     panel.addMetricsOverlay('status', {

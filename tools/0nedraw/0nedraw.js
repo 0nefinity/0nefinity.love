@@ -1,15 +1,53 @@
 /* 0nedraw: ein Zeichenraum mit unendlichem Zoom. Eingabe, Darstellung, Speichern, Objektansicht, Zoom-Knoepfe.
-   Mathematik in 0nedraw-mathe.js. Die Seite, die das einbindet, liefert nur <body> mit optionalen data-Feldern:
+   Mathematik in 0nedraw-mathe.js (vorher laden), Aussehen in 0nedraw.css.
+
+   Eigene Seite: nur <body> mit optionalen data-Feldern, 0nedraw startet dann selbst (= Nulldraw.mount mit diesen Werten):
      data-api       Pfad eines Aenderungsprotokolls (GET <api>/daten, POST <api>/aendern); ohne: nur im Browser gespeichert
      data-csrf      Token fuer POST, data-anmelden  Adresse bei 401 (bekommt die eigene Adresse angehaengt)
      data-zurueck   Ziel des Zurueck-Pfeils (ohne: kein Pfeil)
+     data-nulldraw="manuell"  kein Selbststart
+
+   API (fuer andere Seiten, z. B. 0necanvas):
+     var z = Nulldraw.mount({            alle Felder optional
+       api, csrf, anmelden, zurueck,     wie oben
+       schliessen: function () {},       zeigt den Pfeil als Knopf, der das aufruft (statt Link auf zurueck)
+       speicher: "name",                 eigener Raum im localStorage (ohne: derselbe wie die Seite /0nedraw)
+       adresse: false,                   Kamera in #k= der Adresse schreiben/lesen (Standard: nur beim Selbststart)
+       gast: true                        als Vollflaeche ueber einer fremden Seite (setzt html.nulldraw-gast, faengt Tasten)
+     });
+     z.on("geladen" | "strich" | "kamera", function (daten) {})   geladen: {anzahl}; strich: {anzahl}; kamera: {kamera}
+     z.anzahl(); z.unmount();           unmount baut alles ab (DOM, Listener, Uhren, Animationen); gespeichert ist schon
+     Nulldraw.aktiv()                   laufende Instanz oder null (es laeuft hoechstens eine)
+
    Aufbau dieser Datei: Einstellungen, Oberflaeche, Zustand, Darstellung, Stift/Finger/Maus, Rueckgaengig, Speichern,
-   Farbe, Objektansicht, Objektliste, Flug und Zoom-Knoepfe, Start. */
+   Farbe, Objektansicht, Objektliste, Flug und Zoom-Knoepfe, Start, API. */
 (function () {
   "use strict";
   var M = window.ZeichnenMathe;
-  var $ = function (i) { return document.getElementById(i); };
-  var KONF = document.body.dataset;
+  var aktiv = null;
+
+  function erzeugen(KONF) {
+  KONF = KONF || {};
+  var lebt = true, gast = !!KONF.gast, adresse = KONF.adresse === true;
+  var PRAEFIX = KONF.speicher ? "0nedraw[" + KONF.speicher + "]:" : "";
+  var huelle = null;
+  var $ = function (i) { return huelle.querySelector("#" + i); };
+  // Alles, was ausserhalb der eigenen Huelle haengt, laeuft ueber diese Sammler, damit unmount es restlos abbaut.
+  var lauscher = [], uhren = new Set(), hoerer = {};
+  function an(ziel, typ, fn, opt) { ziel.addEventListener(typ, fn, opt); lauscher.push([ziel, typ, fn, opt]); }
+  function setTimeout(fn, ms) {
+    var id = window.setTimeout(function () { uhren.delete(id); if (lebt) fn(); }, ms);
+    uhren.add(id); return id;
+  }
+  function clearTimeout(id) { uhren.delete(id); window.clearTimeout(id); }
+  function requestAnimationFrame(fn) { return window.requestAnimationFrame(function (t) { if (lebt) fn(t); }); }
+  function melde(name, daten) {
+    (hoerer[name] || []).forEach(function (fn) {
+      try { fn(daten); } catch (e) { console.error("0nedraw " + name + "-Hoerer: " + e.message); }
+    });
+  }
+  // Tastenkuerzel greifen, wenn nichts Eigenes den Fokus hat (Seite: body; als Gast: die Huelle)
+  function frei(e) { return e.target === document.body || e.target === huelle; }
 
   // ---- Einstellungen (zum Anpassen auf Zuruf) --------------------------------------
   var FARBEN = ["#e8e6e3", "#8ab4f8", "#81c995", "#fdd663", "#f28b82", "#c58af9"];
@@ -41,7 +79,8 @@
     return '<button class="knopf" id="' + id + '" type="button" aria-label="' + label + '"' + (extra || "") + ">" + svg(icon) + "</button>";
   }
   function oberflaeche() {
-    var z = KONF.zurueck ? '<a class="knopf" id="zurueck" href="' + encodeURI(KONF.zurueck) + '" aria-label="Zurück">' + svg("zurueck") + "</a>" : "";
+    var z = KONF.schliessen ? '<button class="knopf" id="zurueck" type="button" aria-label="Zurück">' + svg("zurueck") + "</button>"
+          : KONF.zurueck ? '<a class="knopf" id="zurueck" href="' + encodeURI(KONF.zurueck) + '" aria-label="Zurück">' + svg("zurueck") + "</a>" : "";
     var html =
       '<canvas id="basis"></canvas><canvas id="live"></canvas><canvas id="vorschau"></canvas>' +
       '<div class="uebersicht" id="uebersicht" hidden><svg class="faeden" id="faeden" aria-hidden="true"></svg></div>' +
@@ -58,9 +97,12 @@
         knopfHtml("objektezu", "Objekte schließen", "zu") + '</div><div class="objektliste" id="objektliste"></div></aside>' +
       '<div class="meldung" id="meldung" role="status" hidden><span id="meldungtext"></span><button type="button" id="meldungknopf"></button></div>' +
       '<div class="mess" id="mess" hidden></div>';
-    var huelle = document.createElement("div");
+    huelle = document.createElement("div");
     huelle.className = "nulldraw"; huelle.innerHTML = html;
+    if (gast) { huelle.tabIndex = -1; document.documentElement.classList.add("nulldraw-gast"); }
     document.body.appendChild(huelle);
+    if (KONF.schliessen) $("zurueck").addEventListener("click", function () { KONF.schliessen(); });
+    if (gast) huelle.focus({ preventScroll: true });
   }
   oberflaeche();
 
@@ -82,15 +124,15 @@
   var latenz = { handler: [], frame: [] };
 
   function lesenLokal(k, standard) {
-    try { var v = JSON.parse(localStorage.getItem(k) || "null"); return v == null ? standard : v; }
+    try { var v = JSON.parse(localStorage.getItem(PRAEFIX + k) || "null"); return v == null ? standard : v; }
     catch (e) { console.error("localStorage " + k + " unlesbar: " + e.message); return standard; }
   }
   function schreibenLokal(k, v) {
-    try { localStorage.setItem(k, JSON.stringify(v)); return true; }
+    try { localStorage.setItem(PRAEFIX + k, JSON.stringify(v)); return true; }
     catch (e) { zeigeMeldung("Lokales Zwischenspeichern fehlgeschlagen: " + e.message, null); return false; }
   }
   function startKamera() {
-    var h = location.hash.match(/k=([^&]+)/);
+    var h = adresse && location.hash.match(/k=([^&]+)/);
     var c = h && M.kameraAusText(decodeURIComponent(h[1]));
     if (c) return c;
     c = M.kameraAusText(lesenLokal("zeichnen-kamera", ""));
@@ -164,8 +206,9 @@
     clearTimeout(hashUhr);
     hashUhr = setTimeout(function () {
       var t = M.kameraText(cam);
-      history.replaceState(null, "", location.pathname + location.search + "#k=" + encodeURIComponent(t));
+      if (adresse) history.replaceState(null, "", location.pathname + location.search + "#k=" + encodeURIComponent(t));
       schreibenLokal("zeichnen-kamera", t);
+      melde("kamera", { kamera: t });
     }, 250);
   }
 
@@ -383,18 +426,23 @@
   }, { passive: false });
 
   var leertaste = false;
-  document.addEventListener("keydown", function (e) {
+  // Als Gast in der Capture-Phase am window: die Gastgeber-Seite (z. B. 0necanvas mit eigenen Kuerzeln) sieht die Tasten nicht.
+  an(gast ? window : document, "keydown", function (e) {
+    if (gast) e.stopPropagation();
     var mod = e.ctrlKey || e.metaKey;
     if (mod && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); rueckgaengig(); }
     else if (mod && ((e.shiftKey && e.key.toLowerCase() === "z") || e.key.toLowerCase() === "y")) { e.preventDefault(); wiederholen(); }
-    else if (e.key === " " && !e.repeat && e.target === document.body) { leertaste = true; vorschau.classList.add("zieht"); }
-    else if (!mod && (e.key === "e" || e.key === "E") && e.target === document.body) radierModusSetzen(!radierModus);
-    else if (!mod && (e.key === "b" || e.key === "B" || e.key === "p" || e.key === "P") && e.target === document.body) radierModusSetzen(false);
+    else if (e.key === " " && !e.repeat && frei(e)) { leertaste = true; vorschau.classList.add("zieht"); }
+    else if (!mod && (e.key === "e" || e.key === "E") && frei(e)) radierModusSetzen(!radierModus);
+    else if (!mod && (e.key === "b" || e.key === "B" || e.key === "p" || e.key === "P") && frei(e)) radierModusSetzen(false);
     else if (e.key === "Escape") { paletteZu(); objekteZu(); uebersichtZu(); }
-    else if (!mod && (e.key === "+" || e.key === "=") && e.target === document.body) zoomKnopf(1);
-    else if (!mod && e.key === "-" && e.target === document.body) zoomKnopf(-1);
-  });
-  document.addEventListener("keyup", function (e) { if (e.key === " ") { leertaste = false; if (!zeiger.size) vorschau.classList.remove("zieht"); } });
+    else if (!mod && (e.key === "+" || e.key === "=") && frei(e)) zoomKnopf(1);
+    else if (!mod && e.key === "-" && frei(e)) zoomKnopf(-1);
+  }, gast);
+  an(gast ? window : document, "keyup", function (e) {
+    if (gast) e.stopPropagation();
+    if (e.key === " ") { leertaste = false; if (!zeiger.size) vorschau.classList.remove("zieht"); }
+  }, gast);
 
   // ---- Radierer --------------------------------------------------------------------
   // Wie in Zeichen-Apps ueblich: Radierer-Knopf, Radierende des Stifts oder Stift-Seitentaste (bei gedrueckter Taste).
@@ -477,8 +525,9 @@
     return M.vorbereiten({ id: d.id, o: d.o, L: d.L, ax: BigInt(d.ax), ay: BigInt(d.ay), w: d.w, c: d.c, p: d.p, t: d.t, z: d.z });
   }
   function aendern(op) {
-    if (!API) { protokoll.push(op); schreibenLokal("0nedraw-protokoll", protokoll); return; }
-    schlange.push(op); schreibenLokal("zeichnen-schlange", schlange); senden();
+    if (!API) { protokoll.push(op); schreibenLokal("0nedraw-protokoll", protokoll); }
+    else { schlange.push(op); schreibenLokal("zeichnen-schlange", schlange); senden(); }
+    if (op.op !== "objekt") melde("strich", { op: op.op, anzahl: striche.size });
   }
   function anmelden() {
     if (KONF.anmelden) location.href = KONF.anmelden + encodeURIComponent(location.pathname + location.hash);
@@ -512,7 +561,7 @@
       wiederUhr = setTimeout(senden, Math.min(30000, 1500 * Math.pow(2, fehlversuche - 1)));
     });
   }
-  window.addEventListener("online", senden);
+  an(window, "online", senden);
 
   var meldungArt = null;
   function zeigeMeldung(text, knopf, aktion, art) {
@@ -533,10 +582,13 @@
     });
   }
   function uebernehmen(neu) {
+    if (!lebt) return;
     striche.forEach(function (st, id) { if (!neu.has(id)) neu.set(id, st); });   // waehrend des Ladens gezeichnet
     striche = neu; stricheGeaendert();
-    document.body.dataset.geladen = "1";
+    huelle.dataset.geladen = "1";
+    if (!gast) document.body.dataset.geladen = "1";
     zeichneBasis();
+    melde("geladen", { anzahl: striche.size });
   }
   function laden() {
     if (!API) {
@@ -594,7 +646,7 @@
     if (auf) { paletteBauen(); $("palette").hidden = false; objekteZu(); uebersichtZu(); } else paletteZu();
     $("farbe").setAttribute("aria-expanded", String(auf));
   });
-  document.addEventListener("pointerdown", function (e) {
+  an(document, "pointerdown", function (e) {
     if (!$("palette").hidden && !$("palette").contains(e.target) && !$("farbe").contains(e.target)) {
       paletteZu();
       if (e.target === vorschau) { e.stopPropagation(); e.preventDefault(); }   // Tipp zum Schliessen malt keinen Punkt
@@ -861,7 +913,7 @@
   function flugAbbrechen() { if (flugAktiv) { flugAktiv = null; $("zoom").classList.remove("rein", "raus"); kameraGeaendert(); } }
 
   // ---- Start -----------------------------------------------------------------------
-  window.addEventListener("resize", groesse);
+  an(window, "resize", groesse);
   einstGeaendert();
   paletteZu();
   knoepfe();
@@ -869,7 +921,7 @@
   laden();
   senden();
   // fuer Tests und Messung (Playwright): nur lesend plus Flug und Zoom
-  window.__zeichnen = {
+  var testZugang = window.__zeichnen = {
     latenz: function () { return { handler: { p50: quantil(latenz.handler, 0.5), p95: quantil(latenz.handler, 0.95), n: latenz.handler.length },
                                    frame: { p50: quantil(latenz.frame, 0.5), p95: quantil(latenz.frame, 0.95), n: latenz.frame.length } }; },
     kamera: function () { return M.kameraText(cam); },
@@ -879,6 +931,39 @@
     fliegt: function () { return !!flugAktiv; },
     zoome: function (f, px, py) { M.zoome(cam, f, px || 0, py || 0); kameraGeaendert(); },
     ansicht: function () { return M.ansicht(cam, rahmen(), W, H, VORSCHAU_PX / 2 + 10).map(function (e) { return { id: e.id, x: e.x, y: e.y, gr: e.gr, drin: e.drin, klein: e.klein }; }); },
-    fliegeZuObjekt: function (i) { objekteFuellen(); var b = document.querySelectorAll(".objekt")[i]; if (b) b.click(); }
+    fliegeZuObjekt: function (i) { objekteFuellen(); var b = huelle.querySelectorAll(".objekt")[i]; if (b) b.click(); }
   };
+
+  // ---- API -------------------------------------------------------------------------
+  var instanz = {
+    on: function (name, fn) { (hoerer[name] = hoerer[name] || []).push(fn); return instanz; },
+    anzahl: function () { return striche.size; },
+    unmount: function () {
+      if (!lebt) return;
+      lebt = false; halten = null; flugAktiv = null; strich = null;
+      lauscher.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); });
+      lauscher = [];
+      uhren.forEach(function (id) { window.clearTimeout(id); }); uhren.clear();
+      huelle.remove();
+      if (gast) document.documentElement.classList.remove("nulldraw-gast");
+      if (window.__zeichnen === testZugang) delete window.__zeichnen;
+      hoerer = {};
+      if (aktiv === instanz) aktiv = null;
+    }
+  };
+  return instanz;
+  }
+
+  window.Nulldraw = {
+    mount: function (opts) {
+      if (aktiv) throw new Error("0nedraw laeuft schon (erst unmount)");
+      aktiv = erzeugen(opts);
+      return aktiv;
+    },
+    aktiv: function () { return aktiv; }
+  };
+  var d = document.body.dataset;
+  if (d.nulldraw !== "manuell") {
+    window.Nulldraw.mount({ api: d.api, csrf: d.csrf, anmelden: d.anmelden, zurueck: d.zurueck, adresse: true });
+  }
 })();

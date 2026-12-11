@@ -80265,6 +80265,41 @@ tools/0necanvas/ui.js
     typeSections.push({ type: def.type, def: def, entries: entries });
   }
 
+  // 0nedraw als Vollflaeche ueber der Leinwand: Dateien erst beim ersten Klick laden, dieselbe Zeichnung wie /0nedraw.
+  var nulldraw = null, nulldrawLaedt = null;
+  function nulldrawLaden() {
+    if (window.Nulldraw) return Promise.resolve();
+    if (nulldrawLaedt) return nulldrawLaedt;
+    document.body.dataset.nulldraw = 'manuell';   // kein Selbststart von 0nedraw auf dieser Seite
+    function datei(tag, attr, url) {
+      return new Promise(function (ok, fehler) {
+        var el = document.createElement(tag);
+        if (tag === 'link') el.rel = 'stylesheet';
+        el[attr] = url;
+        el.onload = ok;
+        el.onerror = function () { fehler(new Error(url + ' nicht geladen')); };
+        document.head.appendChild(el);
+      });
+    }
+    nulldrawLaedt = Promise.all([
+      datei('link', 'href', '/tools/0nedraw/0nedraw.css'),
+      datei('script', 'src', '/tools/0nedraw/0nedraw-mathe.js').then(function () {
+        return datei('script', 'src', '/tools/0nedraw/0nedraw.js');
+      })
+    ]).catch(function (e) { nulldrawLaedt = null; throw e; });
+    return nulldrawLaedt;
+  }
+  function nulldrawZu() { if (nulldraw) { nulldraw.unmount(); nulldraw = null; } }
+  function nulldrawUmschalten() {
+    if (nulldraw) { nulldrawZu(); return; }
+    nulldrawLaden().then(function () {
+      if (!nulldraw) nulldraw = window.Nulldraw.mount({ gast: true, schliessen: nulldrawZu });
+    }).catch(function (e) {
+      console.error('0necanvas: 0nedraw ' + e.message);
+      toast('0nedraw nicht geladen: ' + e.message, { action: 'Erneut', onAction: nulldrawUmschalten, ms: 8000 });
+    });
+  }
+
   function buildPanel() {
     if (!window.Controls || typeof Controls.createPanel !== 'function') {
       console.warn('0necanvas ui: tools/controls.js fehlt — kein Controls-Panel');
@@ -80276,6 +80311,9 @@ tools/0necanvas/ui.js
     // auf Mobile den zentrierten Drag-Griff ueberdecken (Buttons sind
     // rechts absolut positioniert, 40px breit)
     panel.addResetButton({ icon: '∅', title: 'Neu — Szene leeren', onClick: onNewScene });
+    // Tim, 11.12.2026: "0nedraw [...] als saubere API in 0necanvas verfügbar [...] über einen Zeichen-Button,
+    // der oben im Panel als kleiner Button stehen soll"
+    panel.addHeaderButton({ icon: '✎', title: '0nedraw', className: 'oc-nulldraw-btn', onClick: nulldrawUmschalten });
 
     // Status ueber dem Panel: Zoom / fps / Instanzen (Original-Overlay)
     panel.addMetricsOverlay('status', {
@@ -82723,99 +82761,139 @@ tools/0nedraw/0nedraw-mathe.js
 --------------------
 
 tools/0nedraw/0nedraw.css
-/* 0nedraw: absolut schwarz, eine Leiste oben, Zoom-Knoepfe unten rechts. Alles in Weiss und Grau, Farbe nur in den Strichen. */
+/* 0nedraw: absolut schwarz, eine Leiste oben, Zoom-Knoepfe unten rechts. Alles in Weiss und Grau, Farbe nur in den Strichen.
+   Jede Regel haengt unter .nulldraw, damit 0nedraw als Gast in einer fremden Seite (html.nulldraw-gast) nichts dort umfaerbt. */
 .nulldraw,.nulldraw *{box-sizing:border-box}
-html{color-scheme:dark;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#e6e6e6;font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none}
+html.nulldraw-gast .nulldraw{position:fixed;inset:0;z-index:2147483000;background:#000;color:#e6e6e6;font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:left;letter-spacing:normal;color-scheme:dark;-webkit-tap-highlight-color:transparent;overscroll-behavior:none;outline:0}
+html:not(.nulldraw-gast){color-scheme:dark;-webkit-tap-highlight-color:transparent}
+html:not(.nulldraw-gast),html:not(.nulldraw-gast) body{margin:0;height:100%;overflow:hidden;background:#000;color:#e6e6e6;font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none}
 .nulldraw canvas{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;display:block;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-#basis,#live{pointer-events:none}
-#vorschau{cursor:crosshair}
-#vorschau.zieht{cursor:grabbing}
-#vorschau.radiert{cursor:cell}
-.knopf[aria-pressed="true"]{background:#1a1a1d;color:#fff;box-shadow:inset 0 -2px 0 #d6d6d6}
+.nulldraw #basis,.nulldraw #live{pointer-events:none}
+.nulldraw #vorschau{cursor:crosshair}
+.nulldraw #vorschau.zieht{cursor:grabbing}
+.nulldraw #vorschau.radiert{cursor:cell}
+.nulldraw .knopf[aria-pressed="true"]{background:#1a1a1d;color:#fff;box-shadow:inset 0 -2px 0 #d6d6d6}
 .nulldraw [hidden]{display:none!important}
 
-.leiste{position:fixed;top:0;left:0;right:0;z-index:3;display:flex;align-items:center;gap:2px;height:calc(48px + env(safe-area-inset-top));padding:env(safe-area-inset-top) max(4px,env(safe-area-inset-right)) 0 max(4px,env(safe-area-inset-left));background:rgba(0,0,0,.72);border-bottom:1px solid #141416;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-.knopf{display:inline-grid;place-items:center;width:44px;height:44px;flex:none;border:0;border-radius:8px;background:transparent;color:#d6d6d6;padding:0;font:inherit;text-decoration:none;cursor:pointer}
-.knopf svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.knopf:active{background:#1a1a1d}
-.knopf:disabled{color:#3e3e44;cursor:default}
-.knopf:disabled:active{background:transparent}
-.knopf[aria-expanded="true"]{background:#1a1a1d;color:#fff}
-.knopf:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
-@media (hover:hover){.knopf:not(:disabled):hover{background:#141417}}
-.farbpunkt{width:20px;height:20px;border-radius:50%;box-shadow:0 0 0 1px rgba(255,255,255,.18)}
-.zoom{flex:1;min-width:0;text-align:center;color:#9a9aa0;font-size:.875rem;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.zoom sup{font-size:.72em;margin-left:1px}
-/* waehrend eines Flugs: kleines Dreieck zeigt, ob es hinein (nach oben) oder hinaus (nach unten) geht */
-.zoom.rein::before,.zoom.raus::before{content:"";display:inline-block;width:0;height:0;margin:0 6px 1px 0;border-left:4px solid transparent;border-right:4px solid transparent;vertical-align:middle}
-.zoom.rein::before{border-bottom:6px solid #d6d6d6}
-.zoom.raus::before{border-top:6px solid #d6d6d6}
+.nulldraw .leiste{position:fixed;top:0;left:0;right:0;z-index:3;display:flex;align-items:center;gap:2px;height:calc(48px + env(safe-area-inset-top));padding:env(safe-area-inset-top) max(4px,env(safe-area-inset-right)) 0 max(4px,env(safe-area-inset-left));background:rgba(0,0,0,.72);border-bottom:1px solid #141416;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.nulldraw .knopf{display:inline-grid;place-items:center;width:44px;height:44px;flex:none;border:0;border-radius:8px;background:transparent;color:#d6d6d6;padding:0;font:inherit;text-decoration:none;cursor:pointer}
+.nulldraw .knopf svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.nulldraw .knopf:active{background:#1a1a1d}
+.nulldraw .knopf:disabled{color:#3e3e44;cursor:default}
+.nulldraw .knopf:disabled:active{background:transparent}
+.nulldraw .knopf[aria-expanded="true"]{background:#1a1a1d;color:#fff}
+.nulldraw .knopf:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
+@media (hover:hover){.nulldraw .knopf:not(:disabled):hover{background:#141417}}
+.nulldraw .farbpunkt{width:20px;height:20px;border-radius:50%;box-shadow:0 0 0 1px rgba(255,255,255,.18)}
+.nulldraw .zoom{flex:1;min-width:0;text-align:center;color:#9a9aa0;font-size:.875rem;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nulldraw .zoom sup{font-size:.72em;margin-left:1px}/* waehrend eines Flugs: kleines Dreieck zeigt, ob es hinein (nach oben) oder hinaus (nach unten) geht */
 
-.zoomknoepfe{position:fixed;z-index:3;right:max(12px,env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:0;border-radius:10px;background:rgba(0,0,0,.72);border:1px solid #1c1c20;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-.zoomknoepfe .knopf{width:48px;height:48px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.zoomknoepfe .knopf+.knopf{border-top:1px solid #1c1c20;border-radius:0 0 9px 9px}
-.zoomknoepfe .knopf:first-child{border-radius:9px 9px 0 0}
-.schwebe{position:fixed;z-index:3;top:calc(56px + env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));background:rgba(0,0,0,.72);border:1px solid #1c1c20}
+.nulldraw .zoom.rein::before,.nulldraw .zoom.raus::before{content:"";display:inline-block;width:0;height:0;margin:0 6px 1px 0;border-left:4px solid transparent;border-right:4px solid transparent;vertical-align:middle}
+.nulldraw .zoom.rein::before{border-bottom:6px solid #d6d6d6}
+.nulldraw .zoom.raus::before{border-top:6px solid #d6d6d6}
 
-.uebersicht{position:fixed;inset:0;z-index:2;pointer-events:none}
-.faeden{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
-.faeden line{stroke:rgba(255,255,255,.55);stroke-width:1}
-.faeden .spitze{fill:rgba(255,255,255,.75)}
-.ring{position:absolute;padding:0;border:1.5px solid rgba(255,255,255,.85);border-radius:50%;background:transparent;pointer-events:auto;cursor:pointer;animation:auf .18s ease-out}
-.ring.gross{border-width:1px;border-color:rgba(255,255,255,.28);border-style:dashed}
-.ring:focus-visible,.karte:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}
-.karte{position:absolute;padding:0;border:1px solid rgba(255,255,255,.55);border-radius:10px;background:#000;pointer-events:auto;cursor:pointer;overflow:hidden;animation:auf .18s ease-out}
-.karte.draussen{border-color:rgba(255,255,255,.3)}
-.karte img{display:block;width:100%;height:100%;pointer-events:none}
-@media (hover:hover){.karte:hover{border-color:#fff}.ring:hover{border-color:#fff}}
+.nulldraw .zoomknoepfe{position:fixed;z-index:3;right:max(12px,env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:0;border-radius:10px;background:rgba(0,0,0,.72);border:1px solid #1c1c20;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.nulldraw .zoomknoepfe .knopf{width:48px;height:48px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.nulldraw .zoomknoepfe .knopf+.knopf{border-top:1px solid #1c1c20;border-radius:0 0 9px 9px}
+.nulldraw .zoomknoepfe .knopf:first-child{border-radius:9px 9px 0 0}
+.nulldraw .schwebe{position:fixed;z-index:3;top:calc(56px + env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));background:rgba(0,0,0,.72);border:1px solid #1c1c20}
+
+.nulldraw .uebersicht{position:fixed;inset:0;z-index:2;pointer-events:none}
+.nulldraw .faeden{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.nulldraw .faeden line{stroke:rgba(255,255,255,.55);stroke-width:1}
+.nulldraw .faeden .spitze{fill:rgba(255,255,255,.75)}
+.nulldraw .ring{position:absolute;padding:0;border:1.5px solid rgba(255,255,255,.85);border-radius:50%;background:transparent;pointer-events:auto;cursor:pointer;animation:auf .18s ease-out}
+.nulldraw .ring.gross{border-width:1px;border-color:rgba(255,255,255,.28);border-style:dashed}
+.nulldraw .ring:focus-visible,.nulldraw .karte:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}
+.nulldraw .karte{position:absolute;padding:0;border:1px solid rgba(255,255,255,.55);border-radius:10px;background:#000;pointer-events:auto;cursor:pointer;overflow:hidden;animation:auf .18s ease-out}
+.nulldraw .karte.draussen{border-color:rgba(255,255,255,.3)}
+.nulldraw .karte img{display:block;width:100%;height:100%;pointer-events:none}
+@media (hover:hover){.nulldraw .karte:hover{border-color:#fff}.nulldraw .ring:hover{border-color:#fff}}
 @keyframes auf{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
 
-.pop{position:fixed;z-index:4;top:calc(52px + env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));padding:8px;border-radius:8px;background:#0b0b0c;border:1px solid #1f1f23;box-shadow:0 8px 24px rgba(0,0,0,.6);display:grid;grid-template-columns:repeat(6,44px);gap:0}
-.wahl{width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;padding:0;cursor:pointer}
-.wahl:active{background:#1a1a1e}
-.wahl:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
-.wahl .punkt{width:22px;height:22px;border-radius:50%;box-shadow:0 0 0 1px rgba(255,255,255,.15)}
-.wahl[aria-checked="true"] .punkt{box-shadow:0 0 0 2px #000,0 0 0 4px #d6d6d6}
-.wahl .linie{display:block;width:24px;border-radius:4px;background:#d6d6d6}
-.wahl[aria-checked="true"]{background:#1a1a1e}
-.trenner{grid-column:1/-1;height:1px;background:#1f1f23;margin:6px 2px}
+.nulldraw .pop{position:fixed;z-index:4;top:calc(52px + env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));padding:8px;border-radius:8px;background:#0b0b0c;border:1px solid #1f1f23;box-shadow:0 8px 24px rgba(0,0,0,.6);display:grid;grid-template-columns:repeat(6,44px);gap:0}
+.nulldraw .wahl{width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;padding:0;cursor:pointer}
+.nulldraw .wahl:active{background:#1a1a1e}
+.nulldraw .wahl:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
+.nulldraw .wahl .punkt{width:22px;height:22px;border-radius:50%;box-shadow:0 0 0 1px rgba(255,255,255,.15)}
+.nulldraw .wahl[aria-checked="true"] .punkt{box-shadow:0 0 0 2px #000,0 0 0 4px #d6d6d6}
+.nulldraw .wahl .linie{display:block;width:24px;border-radius:4px;background:#d6d6d6}
+.nulldraw .wahl[aria-checked="true"]{background:#1a1a1e}
+.nulldraw .trenner{grid-column:1/-1;height:1px;background:#1f1f23;margin:6px 2px}
 
-.objekte{position:fixed;z-index:4;top:calc(48px + env(safe-area-inset-top));right:0;bottom:0;width:min(340px,100vw);display:flex;flex-direction:column;background:#070708;border-left:1px solid #17171a}
-.objektkopf{display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 4px 0 14px;color:#9a9aa0;font-size:.8125rem;letter-spacing:.06em;text-transform:uppercase;flex:none}
-.objektliste{overflow-y:auto;flex:1;padding:0 6px calc(8px + env(safe-area-inset-bottom))}
-.objekt{display:grid;grid-template-columns:64px 1fr;align-items:center;gap:12px;width:100%;min-height:72px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.objekt:active{background:#151518}
-.objekt:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
-@media (hover:hover){.objekt:hover{background:#111113}}
+.nulldraw .objekte{position:fixed;z-index:4;top:calc(48px + env(safe-area-inset-top));right:0;bottom:0;width:min(340px,100vw);display:flex;flex-direction:column;background:#070708;border-left:1px solid #17171a}
+.nulldraw .objektkopf{display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 4px 0 14px;color:#9a9aa0;font-size:.8125rem;letter-spacing:.06em;text-transform:uppercase;flex:none}
+.nulldraw .objektliste{overflow-y:auto;flex:1;padding:0 6px calc(8px + env(safe-area-inset-bottom))}
+.nulldraw .objekt{display:grid;grid-template-columns:64px 1fr;align-items:center;gap:12px;width:100%;min-height:72px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.nulldraw .objekt:active{background:#151518}
+.nulldraw .objekt:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
+@media (hover:hover){.nulldraw .objekt:hover{background:#111113}}
 .nulldraw .objekt canvas{position:static;width:64px;height:64px;border-radius:6px;background:#000;border:1px solid #1a1a1d;pointer-events:none}
-.objekt .name{display:block;color:#e6e6e6}
-.objekt .info{display:block;color:#8a8a90;font-size:.8125rem;font-variant-numeric:tabular-nums}
-.leer{padding:20px 14px}
+.nulldraw .objekt .name{display:block;color:#e6e6e6}
+.nulldraw .objekt .info{display:block;color:#8a8a90;font-size:.8125rem;font-variant-numeric:tabular-nums}
+.nulldraw .leer{padding:20px 14px}
 @media (max-width:599px){
-  .objekte{top:auto;left:0;width:100%;height:56vh;height:56dvh;border-left:0;border-top:1px solid #17171a;border-radius:10px 10px 0 0}
+  .nulldraw .objekte{top:auto;left:0;width:100%;height:56vh;height:56dvh;border-left:0;border-top:1px solid #17171a;border-radius:10px 10px 0 0}
 }
 
-.meldung{position:fixed;z-index:5;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;align-items:center;gap:6px;max-width:calc(100vw - 24px);padding:4px 4px 4px 14px;border-radius:8px;background:#141416;border:1px solid #2a2a30;color:#e6e6e6;font-size:.875rem}
-.meldung button{min-height:40px;padding:0 12px;border:0;border-radius:6px;background:#26262c;color:#e6e6e6;font:inherit;cursor:pointer}
-.meldung button:active{background:#33333a}
-.mess{position:fixed;z-index:3;left:8px;bottom:calc(8px + env(safe-area-inset-bottom));padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.85);color:#9a9aa0;font:12px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums;pointer-events:none;white-space:pre}
+.nulldraw .meldung{position:fixed;z-index:5;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;align-items:center;gap:6px;max-width:calc(100vw - 24px);padding:4px 4px 4px 14px;border-radius:8px;background:#141416;border:1px solid #2a2a30;color:#e6e6e6;font-size:.875rem}
+.nulldraw .meldung button{min-height:40px;padding:0 12px;border:0;border-radius:6px;background:#26262c;color:#e6e6e6;font:inherit;cursor:pointer}
+.nulldraw .meldung button:active{background:#33333a}
+.nulldraw .mess{position:fixed;z-index:3;left:8px;bottom:calc(8px + env(safe-area-inset-bottom));padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.85);color:#9a9aa0;font:12px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums;pointer-events:none;white-space:pre}
 @media (prefers-reduced-motion:reduce){.nulldraw *{transition:none!important;animation:none!important}}
 --------------------
 
 tools/0nedraw/0nedraw.js
 /* 0nedraw: ein Zeichenraum mit unendlichem Zoom. Eingabe, Darstellung, Speichern, Objektansicht, Zoom-Knoepfe.
-   Mathematik in 0nedraw-mathe.js. Die Seite, die das einbindet, liefert nur <body> mit optionalen data-Feldern:
+   Mathematik in 0nedraw-mathe.js (vorher laden), Aussehen in 0nedraw.css.
+
+   Eigene Seite: nur <body> mit optionalen data-Feldern, 0nedraw startet dann selbst (= Nulldraw.mount mit diesen Werten):
      data-api       Pfad eines Aenderungsprotokolls (GET <api>/daten, POST <api>/aendern); ohne: nur im Browser gespeichert
      data-csrf      Token fuer POST, data-anmelden  Adresse bei 401 (bekommt die eigene Adresse angehaengt)
      data-zurueck   Ziel des Zurueck-Pfeils (ohne: kein Pfeil)
+     data-nulldraw="manuell"  kein Selbststart
+
+   API (fuer andere Seiten, z. B. 0necanvas):
+     var z = Nulldraw.mount({            alle Felder optional
+       api, csrf, anmelden, zurueck,     wie oben
+       schliessen: function () {},       zeigt den Pfeil als Knopf, der das aufruft (statt Link auf zurueck)
+       speicher: "name",                 eigener Raum im localStorage (ohne: derselbe wie die Seite /0nedraw)
+       adresse: false,                   Kamera in #k= der Adresse schreiben/lesen (Standard: nur beim Selbststart)
+       gast: true                        als Vollflaeche ueber einer fremden Seite (setzt html.nulldraw-gast, faengt Tasten)
+     });
+     z.on("geladen" | "strich" | "kamera", function (daten) {})   geladen: {anzahl}; strich: {anzahl}; kamera: {kamera}
+     z.anzahl(); z.unmount();           unmount baut alles ab (DOM, Listener, Uhren, Animationen); gespeichert ist schon
+     Nulldraw.aktiv()                   laufende Instanz oder null (es laeuft hoechstens eine)
+
    Aufbau dieser Datei: Einstellungen, Oberflaeche, Zustand, Darstellung, Stift/Finger/Maus, Rueckgaengig, Speichern,
-   Farbe, Objektansicht, Objektliste, Flug und Zoom-Knoepfe, Start. */
+   Farbe, Objektansicht, Objektliste, Flug und Zoom-Knoepfe, Start, API. */
 (function () {
   "use strict";
   var M = window.ZeichnenMathe;
-  var $ = function (i) { return document.getElementById(i); };
-  var KONF = document.body.dataset;
+  var aktiv = null;
+
+  function erzeugen(KONF) {
+  KONF = KONF || {};
+  var lebt = true, gast = !!KONF.gast, adresse = KONF.adresse === true;
+  var PRAEFIX = KONF.speicher ? "0nedraw[" + KONF.speicher + "]:" : "";
+  var huelle = null;
+  var $ = function (i) { return huelle.querySelector("#" + i); };
+  // Alles, was ausserhalb der eigenen Huelle haengt, laeuft ueber diese Sammler, damit unmount es restlos abbaut.
+  var lauscher = [], uhren = new Set(), hoerer = {};
+  function an(ziel, typ, fn, opt) { ziel.addEventListener(typ, fn, opt); lauscher.push([ziel, typ, fn, opt]); }
+  function setTimeout(fn, ms) {
+    var id = window.setTimeout(function () { uhren.delete(id); if (lebt) fn(); }, ms);
+    uhren.add(id); return id;
+  }
+  function clearTimeout(id) { uhren.delete(id); window.clearTimeout(id); }
+  function requestAnimationFrame(fn) { return window.requestAnimationFrame(function (t) { if (lebt) fn(t); }); }
+  function melde(name, daten) {
+    (hoerer[name] || []).forEach(function (fn) {
+      try { fn(daten); } catch (e) { console.error("0nedraw " + name + "-Hoerer: " + e.message); }
+    });
+  }
+  // Tastenkuerzel greifen, wenn nichts Eigenes den Fokus hat (Seite: body; als Gast: die Huelle)
+  function frei(e) { return e.target === document.body || e.target === huelle; }
 
   // ---- Einstellungen (zum Anpassen auf Zuruf) --------------------------------------
   var FARBEN = ["#e8e6e3", "#8ab4f8", "#81c995", "#fdd663", "#f28b82", "#c58af9"];
@@ -82847,7 +82925,8 @@ tools/0nedraw/0nedraw.js
     return '<button class="knopf" id="' + id + '" type="button" aria-label="' + label + '"' + (extra || "") + ">" + svg(icon) + "</button>";
   }
   function oberflaeche() {
-    var z = KONF.zurueck ? '<a class="knopf" id="zurueck" href="' + encodeURI(KONF.zurueck) + '" aria-label="Zurück">' + svg("zurueck") + "</a>" : "";
+    var z = KONF.schliessen ? '<button class="knopf" id="zurueck" type="button" aria-label="Zurück">' + svg("zurueck") + "</button>"
+          : KONF.zurueck ? '<a class="knopf" id="zurueck" href="' + encodeURI(KONF.zurueck) + '" aria-label="Zurück">' + svg("zurueck") + "</a>" : "";
     var html =
       '<canvas id="basis"></canvas><canvas id="live"></canvas><canvas id="vorschau"></canvas>' +
       '<div class="uebersicht" id="uebersicht" hidden><svg class="faeden" id="faeden" aria-hidden="true"></svg></div>' +
@@ -82864,9 +82943,12 @@ tools/0nedraw/0nedraw.js
         knopfHtml("objektezu", "Objekte schließen", "zu") + '</div><div class="objektliste" id="objektliste"></div></aside>' +
       '<div class="meldung" id="meldung" role="status" hidden><span id="meldungtext"></span><button type="button" id="meldungknopf"></button></div>' +
       '<div class="mess" id="mess" hidden></div>';
-    var huelle = document.createElement("div");
+    huelle = document.createElement("div");
     huelle.className = "nulldraw"; huelle.innerHTML = html;
+    if (gast) { huelle.tabIndex = -1; document.documentElement.classList.add("nulldraw-gast"); }
     document.body.appendChild(huelle);
+    if (KONF.schliessen) $("zurueck").addEventListener("click", function () { KONF.schliessen(); });
+    if (gast) huelle.focus({ preventScroll: true });
   }
   oberflaeche();
 
@@ -82888,15 +82970,15 @@ tools/0nedraw/0nedraw.js
   var latenz = { handler: [], frame: [] };
 
   function lesenLokal(k, standard) {
-    try { var v = JSON.parse(localStorage.getItem(k) || "null"); return v == null ? standard : v; }
+    try { var v = JSON.parse(localStorage.getItem(PRAEFIX + k) || "null"); return v == null ? standard : v; }
     catch (e) { console.error("localStorage " + k + " unlesbar: " + e.message); return standard; }
   }
   function schreibenLokal(k, v) {
-    try { localStorage.setItem(k, JSON.stringify(v)); return true; }
+    try { localStorage.setItem(PRAEFIX + k, JSON.stringify(v)); return true; }
     catch (e) { zeigeMeldung("Lokales Zwischenspeichern fehlgeschlagen: " + e.message, null); return false; }
   }
   function startKamera() {
-    var h = location.hash.match(/k=([^&]+)/);
+    var h = adresse && location.hash.match(/k=([^&]+)/);
     var c = h && M.kameraAusText(decodeURIComponent(h[1]));
     if (c) return c;
     c = M.kameraAusText(lesenLokal("zeichnen-kamera", ""));
@@ -82970,8 +83052,9 @@ tools/0nedraw/0nedraw.js
     clearTimeout(hashUhr);
     hashUhr = setTimeout(function () {
       var t = M.kameraText(cam);
-      history.replaceState(null, "", location.pathname + location.search + "#k=" + encodeURIComponent(t));
+      if (adresse) history.replaceState(null, "", location.pathname + location.search + "#k=" + encodeURIComponent(t));
       schreibenLokal("zeichnen-kamera", t);
+      melde("kamera", { kamera: t });
     }, 250);
   }
 
@@ -83189,18 +83272,23 @@ tools/0nedraw/0nedraw.js
   }, { passive: false });
 
   var leertaste = false;
-  document.addEventListener("keydown", function (e) {
+  // Als Gast in der Capture-Phase am window: die Gastgeber-Seite (z. B. 0necanvas mit eigenen Kuerzeln) sieht die Tasten nicht.
+  an(gast ? window : document, "keydown", function (e) {
+    if (gast) e.stopPropagation();
     var mod = e.ctrlKey || e.metaKey;
     if (mod && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); rueckgaengig(); }
     else if (mod && ((e.shiftKey && e.key.toLowerCase() === "z") || e.key.toLowerCase() === "y")) { e.preventDefault(); wiederholen(); }
-    else if (e.key === " " && !e.repeat && e.target === document.body) { leertaste = true; vorschau.classList.add("zieht"); }
-    else if (!mod && (e.key === "e" || e.key === "E") && e.target === document.body) radierModusSetzen(!radierModus);
-    else if (!mod && (e.key === "b" || e.key === "B" || e.key === "p" || e.key === "P") && e.target === document.body) radierModusSetzen(false);
+    else if (e.key === " " && !e.repeat && frei(e)) { leertaste = true; vorschau.classList.add("zieht"); }
+    else if (!mod && (e.key === "e" || e.key === "E") && frei(e)) radierModusSetzen(!radierModus);
+    else if (!mod && (e.key === "b" || e.key === "B" || e.key === "p" || e.key === "P") && frei(e)) radierModusSetzen(false);
     else if (e.key === "Escape") { paletteZu(); objekteZu(); uebersichtZu(); }
-    else if (!mod && (e.key === "+" || e.key === "=") && e.target === document.body) zoomKnopf(1);
-    else if (!mod && e.key === "-" && e.target === document.body) zoomKnopf(-1);
-  });
-  document.addEventListener("keyup", function (e) { if (e.key === " ") { leertaste = false; if (!zeiger.size) vorschau.classList.remove("zieht"); } });
+    else if (!mod && (e.key === "+" || e.key === "=") && frei(e)) zoomKnopf(1);
+    else if (!mod && e.key === "-" && frei(e)) zoomKnopf(-1);
+  }, gast);
+  an(gast ? window : document, "keyup", function (e) {
+    if (gast) e.stopPropagation();
+    if (e.key === " ") { leertaste = false; if (!zeiger.size) vorschau.classList.remove("zieht"); }
+  }, gast);
 
   // ---- Radierer --------------------------------------------------------------------
   // Wie in Zeichen-Apps ueblich: Radierer-Knopf, Radierende des Stifts oder Stift-Seitentaste (bei gedrueckter Taste).
@@ -83283,8 +83371,9 @@ tools/0nedraw/0nedraw.js
     return M.vorbereiten({ id: d.id, o: d.o, L: d.L, ax: BigInt(d.ax), ay: BigInt(d.ay), w: d.w, c: d.c, p: d.p, t: d.t, z: d.z });
   }
   function aendern(op) {
-    if (!API) { protokoll.push(op); schreibenLokal("0nedraw-protokoll", protokoll); return; }
-    schlange.push(op); schreibenLokal("zeichnen-schlange", schlange); senden();
+    if (!API) { protokoll.push(op); schreibenLokal("0nedraw-protokoll", protokoll); }
+    else { schlange.push(op); schreibenLokal("zeichnen-schlange", schlange); senden(); }
+    if (op.op !== "objekt") melde("strich", { op: op.op, anzahl: striche.size });
   }
   function anmelden() {
     if (KONF.anmelden) location.href = KONF.anmelden + encodeURIComponent(location.pathname + location.hash);
@@ -83318,7 +83407,7 @@ tools/0nedraw/0nedraw.js
       wiederUhr = setTimeout(senden, Math.min(30000, 1500 * Math.pow(2, fehlversuche - 1)));
     });
   }
-  window.addEventListener("online", senden);
+  an(window, "online", senden);
 
   var meldungArt = null;
   function zeigeMeldung(text, knopf, aktion, art) {
@@ -83339,10 +83428,13 @@ tools/0nedraw/0nedraw.js
     });
   }
   function uebernehmen(neu) {
+    if (!lebt) return;
     striche.forEach(function (st, id) { if (!neu.has(id)) neu.set(id, st); });   // waehrend des Ladens gezeichnet
     striche = neu; stricheGeaendert();
-    document.body.dataset.geladen = "1";
+    huelle.dataset.geladen = "1";
+    if (!gast) document.body.dataset.geladen = "1";
     zeichneBasis();
+    melde("geladen", { anzahl: striche.size });
   }
   function laden() {
     if (!API) {
@@ -83400,7 +83492,7 @@ tools/0nedraw/0nedraw.js
     if (auf) { paletteBauen(); $("palette").hidden = false; objekteZu(); uebersichtZu(); } else paletteZu();
     $("farbe").setAttribute("aria-expanded", String(auf));
   });
-  document.addEventListener("pointerdown", function (e) {
+  an(document, "pointerdown", function (e) {
     if (!$("palette").hidden && !$("palette").contains(e.target) && !$("farbe").contains(e.target)) {
       paletteZu();
       if (e.target === vorschau) { e.stopPropagation(); e.preventDefault(); }   // Tipp zum Schliessen malt keinen Punkt
@@ -83667,7 +83759,7 @@ tools/0nedraw/0nedraw.js
   function flugAbbrechen() { if (flugAktiv) { flugAktiv = null; $("zoom").classList.remove("rein", "raus"); kameraGeaendert(); } }
 
   // ---- Start -----------------------------------------------------------------------
-  window.addEventListener("resize", groesse);
+  an(window, "resize", groesse);
   einstGeaendert();
   paletteZu();
   knoepfe();
@@ -83675,7 +83767,7 @@ tools/0nedraw/0nedraw.js
   laden();
   senden();
   // fuer Tests und Messung (Playwright): nur lesend plus Flug und Zoom
-  window.__zeichnen = {
+  var testZugang = window.__zeichnen = {
     latenz: function () { return { handler: { p50: quantil(latenz.handler, 0.5), p95: quantil(latenz.handler, 0.95), n: latenz.handler.length },
                                    frame: { p50: quantil(latenz.frame, 0.5), p95: quantil(latenz.frame, 0.95), n: latenz.frame.length } }; },
     kamera: function () { return M.kameraText(cam); },
@@ -83685,8 +83777,41 @@ tools/0nedraw/0nedraw.js
     fliegt: function () { return !!flugAktiv; },
     zoome: function (f, px, py) { M.zoome(cam, f, px || 0, py || 0); kameraGeaendert(); },
     ansicht: function () { return M.ansicht(cam, rahmen(), W, H, VORSCHAU_PX / 2 + 10).map(function (e) { return { id: e.id, x: e.x, y: e.y, gr: e.gr, drin: e.drin, klein: e.klein }; }); },
-    fliegeZuObjekt: function (i) { objekteFuellen(); var b = document.querySelectorAll(".objekt")[i]; if (b) b.click(); }
+    fliegeZuObjekt: function (i) { objekteFuellen(); var b = huelle.querySelectorAll(".objekt")[i]; if (b) b.click(); }
   };
+
+  // ---- API -------------------------------------------------------------------------
+  var instanz = {
+    on: function (name, fn) { (hoerer[name] = hoerer[name] || []).push(fn); return instanz; },
+    anzahl: function () { return striche.size; },
+    unmount: function () {
+      if (!lebt) return;
+      lebt = false; halten = null; flugAktiv = null; strich = null;
+      lauscher.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); });
+      lauscher = [];
+      uhren.forEach(function (id) { window.clearTimeout(id); }); uhren.clear();
+      huelle.remove();
+      if (gast) document.documentElement.classList.remove("nulldraw-gast");
+      if (window.__zeichnen === testZugang) delete window.__zeichnen;
+      hoerer = {};
+      if (aktiv === instanz) aktiv = null;
+    }
+  };
+  return instanz;
+  }
+
+  window.Nulldraw = {
+    mount: function (opts) {
+      if (aktiv) throw new Error("0nedraw laeuft schon (erst unmount)");
+      aktiv = erzeugen(opts);
+      return aktiv;
+    },
+    aktiv: function () { return aktiv; }
+  };
+  var d = document.body.dataset;
+  if (d.nulldraw !== "manuell") {
+    window.Nulldraw.mount({ api: d.api, csrf: d.csrf, anmelden: d.anmelden, zurueck: d.zurueck, adresse: true });
+  }
 })();
 --------------------
 
