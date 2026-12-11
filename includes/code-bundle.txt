@@ -84115,7 +84115,6 @@ tools/0nedraw/0nedraw.js
   var OBJEKT_PAUSE_MS = 60000;          // nach dieser Pause oder jeder Kamerabewegung beginnt ein neues Objekt
   var MAX_PUNKTE = 3990;                // laengere Striche werden nahtlos geteilt (Protokoll-Grenze 4000)
   var STAPEL_ZEICHEN = 45000;           // eine Anfrage bleibt unter 64 kB
-  var DRUCK_GLAETTUNG = 0.45;           // Anteil des neuen Druckwerts (Rest: voriger), gegen Perlenketten
   var VORSCHAU_PX = 84;                 // vergroesserte Vorschau in der Objektansicht
   var MAX_VORSCHAUEN = 24;
   var ZOOM_FAKTOR = 4;                  // je Druck auf + oder -
@@ -84267,26 +84266,21 @@ tools/0nedraw/0nedraw.js
   // ---- Stift, Finger, Maus ---------------------------------------------------------
   var zeiger = new Map();               // pointerId -> { typ, x, y, x0, y0, t0 }
   var stiftGesehen = lesenLokal("zeichnen-stift", false);
-  var strich = null;                    // laufender Strich { st, pid, lx, ly, lr, dg }
+  var strich = null;                    // laufender Strich { st, pid, lx, ly, lr }
   var geste = null;                     // { art: "pinch"|"pan", ... }
 
   function bildpunkt(e) { return [e.clientX - W / 2, e.clientY - H / 2]; }
-  function druckRoh(e) {
+  // Der Strich ist genau die Eingabe: Lage und Druck wie gezeichnet, nichts wird geglaettet oder nachtraeglich veraendert
+  // (Tim, 11.12.2026: "die gezeichnete Struktur [soll] in Echtzeit sofort so entstehen wie man sie tatsächlich zeichnet").
+  function druck(e) {
     if (e.pointerType !== "pen") return 128;
     return Math.max(10, Math.min(255, Math.round((e.pressure || 0.5) * 255)));
-  }
-  // geglaetteter Druck: Stifte melden 4096 Stufen mit Rauschen, das sonst als Perlenkette sichtbar wird
-  function druck(e) {
-    var d = druckRoh(e);
-    if (!strich || e.pointerType !== "pen") return d;
-    strich.dg = strich.dg + DRUCK_GLAETTUNG * (d - strich.dg);
-    return Math.round(strich.dg);
   }
   function radiusPx(d) { return BREITEN[einst.breite] * M.druckFaktor(d) / 2; }
 
   function strichBeginnen(e) {
     flugAbbrechen();
-    var p = bildpunkt(e), d = druckRoh(e), jetzt = Date.now();
+    var p = bildpunkt(e), d = druck(e), jetzt = Date.now();
     if (!aktObjekt || aktObjekt.kamStand !== kamStand || jetzt - aktObjekt.zuletzt > OBJEKT_PAUSE_MS) {
       var o = { id: neueId(), kamera: M.kopie(cam), t: jetzt };
       objekte.set(o.id, o);
@@ -84295,7 +84289,7 @@ tools/0nedraw/0nedraw.js
     }
     var st = M.strichAnfang(cam, p[0], p[1], d, BREITEN[einst.breite]);
     st.id = neueId(); st.o = aktObjekt.id; st.c = einst.farbe; st.t = jetzt;
-    strich = { st: st, pid: e.pointerId, lx: p[0], ly: p[1], lr: radiusPx(d), t0: performance.now(), dg: d };
+    strich = { st: st, pid: e.pointerId, lx: p[0], ly: p[1], lr: radiusPx(d), t0: performance.now() };
     cl.fillStyle = st.c; cl.beginPath(); pfadSenke(cl).kreis(p[0], p[1], strich.lr); cl.fill();
   }
   function stueckMalen(ctx, ax, ay, ra, bx, by, rb) {
