@@ -82658,6 +82658,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#e6e6e6;fon
 #basis,#live{pointer-events:none}
 #vorschau{cursor:crosshair}
 #vorschau.zieht{cursor:grabbing}
+#vorschau.radiert{cursor:cell}
+.knopf[aria-pressed="true"]{background:#1a1a1d;color:#fff;box-shadow:inset 0 -2px 0 #d6d6d6}
 .nulldraw [hidden]{display:none!important}
 
 .leiste{position:fixed;top:0;left:0;right:0;z-index:3;display:flex;align-items:center;gap:2px;height:calc(48px + env(safe-area-inset-top));padding:env(safe-area-inset-top) max(4px,env(safe-area-inset-right)) 0 max(4px,env(safe-area-inset-left));background:rgba(0,0,0,.72);border-bottom:1px solid #141416;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
@@ -82761,6 +82763,7 @@ tools/0nedraw/0nedraw.js
     objekte: '<circle cx="7" cy="7" r="3"/><circle cx="17.5" cy="6.5" r="1.5"/><circle cx="16" cy="16" r="4.5"/><circle cx="6" cy="17.5" r="1"/>',
     liste: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".6"/><circle cx="4.5" cy="12" r=".6"/><circle cx="4.5" cy="18" r=".6"/>',
     zu: '<path d="M6 6l12 12M18 6L6 18"/>',
+    radierer: '<path d="M8.5 19.5h11"/><path d="M4.6 14.8l9.2-9.2a2 2 0 0 1 2.8 0l2.8 2.8a2 2 0 0 1 0 2.8l-8.3 8.3H8.5l-3.9-3.9a.6.6 0 0 1 0-.8z"/><path d="M9.5 9.9l5.6 5.6"/>',
     rein: '<path d="M12 5v14M5 12h14"/>',
     raus: '<path d="M5 12h14"/>'
   };
@@ -82776,7 +82779,7 @@ tools/0nedraw/0nedraw.js
       '<div class="leiste" id="leiste">' + z +
         '<button class="knopf" id="farbe" type="button" aria-label="Farbe und Breite" aria-expanded="false"><span class="farbpunkt" id="farbpunkt"></span></button>' +
         '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' +
-        knopfHtml("rueck", "Rückgängig", "rueck", " disabled") + knopfHtml("vor", "Wiederholen", "vor", " disabled") +
+        knopfHtml("radierer", "Radierer", "radierer", ' aria-pressed="false"') + knopfHtml("rueck", "Rückgängig", "rueck", " disabled") + knopfHtml("vor", "Wiederholen", "vor", " disabled") +
         knopfHtml("objekteknopf", "Objekte", "objekte", ' aria-expanded="false"') +
       "</div>" +
       '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
@@ -83011,6 +83014,7 @@ tools/0nedraw/0nedraw.js
     if (strich) return;
     // offene Objektansicht: ein Tipp, der malen wuerde, schliesst sie nur
     if (uebersichtOffen && zeichnet(e)) { uebersichtZu(); zeiger.delete(e.pointerId); return; }
+    if (zeichnet(e) && radiert(e)) { radierStart(e); return; }
     if (zeichnet(e)) strichBeginnen(e);
     else { geste = { art: "pan" }; vorschau.classList.add("zieht"); }
   });
@@ -83018,6 +83022,7 @@ tools/0nedraw/0nedraw.js
     var z = zeiger.get(e.pointerId);
     if (!z) return;
     if (strich && strich.pid === e.pointerId) { strichWeiter(e); return; }
+    if (radier && radier.pid === e.pointerId) { radierWeiter(e); return; }
     var dx = e.clientX - z.x, dy = e.clientY - z.y;
     z.x = e.clientX; z.y = e.clientY;
     if (geste && geste.art === "pinch") { gesteWeiter(); return; }
@@ -83029,6 +83034,7 @@ tools/0nedraw/0nedraw.js
     if (strich && strich.pid === e.pointerId) {
       if (e.type === "pointercancel" && strich.st.p.length < 6) strichVerwerfen(); else strichBeenden();
     }
+    if (radier && radier.pid === e.pointerId) radierEnde();
     zeiger.delete(e.pointerId);
     if (geste && geste.art === "pinch") {
       if (fingerZahl() === 0) { tippGeste(); geste = null; }
@@ -83093,11 +83099,62 @@ tools/0nedraw/0nedraw.js
     if (mod && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); rueckgaengig(); }
     else if (mod && ((e.shiftKey && e.key.toLowerCase() === "z") || e.key.toLowerCase() === "y")) { e.preventDefault(); wiederholen(); }
     else if (e.key === " " && !e.repeat && e.target === document.body) { leertaste = true; vorschau.classList.add("zieht"); }
+    else if (!mod && (e.key === "e" || e.key === "E") && e.target === document.body) radierModusSetzen(!radierModus);
+    else if (!mod && (e.key === "b" || e.key === "B" || e.key === "p" || e.key === "P") && e.target === document.body) radierModusSetzen(false);
     else if (e.key === "Escape") { paletteZu(); objekteZu(); uebersichtZu(); }
     else if (!mod && (e.key === "+" || e.key === "=") && e.target === document.body) zoomKnopf(1);
     else if (!mod && e.key === "-" && e.target === document.body) zoomKnopf(-1);
   });
   document.addEventListener("keyup", function (e) { if (e.key === " ") { leertaste = false; if (!zeiger.size) vorschau.classList.remove("zieht"); } });
+
+  // ---- Radierer --------------------------------------------------------------------
+  // Wie in Zeichen-Apps ueblich: Radierer-Knopf, Radierende des Stifts oder Stift-Seitentaste (bei gedrueckter Taste).
+  // Er nimmt ganze Striche weg, die er beruehrt; ein Zug ist ein Schritt fuer Rueckgaengig. Striche selbst bleiben unveraendert.
+  var radierModus = false, radier = null;   // radier = { pid, weg: [Striche], lx, ly }
+  var RADIER_PX = 10;
+  function radiert(e) { return radierModus || (e.pointerType === "pen" && ((e.buttons & 32) || (e.buttons & 2) || e.button === 5)); }
+  function radierStart(e) {
+    flugAbbrechen();
+    radier = { pid: e.pointerId, weg: [], lx: e.clientX - W / 2, ly: e.clientY - H / 2 };
+    radierWeiter(e);
+  }
+  function trifft(st, x0, y0, x1, y1) {
+    var kreise = [], tol = RADIER_PX;
+    var modus = M.strichZeichnen(cam, W, H, st, { kreis: function (x, y, r) { kreise.push(x, y, r); }, poly: function () {} });
+    if (modus !== "float") return false;
+    for (var i = 0; i < kreise.length; i += 3) {
+      var cx = kreise[i], cy = kreise[i + 1], r = kreise[i + 2] + tol;
+      if (abstand(cx, cy, x0, y0, x1, y1) <= r) return true;
+      if (i >= 3) {   // Stueck zwischen zwei Punkten: Abstand der Radierspur zur Strecke, grob ueber Stichproben
+        var px = kreise[i - 3], py = kreise[i - 2];
+        for (var t = 0.25; t < 1; t += 0.25) if (abstand(px + (cx - px) * t, py + (cy - py) * t, x0, y0, x1, y1) <= r) return true;
+      }
+    }
+    return false;
+  }
+  function abstand(px, py, ax, ay, bx, by) {   // Punkt zu Strecke a-b
+    var dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l)) : 0;
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+  }
+  function radierWeiter(e) {
+    var liste = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    if (!liste.length) liste = [e];
+    var weg = false;
+    for (var i = 0; i < liste.length; i++) {
+      var x = liste[i].clientX - W / 2, y = liste[i].clientY - H / 2;
+      striche.forEach(function (st, id) {
+        if (trifft(st, radier.lx, radier.ly, x, y)) { striche.delete(id); radier.weg.push(st); aendern({ op: "weg", id: id }); weg = true; }
+      });
+      radier.lx = x; radier.ly = y;
+    }
+    if (weg) { stricheGeaendert(); zeichneBasis(); }
+  }
+  function radierEnde() {
+    if (radier.weg.length) { rueck.push({ art: "radiert", liste: radier.weg }); vor.length = 0; nachInhaltsAenderung(); }
+    radier = null;
+  }
+  function radierModusSetzen(an) { radierModus = an; $("radierer").setAttribute("aria-pressed", String(an)); vorschau.classList.toggle("radiert", an); }
+  $("radierer").addEventListener("click", function () { radierModusSetzen(!radierModus); });
 
   // ---- Rueckgaengig ----------------------------------------------------------------
   function nachInhaltsAenderung() {
@@ -83107,11 +83164,13 @@ tools/0nedraw/0nedraw.js
   function rueckgaengig() {
     var a = rueck.pop(); if (!a) return;
     if (a.art === "neu") { striche.delete(a.st.id); aendern({ op: "weg", id: a.st.id }); }
+    if (a.art === "radiert") a.liste.forEach(function (st) { striche.set(st.id, st); aendern({ op: "strich", s: strichDaten(st) }); });
     vor.push(a); nachInhaltsAenderung();
   }
   function wiederholen() {
     var a = vor.pop(); if (!a) return;
     if (a.art === "neu") { striche.set(a.st.id, a.st); aendern({ op: "strich", s: strichDaten(a.st) }); }
+    if (a.art === "radiert") a.liste.forEach(function (st) { striche.delete(st.id); aendern({ op: "weg", id: st.id }); });
     rueck.push(a); nachInhaltsAenderung();
   }
   function knoepfe() { $("rueck").disabled = !rueck.length; $("vor").disabled = !vor.length; }
