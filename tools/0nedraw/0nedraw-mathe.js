@@ -137,11 +137,9 @@
                w: breitePx / c.s * FEIN_F, p: [0, 0, d], rx0: rx, ry0: ry };
     return vorbereiten(st);
   }
-  // false = Punkt liegt zu nah am vorigen (unter 0,35 px) und wird nicht aufgenommen
+  // Jeder Eingabepunkt wird aufgenommen, auch ein doppelter (Tim, 11.12.2026: "maximale Stiftpunkte natürlich mitschreiben").
   function strichPunkt(c, st, sx, sy, d) {
-    var x = rasterX(c, sx) - st.rx0, y = rasterY(c, sy) - st.ry0, p = st.p, n = p.length;
-    var mind = 0.35 / c.s * FEIN_F;
-    if (Math.abs(x - p[n - 3]) < mind && Math.abs(y - p[n - 2]) < mind) { if (d > p[n - 1]) p[n - 1] = d; return false; }
+    var x = rasterX(c, sx) - st.rx0, y = rasterY(c, sy) - st.ry0, p = st.p;
     p.push(x, y, d);
     if (x < st.bb[0]) st.bb[0] = x; if (x > st.bb[2]) st.bb[2] = x;
     if (y < st.bb[1]) st.bb[1] = y; if (y > st.bb[3]) st.bb[3] = y;
@@ -168,12 +166,56 @@
 
   function floatStrich(st, ax, ay, g, schneiden, senke) {
     var p = st.p, n = p.length / 3, hw = st.w * g / 2;
-    var px = 0, py = 0, pr = 0;
+    var X = new Array(n), Y = new Array(n), R = new Array(n);
     for (var i = 0; i < n; i++) {
-      var x = ax + p[3 * i] * g, y = ay + p[3 * i + 1] * g, r = hw * druckFaktor(p[3 * i + 2]);
-      if (schneiden) kreisGeschnitten(x, y, r, senke); else senke.kreis(x, y, r);
-      if (i > 0) segment(px, py, pr, x, y, r, schneiden, senke);
-      px = x; py = y; pr = r;
+      X[i] = ax + p[3 * i] * g; Y[i] = ay + p[3 * i + 1] * g; R[i] = hw * druckFaktor(p[3 * i + 2]);
+    }
+    for (i = 0; i < n; i++) {
+      if (schneiden) kreisGeschnitten(X[i], Y[i], R[i], senke); else senke.kreis(X[i], Y[i], R[i]);
+      if (i > 0) kurvenStueck(X, Y, R, i, i === n - 1, schneiden, senke);
+    }
+  }
+
+  // Zwischen den Eingabepunkten: zentripetale Catmull-Rom-Kurve, die durch jeden Punkt geht (keine Ecken an den Punkten,
+  // kein Ueberschwingen, keine Schlaufen). Stueck i-1 -> i braucht den Nachbarn i+1; das juengste Stueck (letztes = true)
+  // bleibt gerade. Das Live-Bild ruft genau diese Funktion mit denselben Punkten, also entsteht der Strich so, wie er
+  // bleibt: nichts formt sich nach dem Absetzen um.
+  var KURVE_PX = 2, KURVE_MAX = 64;
+  function kurvenStueck(X, Y, R, i, letztes, schneiden, senke) {
+    var a = i - 1, x1 = X[a], y1 = Y[a], x2 = X[i], y2 = Y[i];
+    var l = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+    if (!(l > 0)) return;
+    var m = Math.min(KURVE_MAX, Math.ceil(l / KURVE_PX));
+    if (letztes || m < 2) { segment(x1, y1, R[a], x2, y2, R[i], schneiden, senke); return; }
+    var x0, y0, x3 = X[i + 1], y3 = Y[i + 1];
+    if (a > 0) { x0 = X[a - 1]; y0 = Y[a - 1]; } else { x0 = 2 * x1 - x2; y0 = 2 * y1 - y2; }
+    var d12 = Math.sqrt(l), d01 = Math.sqrt(Math.hypot(x1 - x0, y1 - y0)), d23 = Math.sqrt(Math.hypot(x3 - x2, y3 - y2));
+    if (d01 < 1e-6) d01 = d12;
+    if (d23 < 1e-6) d23 = d12;
+    // Tangenten der nicht-uniformen Catmull-Rom-Kurve, auf das Intervall [0, 1] des Stuecks skaliert
+    var t1x = ((x1 - x0) / d01 - (x2 - x0) / (d01 + d12) + (x2 - x1) / d12) * d12;
+    var t1y = ((y1 - y0) / d01 - (y2 - y0) / (d01 + d12) + (y2 - y1) / d12) * d12;
+    var t2x = ((x2 - x1) / d12 - (x3 - x1) / (d12 + d23) + (x3 - x2) / d23) * d12;
+    var t2y = ((y2 - y1) / d12 - (y3 - y1) / (d12 + d23) + (y3 - y2) / d23) * d12;
+    var qx = new Array(m + 1), qy = new Array(m + 1), qr = new Array(m + 1);
+    for (var j = 0; j <= m; j++) {
+      var t = j / m, t2 = t * t, t3 = t2 * t;
+      var h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+      qx[j] = h00 * x1 + h10 * t1x + h01 * x2 + h11 * t2x;
+      qy[j] = h00 * y1 + h10 * t1y + h01 * y2 + h11 * t2y;
+      qr[j] = R[a] + (R[i] - R[a]) * t;
+    }
+    // Normalen an den Gelenken gemittelt: benachbarte Vierecke teilen ihre Kante, die Kontur bleibt dicht
+    var nx = new Array(m + 1), ny = new Array(m + 1);
+    for (j = 0; j <= m; j++) {
+      var u = Math.max(0, j - 1), v = Math.min(m, j + 1), dx = qx[v] - qx[u], dy = qy[v] - qy[u], dl = Math.sqrt(dx * dx + dy * dy);
+      if (dl > 0) { nx[j] = -dy / dl; ny[j] = dx / dl; } else { nx[j] = -(y2 - y1) / l; ny[j] = (x2 - x1) / l; }
+    }
+    for (j = 0; j < m; j++) {
+      var q = [qx[j] + nx[j] * qr[j], qy[j] + ny[j] * qr[j], qx[j + 1] + nx[j + 1] * qr[j + 1], qy[j + 1] + ny[j + 1] * qr[j + 1],
+               qx[j + 1] - nx[j + 1] * qr[j + 1], qy[j + 1] - ny[j + 1] * qr[j + 1], qx[j] - nx[j] * qr[j], qy[j] - ny[j] * qr[j]];
+      if (schneiden) { q = boxSchnitt(q); if (q.length < 6) continue; }
+      senke.poly(positiv(q));
     }
   }
   function segment(ax, ay, ra, bx, by, rb, schneiden, senke) {
@@ -486,7 +528,7 @@
     bitlen: bitlen, zuZahl: zuZahl, quotient: quotient, isqrt: isqrt, log2Big: log2Big,
     kamera: kamera, kopie: kopie, gleich: gleich, normiere: normiere, verschiebe: verschiebe, zoome: zoome, stufe: stufe,
     mitteExakt: mitteExakt, kameraAus: kameraAus, bildX: bildX, bildY: bildY, rasterX: rasterX, rasterY: rasterY,
-    druckFaktor: druckFaktor, vorbereiten: vorbereiten, strichAnfang: strichAnfang, strichPunkt: strichPunkt, strichZeichnen: strichZeichnen, flaeche: flaeche,
+    druckFaktor: druckFaktor, vorbereiten: vorbereiten, strichAnfang: strichAnfang, strichPunkt: strichPunkt, strichZeichnen: strichZeichnen, kurvenStueck: kurvenStueck, flaeche: flaeche,
     gitter: gitter, kameraFuer: kameraFuer, flug: flug, zoomText: zoomText, kameraText: kameraText, kameraAusText: kameraAusText
   };
   if (typeof module !== "undefined" && module.exports) module.exports = M; else wurzel.ZeichnenMathe = M;
