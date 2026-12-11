@@ -1114,8 +1114,8 @@
   /* ---------- draw tool (freehand -> pfad block) ---------- */
 
   var DRAW_MIN_STEP_PX = 2.5; // css px between recorded stroke points
-  var DRAW_TOL_PX = 1.5;      // RDP decimation tolerance (css px)
-  var DRAW_MAX_PTS = 200;     // control point cap after decimation
+  var DRAW_TOL_PX = 0.4;      // RDP decimation tolerance (css px): shape stays as drawn
+  var DRAW_MAX_PTS = 400;     // control point cap after decimation
 
   // Ramer-Douglas-Peucker on a flat [x,y,...] list (iterative, order kept)
   // pw/pwOut (optional): per-point pressure, filtered along with the points
@@ -1173,13 +1173,10 @@
       console.warn('0necanvas ui: draw tool has no "pfad" block type available');
       return null;
     }
-    var block = scene.add('pfad');
-    block.params.x = 0;
-    block.params.y = 0;
-    block.params.rot = 0;
-    block.params.pts = [world[0], world[1]];
-    block.params.pw = pressure == null ? [] : [pressure];
-    return block;
+    // raw points live in a detached holder while the pen is down; the
+    // stroke is drawn on a light overlay canvas and becomes a scene block
+    // only on pointerup (finishDraw)
+    return { id: null, params: { x: 0, y: 0, rot: 0, pts: [world[0], world[1]], pw: pressure == null ? [] : [pressure] } };
   }
 
   // pointer up: decimate, round, recenter on the centroid, select
@@ -1187,8 +1184,7 @@
     var block = g.block;
     var raw = block.params.pts;
     if (!raw || raw.length < 6) { // tap or micro stroke: no path
-      scene.remove(block.id);
-      touchState();
+      endLive();
       return;
     }
     var s = Math.max(1e-6, scene.camera.scale);
@@ -1202,8 +1198,7 @@
       if (raw[bi + 1] > bMaxY) bMaxY = raw[bi + 1];
     }
     if ((bMaxX - bMinX) * s < 6 && (bMaxY - bMinY) * s < 6) {
-      scene.remove(block.id);
-      touchState();
+      endLive();
       return;
     }
     var rawPw = block.params.pw && block.params.pw.length === raw.length / 2 ? block.params.pw : null;
@@ -1237,6 +1232,9 @@
       dec[i] = Math.round((dec[i] - cx) * 10) / 10;
       dec[i + 1] = Math.round((dec[i + 1] - cy) * 10) / 10;
     }
+    var real = scene.add('pfad');
+    real.params.rot = 0;
+    block = real;
     block.params.pts = dec;
     block.params.pw = decPw ? decPw.map(function (v) { return Math.round(v * 20) / 20; }) : [];
     block.params.x = cx;
@@ -1244,13 +1242,57 @@
     // Tims Kernpunkt: Gezeichnetes muss unter die obersten Kräfte rutschen,
     // damit "Raum verzerren" & Co. auch auf frische Striche wirken
     slotBelowTopForces(block);
-    scene.select(block.id);
+    // keine Auswahl nach dem Zeichnen: Kontrollpunkte erst beim Draufklicken
     touchState();
+    endLive();
+  }
+
+  /* ---------- live stroke overlay (pen follows without scene redraw) ---------- */
+
+  var live = null; // { c, g, last:{x,y}, scale }
+
+  function beginLive(pt, pressure) {
+    var host = els.canvas.parentNode;
+    var c = document.createElement('canvas');
+    c.id = 'oc-live';
+    c.width = els.canvas.width;
+    c.height = els.canvas.height;
+    host.appendChild(c);
+    var g = c.getContext('2d', { desynchronized: true });
+    var k = c.width / Math.max(1, pt.w);
+    g.setTransform(k, 0, 0, k, 0, 0);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.strokeStyle = 'rgba(255,255,255,0.92)';
+    live = { c: c, g: g, last: { x: pt.x, y: pt.y, p: pressure } };
+  }
+
+  function liveTo(pt, pressure) {
+    if (!live) return;
+    var g = live.g;
+    var sc = Math.max(1e-6, scene.camera.scale);
+    var p = (live.last.p + pressure) / 2;
+    g.lineWidth = Math.max(0.3, 2 * sc * Math.min(2, Math.max(0.15, p * 2)));
+    g.beginPath();
+    g.moveTo(live.last.x, live.last.y);
+    g.lineTo(pt.x, pt.y);
+    g.stroke();
+    live.last = { x: pt.x, y: pt.y, p: pressure };
+  }
+
+  // the scene block draws on the next frames; drop the overlay after them
+  function endLive() {
+    var l = live;
+    live = null;
+    touchState();
+    if (!l) return;
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () { l.c.remove(); });
+    });
   }
 
   function cancelDraw(g) {
-    if (g && g.block) scene.remove(g.block.id);
-    touchState();
+    endLive();
   }
 
   /* ---------- warp target resolution ---------- */
@@ -1427,6 +1469,7 @@
     if (tool === 'draw') {
       var isPen = ev.pointerType === 'pen';
       var db = beginDraw(world, isPen ? penPressure(ev) : null);
+      if (db) beginLive(pt, isPen ? penPressure(ev) : 0.5);
       gesture = db
         ? { mode: 'draw', block: db, pen: isPen }
         : { mode: 'pan', last: { x: pt.x, y: pt.y }, moved: false, emptyTap: false };
@@ -1509,6 +1552,7 @@
         if (Math.hypot(dw[0] - lx, dw[1] - ly) >= minStep) {
           rawPts.push(dw[0], dw[1]);
           if (gesture.pen) rawPw.push(penPressure(evs[ci]));
+          liveTo(cp, gesture.pen ? penPressure(evs[ci]) : 0.5);
         }
       }
       return;
