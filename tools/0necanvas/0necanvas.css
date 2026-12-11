@@ -756,3 +756,28 @@ body.oc-focus #oc-focus-exit { opacity: 1; pointer-events: auto; }
   #oc-focus-exit::before, .type-icon,
   #oc-palette, .pal-card { transition: none !important; animation: none !important; }
 }
+
+/* Stiftdruck-Anzeige: Ring erscheint, sobald ein Stift gemeldet wird */
+#oc-pressure {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--ui-border);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s;
+  display: grid;
+  place-items: center;
+}
+#oc-pressure.on { opacity: 1; }
+#oc-pressure i {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--text-color);
+  transform: scale(0);
+  transition: transform 0.06s linear;
+}

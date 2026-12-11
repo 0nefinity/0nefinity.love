@@ -73879,6 +73879,31 @@ body.oc-focus #oc-focus-exit { opacity: 1; pointer-events: auto; }
   #oc-focus-exit::before, .type-icon,
   #oc-palette, .pal-card { transition: none !important; animation: none !important; }
 }
+
+/* Stiftdruck-Anzeige: Ring erscheint, sobald ein Stift gemeldet wird */
+#oc-pressure {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--ui-border);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s;
+  display: grid;
+  place-items: center;
+}
+#oc-pressure.on { opacity: 1; }
+#oc-pressure i {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--text-color);
+  transform: scale(0);
+  transition: transform 0.06s linear;
+}
 --------------------
 
 tools/0necanvas/blocks-dinge.js
@@ -74382,9 +74407,13 @@ tools/0necanvas/blocks-dinge.js
 
   // Catmull-Rom through the control points; smooth in [0,1] blends between
   // the raw polyline (0) and the full spline (1)
-  function pfadSmooth(src, closed, smooth) {
+  // pwSrc/pwOut (optional): per-point pressure, interpolated alongside
+  function pfadSmooth(src, closed, smooth, pwSrc, pwOut) {
     var n = src.length >> 1;
-    if (n < 3 || smooth <= 0) return src;
+    if (n < 3 || smooth <= 0) {
+      if (pwSrc) for (var q = 0; q < pwSrc.length; q++) pwOut.push(pwSrc[q]);
+      return src;
+    }
     var segs = closed ? n : n - 1;
     var sub = Math.max(2, Math.min(PFAD_SUB, Math.floor(PFAD_MAX_OUT / segs)));
     function ix(i) {
@@ -74408,10 +74437,26 @@ tools/0necanvas/blocks-dinge.js
         var lx = x1 + (x2 - x1) * u;
         var ly = y1 + (y2 - y1) * u;
         out.push(lx + (cx - lx) * smooth, ly + (cy - ly) * smooth);
+        if (pwSrc) {
+          var pa = pwSrc[b >> 1], pb = pwSrc[c >> 1];
+          pwOut.push(pa + (pb - pa) * u);
+        }
       }
     }
-    if (!closed) out.push(src[2 * n - 2], src[2 * n - 1]);
+    if (!closed) {
+      out.push(src[2 * n - 2], src[2 * n - 1]);
+      if (pwSrc) pwOut.push(pwSrc[n - 1]);
+    }
     return out;
+  }
+
+  var PFAD_LEVELS = 8; // width buckets per unit of baseW
+
+  function pfadRun(pts, a, b, lvl, baseW, col, glow) {
+    return {
+      k: 'poly', pts: pts.slice(2 * a, 2 * b + 2), closed: false,
+      w: baseW * lvl / PFAD_LEVELS, col: col, glow: glow
+    };
   }
 
   function distSeg2(px, py, ax, ay, bx, by) {
@@ -74432,6 +74477,8 @@ tools/0necanvas/blocks-dinge.js
     schema: [
       // hidden: not rendered in the props panel, but serialized via params
       { key: 'pts', ctrl: 'hidden', value: pfadDefaultPts() },
+      // pen pressure per control point (0..1), parallel to pts; [] = none
+      { key: 'pw', ctrl: 'hidden', value: [] },
       { key: 'glaettung', ctrl: 'slider', label: 'Glättung', min: 0, max: 1, step: 0.01, value: 1, decimals: 2 },
       { key: 'schliessen', ctrl: 'toggle', label: 'Schließen', value: false },
       { key: 'width', ctrl: 'slider', label: 'Linienstärke', min: 0.5, max: 12, step: 0.1, value: 2, decimals: 1 },
@@ -74454,6 +74501,15 @@ tools/0necanvas/blocks-dinge.js
         }
       }
       block.params.pts = clean;
+      var pw = block.params.pw;
+      var cleanPw = [];
+      if (pw && pw.length === clean.length / 2) {
+        for (var k = 0; k < pw.length; k++) {
+          var v = Number(pw[k]);
+          cleanPw.push(isFinite(v) ? clamp(v, 0, 1) : 0.5);
+        }
+      }
+      block.params.pw = cleanPw;
     },
 
     // depends only on params -> layer-cache eligible
@@ -74465,7 +74521,9 @@ tools/0necanvas/blocks-dinge.js
       if (!src || src.length < 4) return [];
       var smooth = clamp(p.glaettung, 0, 1);
       var closed = !!p.schliessen;
-      var local = pfadSmooth(src, closed, smooth);
+      var hasPw = p.pw && p.pw.length === src.length >> 1;
+      var localPw = hasPw ? [] : null;
+      var local = pfadSmooth(src, closed, smooth, hasPw ? p.pw : null, localPw);
       var rot = (Number(p.rot) || 0) * DEG;
       var cosR = Math.cos(rot), sinR = Math.sin(rot);
       var px = Number(p.x) || 0;
@@ -74483,12 +74541,28 @@ tools/0necanvas/blocks-dinge.js
           col: 'rgba(255,255,255,0.10)', fill: true
         });
       }
-      prims.push({
-        k: 'poly', pts: pts, closed: closed,
-        w: Math.max(0, num(p.width, 0)), // 0 = unsichtbar
-        col: 'rgba(255,255,255,0.92)',
-        glow: Math.max(0, num(p.glow, 0))
-      });
+      var baseW = Math.max(0, num(p.width, 0)); // 0 = unsichtbar
+      var glowW = Math.max(0, num(p.glow, 0));
+      var col = 'rgba(255,255,255,0.92)';
+      if (!hasPw || closed || baseW === 0) {
+        prims.push({ k: 'poly', pts: pts, closed: closed, w: baseW, col: col, glow: glowW });
+        return prims;
+      }
+      // pressure: runs of segments in the same width bucket become one
+      // polyline each (round caps hide the seams). 0.5 = the plain width.
+      var nPts = pts.length >> 1;
+      var runStart = 0, runLvl = -1;
+      for (var s = 0; s < nPts - 1; s++) {
+        var pr = (localPw[s] + localPw[s + 1]) / 2;
+        var lvl = Math.round(clamp(pr * 2, 0.15, 2) * PFAD_LEVELS);
+        if (runLvl < 0) runLvl = lvl;
+        if (lvl !== runLvl) {
+          prims.push(pfadRun(pts, runStart, s, runLvl, baseW, col, glowW));
+          runStart = s;
+          runLvl = lvl;
+        }
+      }
+      prims.push(pfadRun(pts, runStart, nPts - 1, runLvl, baseW, col, glowW));
       return prims;
     },
 
@@ -74523,6 +74597,7 @@ tools/0necanvas/blocks-dinge.js
           var mdx = lx - mx, mdy = ly - my;
           if (mdx * mdx + mdy * mdy <= rMid * rMid) {
             src.splice(2 * i + 2, 0, Math.round(mx * 10) / 10, Math.round(my * 10) / 10);
+            if (p.pw && p.pw.length === n) p.pw.splice(i + 1, 0, (p.pw[i] + p.pw[j]) / 2);
             return 'pt:' + (i + 1);
           }
         }
@@ -74566,6 +74641,7 @@ tools/0necanvas/blocks-dinge.js
       if (!p.pts || p.pts.length <= 4) return false; // keep at least 2 points
       var i = parseInt(m[1], 10) * 2;
       if (i + 1 >= p.pts.length) return false;
+      if (p.pw && p.pw.length === p.pts.length / 2) p.pw.splice(i / 2, 1);
       p.pts.splice(i, 2);
       return true;
     },
@@ -80861,9 +80937,13 @@ tools/0necanvas/ui.js
   var DRAW_MAX_PTS = 200;     // control point cap after decimation
 
   // Ramer-Douglas-Peucker on a flat [x,y,...] list (iterative, order kept)
-  function rdpDecimate(pts, tol) {
+  // pw/pwOut (optional): per-point pressure, filtered along with the points
+  function rdpDecimate(pts, tol, pw, pwOut) {
     var n = pts.length >> 1;
-    if (n <= 2) return pts.slice();
+    if (n <= 2) {
+      if (pw) for (var z = 0; z < pw.length; z++) pwOut.push(pw[z]);
+      return pts.slice();
+    }
     var keep = new Uint8Array(n);
     keep[0] = 1;
     keep[n - 1] = 1;
@@ -80897,14 +80977,17 @@ tools/0necanvas/ui.js
     }
     var out = [];
     for (var k = 0; k < n; k++) {
-      if (keep[k]) out.push(pts[2 * k], pts[2 * k + 1]);
+      if (keep[k]) {
+        out.push(pts[2 * k], pts[2 * k + 1]);
+        if (pw) pwOut.push(pw[k]);
+      }
     }
     return out;
   }
 
   // stroke starts: create the pfad block immediately so the line is live
   // while drawing (points are world coords, block origin stays at 0/0)
-  function beginDraw(world) {
+  function beginDraw(world, pressure) {
     if (!scene.defs.has('pfad')) {
       console.warn('0necanvas ui: draw tool has no "pfad" block type available');
       return null;
@@ -80914,6 +80997,7 @@ tools/0necanvas/ui.js
     block.params.y = 0;
     block.params.rot = 0;
     block.params.pts = [world[0], world[1]];
+    block.params.pw = pressure == null ? [] : [pressure];
     return block;
   }
 
@@ -80941,16 +81025,27 @@ tools/0necanvas/ui.js
       touchState();
       return;
     }
-    var dec = rdpDecimate(raw, DRAW_TOL_PX / s);
+    var rawPw = block.params.pw && block.params.pw.length === raw.length / 2 ? block.params.pw : null;
+    if (rawPw && rawPw.length >= 8 && rawPw.every(function (v) { return v === 0.5; })) {
+      // pen said "pen" but sends the fixed 0.5 of pressure-less hardware: say so, draw plain
+      console.warn('0necanvas ui: pen stroke with constant pressure 0.5 (device sends no real pressure)');
+      rawPw = null;
+    }
+    var decPw = rawPw ? [] : null;
+    var dec = rdpDecimate(raw, DRAW_TOL_PX / s, rawPw, decPw);
     var n = dec.length >> 1;
     if (n > DRAW_MAX_PTS) { // stride resample keeps endpoints
       var res = [];
+      var resPw = decPw ? [] : null;
       for (var r = 0; r < DRAW_MAX_PTS - 1; r++) {
         var idx = Math.floor(r * (n - 1) / (DRAW_MAX_PTS - 1));
         res.push(dec[2 * idx], dec[2 * idx + 1]);
+        if (resPw) resPw.push(decPw[idx]);
       }
       res.push(dec[2 * n - 2], dec[2 * n - 1]);
+      if (resPw) resPw.push(decPw[n - 1]);
       dec = res;
+      decPw = resPw;
       n = dec.length >> 1;
     }
     var cx = 0, cy = 0, i;
@@ -80962,6 +81057,7 @@ tools/0necanvas/ui.js
       dec[i + 1] = Math.round((dec[i + 1] - cy) * 10) / 10;
     }
     block.params.pts = dec;
+    block.params.pw = decPw ? decPw.map(function (v) { return Math.round(v * 20) / 20; }) : [];
     block.params.x = cx;
     block.params.y = cy;
     // Tims Kernpunkt: Gezeichnetes muss unter die obersten Kräfte rutschen,
@@ -81096,8 +81192,41 @@ tools/0necanvas/ui.js
     };
   }
 
+  // pressure 0..1 of a pen event; contact with 0 still draws (hairline)
+  function penPressure(ev) {
+    var v = Number(ev.pressure);
+    if (!isFinite(v)) {
+      console.error('0necanvas ui: pen event without usable pressure', ev.pressure);
+      return 0.5;
+    }
+    return Math.min(1, Math.max(0.02, v));
+  }
+
+  // wordless pressure gauge: a ring appears as soon as the browser reports
+  // a pen at all, the inner disc follows the pressure. No ring while using
+  // the stylus = the browser does not deliver it as a pen.
+  function initPressureGauge() {
+    var host = els.canvas.parentNode;
+    var gauge = document.createElement('div');
+    gauge.id = 'oc-pressure';
+    var disc = document.createElement('i');
+    gauge.appendChild(disc);
+    host.appendChild(gauge);
+    function show(ev) {
+      if (ev.pointerType !== 'pen') return;
+      gauge.classList.add('on');
+      var down = ev.type !== 'pointerup' && ev.type !== 'pointercancel' && ev.buttons > 0;
+      disc.style.transform = 'scale(' + (down ? penPressure(ev) : 0) + ')';
+    }
+    ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach(function (t) {
+      window.addEventListener(t, show, { capture: true, passive: true });
+    });
+  }
+
   function onCanvasDown(ev) {
     ev.preventDefault();
+    // Handballen neben dem Stift: waehrend ein Stiftstrich laeuft, zaehlt Touch nicht
+    if (ev.pointerType === 'touch' && gesture && gesture.mode === 'draw' && gesture.pen) return;
     var pt = canvasPoint(ev);
     pointers.set(ev.pointerId, { x: pt.x, y: pt.y });
     try { els.canvas.setPointerCapture(ev.pointerId); } catch (e) { /* noop */ }
@@ -81115,9 +81244,10 @@ tools/0necanvas/ui.js
     var world = scene.screenToWorld(pt.x, pt.y);
 
     if (tool === 'draw') {
-      var db = beginDraw(world);
+      var isPen = ev.pointerType === 'pen';
+      var db = beginDraw(world, isPen ? penPressure(ev) : null);
       gesture = db
-        ? { mode: 'draw', block: db }
+        ? { mode: 'draw', block: db, pen: isPen }
         : { mode: 'pan', last: { x: pt.x, y: pt.y }, moved: false, emptyTap: false };
       return;
     }
@@ -81184,13 +81314,21 @@ tools/0necanvas/ui.js
     }
 
     if (gesture.mode === 'draw') {
-      var dw = scene.screenToWorld(pt.x, pt.y);
       var rawPts = gesture.block.params.pts;
-      var lx = rawPts[rawPts.length - 2];
-      var ly = rawPts[rawPts.length - 1];
+      var rawPw = gesture.block.params.pw;
       var minStep = DRAW_MIN_STEP_PX / Math.max(1e-6, scene.camera.scale);
-      if (Math.hypot(dw[0] - lx, dw[1] - ly) >= minStep) {
-        rawPts.push(dw[0], dw[1]);
+      // coalesced events: the stylus samples faster than the frame rate
+      var evs = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : null;
+      if (!evs || !evs.length) evs = [ev];
+      for (var ci = 0; ci < evs.length; ci++) {
+        var cp = canvasPoint(evs[ci]);
+        var dw = scene.screenToWorld(cp.x, cp.y);
+        var lx = rawPts[rawPts.length - 2];
+        var ly = rawPts[rawPts.length - 1];
+        if (Math.hypot(dw[0] - lx, dw[1] - ly) >= minStep) {
+          rawPts.push(dw[0], dw[1]);
+          if (gesture.pen) rawPw.push(penPressure(evs[ci]));
+        }
       }
       return;
     }
@@ -81768,6 +81906,8 @@ tools/0necanvas/ui.js
 
     // tools (Panel-ButtonGroup ist gebaut — aktiv-Markierung setzen)
     setTool('move');
+
+    initPressureGauge();
 
     // canvas gestures
     els.canvas.addEventListener('pointerdown', onCanvasDown);

@@ -498,9 +498,13 @@
 
   // Catmull-Rom through the control points; smooth in [0,1] blends between
   // the raw polyline (0) and the full spline (1)
-  function pfadSmooth(src, closed, smooth) {
+  // pwSrc/pwOut (optional): per-point pressure, interpolated alongside
+  function pfadSmooth(src, closed, smooth, pwSrc, pwOut) {
     var n = src.length >> 1;
-    if (n < 3 || smooth <= 0) return src;
+    if (n < 3 || smooth <= 0) {
+      if (pwSrc) for (var q = 0; q < pwSrc.length; q++) pwOut.push(pwSrc[q]);
+      return src;
+    }
     var segs = closed ? n : n - 1;
     var sub = Math.max(2, Math.min(PFAD_SUB, Math.floor(PFAD_MAX_OUT / segs)));
     function ix(i) {
@@ -524,10 +528,26 @@
         var lx = x1 + (x2 - x1) * u;
         var ly = y1 + (y2 - y1) * u;
         out.push(lx + (cx - lx) * smooth, ly + (cy - ly) * smooth);
+        if (pwSrc) {
+          var pa = pwSrc[b >> 1], pb = pwSrc[c >> 1];
+          pwOut.push(pa + (pb - pa) * u);
+        }
       }
     }
-    if (!closed) out.push(src[2 * n - 2], src[2 * n - 1]);
+    if (!closed) {
+      out.push(src[2 * n - 2], src[2 * n - 1]);
+      if (pwSrc) pwOut.push(pwSrc[n - 1]);
+    }
     return out;
+  }
+
+  var PFAD_LEVELS = 8; // width buckets per unit of baseW
+
+  function pfadRun(pts, a, b, lvl, baseW, col, glow) {
+    return {
+      k: 'poly', pts: pts.slice(2 * a, 2 * b + 2), closed: false,
+      w: baseW * lvl / PFAD_LEVELS, col: col, glow: glow
+    };
   }
 
   function distSeg2(px, py, ax, ay, bx, by) {
@@ -548,6 +568,8 @@
     schema: [
       // hidden: not rendered in the props panel, but serialized via params
       { key: 'pts', ctrl: 'hidden', value: pfadDefaultPts() },
+      // pen pressure per control point (0..1), parallel to pts; [] = none
+      { key: 'pw', ctrl: 'hidden', value: [] },
       { key: 'glaettung', ctrl: 'slider', label: 'Glättung', min: 0, max: 1, step: 0.01, value: 1, decimals: 2 },
       { key: 'schliessen', ctrl: 'toggle', label: 'Schließen', value: false },
       { key: 'width', ctrl: 'slider', label: 'Linienstärke', min: 0.5, max: 12, step: 0.1, value: 2, decimals: 1 },
@@ -570,6 +592,15 @@
         }
       }
       block.params.pts = clean;
+      var pw = block.params.pw;
+      var cleanPw = [];
+      if (pw && pw.length === clean.length / 2) {
+        for (var k = 0; k < pw.length; k++) {
+          var v = Number(pw[k]);
+          cleanPw.push(isFinite(v) ? clamp(v, 0, 1) : 0.5);
+        }
+      }
+      block.params.pw = cleanPw;
     },
 
     // depends only on params -> layer-cache eligible
@@ -581,7 +612,9 @@
       if (!src || src.length < 4) return [];
       var smooth = clamp(p.glaettung, 0, 1);
       var closed = !!p.schliessen;
-      var local = pfadSmooth(src, closed, smooth);
+      var hasPw = p.pw && p.pw.length === src.length >> 1;
+      var localPw = hasPw ? [] : null;
+      var local = pfadSmooth(src, closed, smooth, hasPw ? p.pw : null, localPw);
       var rot = (Number(p.rot) || 0) * DEG;
       var cosR = Math.cos(rot), sinR = Math.sin(rot);
       var px = Number(p.x) || 0;
@@ -599,12 +632,28 @@
           col: 'rgba(255,255,255,0.10)', fill: true
         });
       }
-      prims.push({
-        k: 'poly', pts: pts, closed: closed,
-        w: Math.max(0, num(p.width, 0)), // 0 = unsichtbar
-        col: 'rgba(255,255,255,0.92)',
-        glow: Math.max(0, num(p.glow, 0))
-      });
+      var baseW = Math.max(0, num(p.width, 0)); // 0 = unsichtbar
+      var glowW = Math.max(0, num(p.glow, 0));
+      var col = 'rgba(255,255,255,0.92)';
+      if (!hasPw || closed || baseW === 0) {
+        prims.push({ k: 'poly', pts: pts, closed: closed, w: baseW, col: col, glow: glowW });
+        return prims;
+      }
+      // pressure: runs of segments in the same width bucket become one
+      // polyline each (round caps hide the seams). 0.5 = the plain width.
+      var nPts = pts.length >> 1;
+      var runStart = 0, runLvl = -1;
+      for (var s = 0; s < nPts - 1; s++) {
+        var pr = (localPw[s] + localPw[s + 1]) / 2;
+        var lvl = Math.round(clamp(pr * 2, 0.15, 2) * PFAD_LEVELS);
+        if (runLvl < 0) runLvl = lvl;
+        if (lvl !== runLvl) {
+          prims.push(pfadRun(pts, runStart, s, runLvl, baseW, col, glowW));
+          runStart = s;
+          runLvl = lvl;
+        }
+      }
+      prims.push(pfadRun(pts, runStart, nPts - 1, runLvl, baseW, col, glowW));
       return prims;
     },
 
@@ -639,6 +688,7 @@
           var mdx = lx - mx, mdy = ly - my;
           if (mdx * mdx + mdy * mdy <= rMid * rMid) {
             src.splice(2 * i + 2, 0, Math.round(mx * 10) / 10, Math.round(my * 10) / 10);
+            if (p.pw && p.pw.length === n) p.pw.splice(i + 1, 0, (p.pw[i] + p.pw[j]) / 2);
             return 'pt:' + (i + 1);
           }
         }
@@ -682,6 +732,7 @@
       if (!p.pts || p.pts.length <= 4) return false; // keep at least 2 points
       var i = parseInt(m[1], 10) * 2;
       if (i + 1 >= p.pts.length) return false;
+      if (p.pw && p.pw.length === p.pts.length / 2) p.pw.splice(i / 2, 1);
       p.pts.splice(i, 2);
       return true;
     },
