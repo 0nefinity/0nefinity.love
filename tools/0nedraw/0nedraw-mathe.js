@@ -521,7 +521,38 @@
   }
   function zoomRaus(c, faktor) { var k = kopie(c); return zoome(k, 1 / (faktor || 4), 0, 0); }
 
+  // Zoom-Knopf gedrueckt halten: Tempo in Zoomstufen (log2) je Sekunde nach t Sekunden. Laeuft weich an (quadratisch
+  // bis HALTE_V0) und beschleunigt dann weich bis HALTE_VMAX, damit man fein anfangen und weit reisen kann.
+  var HALTE_V0 = 1.6, HALTE_VMAX = 7, HALTE_ANLAUF = 0.18, HALTE_BESCHL = 2.4, ZIEHEN = 0.7;
+  function glatt(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
+  function halteTempo(t) {
+    if (!(t > 0)) return 0;
+    var a = Math.min(1, t / HALTE_ANLAUF);
+    return HALTE_V0 * a * a + (HALTE_VMAX - HALTE_V0) * glatt((t - HALTE_ANLAUF) / HALTE_BESCHL);
+  }
+  // Ein Stueck Zoom um d Stufen (d < 0: heraus, um die Bildmitte). Hinein mit Zielobjekt: um das Objekt herum, und das
+  // Objekt wandert dabei sanft zur Bildmitte (nach 1/ZIEHEN Stufen halber Weg). Viele kleine Stuecke = ein grosses.
+  function zoomSchritt(c, r, d) {
+    var k = kopie(c);
+    if (!(d > 0) || !r) return zoome(k, pow2(d), 0, 0);
+    var b = objektBild(k, r);
+    if (!isFinite(b.x) || !isFinite(b.y)) return zoome(k, pow2(d), 0, 0);
+    zoome(k, pow2(d), b.x, b.y);
+    var a = 1 - pow2(-d * ZIEHEN);
+    return verschiebe(k, -b.x * a, -b.y * a);
+  }
+  // Kurzes Tippen: kleiner Schritt; waechst das Ziel dabei ueber PASSEND, wird es genau eingepasst.
+  function zoomTippen(c, r, d, W, H) {
+    var k = zoomSchritt(c, r, d);
+    if (r && d > 0) {
+      var m = PASSEND * Math.min(W, H);
+      if (objektBild(c, r).gr < m && objektBild(k, r).gr >= m) return kameraFuer(r.L, r.mx2, r.my2, r.ext, W, H, PASSEND);
+    }
+    return k;
+  }
+
   var M = {
+    halteTempo: halteTempo, zoomSchritt: zoomSchritt, zoomTippen: zoomTippen, HALTE_VMAX: HALTE_VMAX,
     rahmenAlle: rahmenAlle, objektBild: objektBild, randPunkt: randPunkt, ansicht: ansicht, zielWaehlen: zielWaehlen,
     zoomRein: zoomRein, zoomRaus: zoomRaus, KLEIN: KLEIN, PASSEND: PASSEND,
     S0: S0, FEIN: FEIN, BF: BF, BOX: BOX, FLOAT_GRENZE: FLOAT_GRENZE,

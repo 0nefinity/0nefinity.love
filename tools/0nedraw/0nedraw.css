@@ -28,7 +28,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#e6e6e6;fon
 .zoom.raus::before{border-top:6px solid #d6d6d6}
 
 .zoomknoepfe{position:fixed;z-index:3;right:max(12px,env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:0;border-radius:10px;background:rgba(0,0,0,.72);border:1px solid #1c1c20;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-.zoomknoepfe .knopf{width:48px;height:48px}
+.zoomknoepfe .knopf{width:48px;height:48px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .zoomknoepfe .knopf+.knopf{border-top:1px solid #1c1c20;border-radius:0 0 9px 9px}
 .zoomknoepfe .knopf:first-child{border-radius:9px 9px 0 0}
 .schwebe{position:fixed;z-index:3;top:calc(56px + env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));background:rgba(0,0,0,.72);border:1px solid #1c1c20}

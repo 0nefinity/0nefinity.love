@@ -20,7 +20,9 @@
   var STAPEL_ZEICHEN = 45000;           // eine Anfrage bleibt unter 64 kB
   var VORSCHAU_PX = 84;                 // vergroesserte Vorschau in der Objektansicht
   var MAX_VORSCHAUEN = 24;
-  var ZOOM_FAKTOR = 4;                  // je Druck auf + oder -
+  var TIPP_STUFEN = 0.6;                // kurzes Tippen auf + oder -: 2^0,6 = 1,5x
+  var HALTE_MS = 220;                   // laenger gedrueckt = Halten (stufenlos, beschleunigt)
+  var AUSLAUF_S = 0.15;                 // nach dem Loslassen gleitet der Zoom so lange weiter (weich abbremsen)
 
   // ---- Oberflaeche (baut sich selbst, damit jede Seite exakt dieselbe bekommt) -------
   var ICON = {
@@ -768,22 +770,76 @@
     uebersichtZu();
     fliegeZu(M.kameraFuer(r.L, r.mx2, r.my2, r.ext, W, H, M.PASSEND));
   }
+  // Tastatur (+/-, Enter auf dem Knopf): ein kleiner Schritt; mehrfach: vom Ziel des laufenden Flugs weiter.
   function zoomKnopf(richtung) {
     uebersichtZu();
-    var von = flugAktiv ? flugAktiv.ziel : cam;   // mehrfach druecken: vom Ziel des laufenden Flugs weiter
-    if (richtung < 0) { fliegeZu(M.zoomRaus(von, ZOOM_FAKTOR), true); return; }
-    var id = M.zielWaehlen(von, rahmen(), W, H);
-    fliegeZu(M.zoomRein(von, id ? rahmen().get(id) : null, W, H, ZOOM_FAKTOR), true);
+    var von = flugAktiv ? flugAktiv.ziel : cam;
+    var id = richtung > 0 ? M.zielWaehlen(von, rahmen(), W, H) : null;
+    fliegeZu(M.zoomTippen(von, id ? rahmen().get(id) : null, richtung * TIPP_STUFEN, W, H), true);
   }
-  $("zoomrein").addEventListener("click", function () { zoomKnopf(1); });
-  $("zoomraus").addEventListener("click", function () { zoomKnopf(-1); });
+  // Knopf gedrueckt: sofort stufenlos zoomen, weich anlaufend und beschleunigend (rAF, zeitbasiert). Kurz getippt:
+  // der Schritt wird auf TIPP_STUFEN vervollstaendigt. Losgelassen: gleitet weich aus. Hinein zielt auf das naechste
+  // Objekt; ist es gross genug, auf das naechste kleinere darin (oder die Bildmitte).
+  var halten = null;
+  function halteZiel(h, jetzt) {
+    if (h.richtung < 0) return null;
+    var R = rahmen(), r = h.ziel && R.get(h.ziel);
+    if (r && M.objektBild(cam, r).gr < M.PASSEND * Math.min(W, H)) return r;
+    if (jetzt - h.gesucht < 250) return null;   // ohne Ziel nur viermal je Sekunde neu suchen
+    h.gesucht = jetzt; h.ziel = M.zielWaehlen(cam, R, W, H);
+    return h.ziel ? R.get(h.ziel) : null;
+  }
+  function halteStart(richtung, pointerId) {
+    uebersichtZu();
+    flugAktiv = null;
+    var jetzt = performance.now();
+    var h = { richtung: richtung, id: pointerId, t0: jetzt, letzt: jetzt, weg: 0, v: 0, ziel: null, gesucht: -1e9 };
+    halten = h;
+    var zoomEl = $("zoom");
+    zoomEl.classList.toggle("rein", richtung > 0); zoomEl.classList.toggle("raus", richtung < 0);
+    function schritt(t) {
+      if (halten !== h) return;
+      var dt = Math.min(0.05, Math.max(0, t - h.letzt) / 1000); h.letzt = t;
+      h.v = M.halteTempo((t - h.t0) / 1000);
+      zoomEl.classList.add(h.richtung > 0 ? "rein" : "raus");
+      var d = h.v * dt;
+      if (d > 0) { cam = M.zoomSchritt(cam, halteZiel(h, t), h.richtung * d); h.weg += d; kamStand++; zeichneBasis(); }
+      requestAnimationFrame(schritt);
+    }
+    requestAnimationFrame(schritt);
+  }
+  function halteEnde() {
+    var h = halten;
+    if (!h) return;
+    halten = null;
+    var jetzt = performance.now(), r = halteZiel(h, jetzt), v = Math.max(h.v, 0.05), ziel;
+    if (jetzt - h.t0 < HALTE_MS) ziel = M.zoomTippen(cam, r, h.richtung * Math.max(0, TIPP_STUFEN - h.weg), W, H);
+    else ziel = M.zoomSchritt(cam, r, h.richtung * h.v * AUSLAUF_S);
+    var rest = Math.abs(M.stufe(ziel) - M.stufe(cam));
+    // Auslauf mit Anfangstempo = letztes Haltetempo: x(t) = rest * (1 - (1 - t)^2) hat Anfangstempo 2 * rest / dauer
+    fliegeZu(ziel, true, { dauer: Math.max(140, Math.min(420, 2000 * rest / v)), auslauf: true });
+  }
+  [["zoomrein", 1], ["zoomraus", -1]].forEach(function (a) {
+    var b = $(a[0]), richtung = a[1];
+    b.addEventListener("pointerdown", function (e) {
+      if (e.button > 0 || halten) return;
+      e.preventDefault();
+      b.setPointerCapture(e.pointerId);
+      halteStart(richtung, e.pointerId);
+    });
+    ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (typ) {
+      b.addEventListener(typ, function (e) { if (halten && halten.id === e.pointerId) halteEnde(); });
+    });
+    b.addEventListener("click", function (e) { if (e.detail === 0) zoomKnopf(richtung); });   // nur Tastatur
+    b.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  });
 
-  function fliegeZu(ziel, kurz) {
+  function fliegeZu(ziel, kurz, wie) {
     var start = performance.now(), vonCam = M.kopie(cam);
     if (flugAktiv) { flugAktiv = null; }
     var f = M.flug(vonCam, ziel, Math.min(W, H));
     var ruhig = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    var dauer = ruhig ? 0 : kurz ? Math.min(900, 380 + 160 * Math.sqrt(Math.max(0, f.weg)))
+    var dauer = ruhig ? 0 : wie && wie.dauer ? wie.dauer : kurz ? Math.min(900, 380 + 160 * Math.sqrt(Math.max(0, f.weg)))
                                : Math.min(2600, 450 + 240 * Math.sqrt(Math.max(0, f.weg)));
     var flug = { ziel: ziel };
     flugAktiv = flug;
@@ -791,7 +847,7 @@
     function schritt(jetzt) {
       if (flugAktiv !== flug) { zoomEl.classList.remove("rein", "raus"); return; }
       var t = dauer ? Math.min(1, (jetzt - start) / dauer) : 1;
-      var e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      var e = wie && wie.auslauf ? 1 - (1 - t) * (1 - t) : t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
       cam = f.bei(e); kamStand++;
       var z = M.stufe(cam);
       if (Math.abs(z - zAlt) > 1e-4) { zoomEl.classList.toggle("rein", z > zAlt); zoomEl.classList.toggle("raus", z < zAlt); }
