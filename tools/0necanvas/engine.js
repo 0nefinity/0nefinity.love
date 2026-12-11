@@ -1672,10 +1672,7 @@
       }
       if (layer.valid && layer.canvas &&
           layer.canvas.width === pw && layer.canvas.height === ph) {
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.globalAlpha = 1;
-        ctx.shadowBlur = 0;
-        ctx.drawImage(layer.canvas, 0, 0);
+        blitLayer(layer);
         if (layer.capHit) capHit = true;
         return 0;
       }
@@ -1728,12 +1725,71 @@
       layer.pts = rbPts;
       capHit = capHit || outerCap;
       layer.valid = true;
+      layer.bb = layerBounds(layer.canvas);
 
+      blitLayer(layer);
+      return 0;
+    }
+
+    // Composite only the part of a cached layer that holds pixels: a layer
+    // is a full-screen canvas, but a stroke or symbol covers a sliver of it,
+    // and blitting every layer whole costs a full-screen pass per block
+    // per frame (measured: ~20 ms per layer under 4x CPU throttle).
+    function blitLayer(layer) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = 1;
       ctx.shadowBlur = 0;
-      ctx.drawImage(layer.canvas, 0, 0);
-      return 0;
+      var b = layer.bb;
+      if (!b) { ctx.drawImage(layer.canvas, 0, 0); return; }
+      if (b.w > 0 && b.h > 0) ctx.drawImage(layer.canvas, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
+    }
+
+    // Bounding box of non-transparent pixels, found on a box-filtered
+    // (repeated 2x halving) copy at most 256 px wide and padded by two
+    // small pixels, so faint glow tails stay inside. null = unknown.
+    var boundsA = null, boundsB = null;
+    function layerBounds(src) {
+      try {
+        var w = src.width, h = src.height;
+        if (!boundsA) {
+          boundsA = document.createElement('canvas');
+          boundsB = document.createElement('canvas');
+        }
+        var cur = src, cw = w, ch = h, flip = false;
+        while (cw > 256 || ch > 256) {
+          var nw = Math.max(1, Math.ceil(cw / 2)), nh = Math.max(1, Math.ceil(ch / 2));
+          var dst = flip ? boundsB : boundsA;
+          dst.width = nw; dst.height = nh; // also clears
+          dst.getContext('2d').drawImage(cur, 0, 0, cw, ch, 0, 0, nw, nh);
+          cur = dst; cw = nw; ch = nh; flip = !flip;
+        }
+        var rg = document.createElement('canvas');
+        rg.width = cw; rg.height = ch;
+        var g = rg.getContext('2d', { willReadFrequently: true });
+        g.drawImage(cur, 0, 0);
+        var d = g.getImageData(0, 0, cw, ch).data;
+        var x0 = cw, y0 = ch, x1 = -1, y1 = -1;
+        for (var y = 0; y < ch; y++) {
+          for (var x = 0; x < cw; x++) {
+            if (d[(y * cw + x) * 4 + 3] !== 0) {
+              if (x < x0) x0 = x;
+              if (x > x1) x1 = x;
+              if (y < y0) y0 = y;
+              if (y > y1) y1 = y;
+            }
+          }
+        }
+        if (x1 < 0) return { x: 0, y: 0, w: 0, h: 0 };
+        var fx = w / cw, fy = h / ch, pad = 2;
+        var bx0 = Math.max(0, Math.floor((x0 - pad) * fx));
+        var by0 = Math.max(0, Math.floor((y0 - pad) * fy));
+        var bx1 = Math.min(w, Math.ceil((x1 + 1 + pad) * fx));
+        var by1 = Math.min(h, Math.ceil((y1 + 1 + pad) * fy));
+        return { x: bx0, y: by0, w: bx1 - bx0, h: by1 - by0 };
+      } catch (e) {
+        console.error('OneCanvas: layer bounds failed, blitting whole layer', e);
+        return null;
+      }
     }
 
     /* ----- frame ----- */
