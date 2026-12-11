@@ -8240,7 +8240,15 @@ canvas {
     function getSymbolZoneHeight() {
       // Mobil: 50% der Viewport-Höhe (für mehr Text-Sichtbarkeit), Desktop: 70%
       const ratio = isTouchDevice() ? 0.50 : 0.7;
-      return window.innerHeight * ratio;
+      // Tablets (Touch, breiter als 768): Mitte sitzt bei 45 % Höhe, 50 % Zone reicht dann nicht,
+      // der Text rutschte unter das kreisende Symbol. Zone deshalb mindestens bis zur Unterkante
+      // des Symbols in Grundgroesse (Kreis 30 % + halbe Glyphe ~0.4 x 25 %), minus 20 px:
+      // darunter liegen noch 20 px Container-Margin und der Absatzabstand bis zum ersten Text.
+      // Mit Grundwerten statt cfg, damit Regler-Spiel den Text nicht verschiebt.
+      const minDim = Math.floor(Math.min(window.innerWidth, window.innerHeight) * 0.75);
+      const symbolBottomDoc = getResponsiveInitialOffsetY() + minDim * (0.30 + 0.25 * 0.4) - 20;
+      const containerTopDoc = symbolContainer.getBoundingClientRect().top + window.scrollY;
+      return Math.max(window.innerHeight * ratio, symbolBottomDoc - containerTopDoc);
     }
 
     function isPointInsideSymbolHitArea(clientX, clientY) {
