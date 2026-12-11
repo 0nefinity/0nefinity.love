@@ -79915,7 +79915,18 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      ro = new ResizeObserver(resize);
+      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
+      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
+      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
+      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
+      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
+      ro = new ResizeObserver(function () {
+        var pw = canvasEl.width, ph = canvasEl.height;
+        resize();
+        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
+          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
+        }
+      });
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -83650,11 +83661,9 @@ tools/0nedraw/0nedraw-mathe.js
                w: breitePx / c.s * FEIN_F, p: [0, 0, d], rx0: rx, ry0: ry };
     return vorbereiten(st);
   }
-  // false = Punkt liegt zu nah am vorigen (unter 0,35 px) und wird nicht aufgenommen
+  // Jeder Eingabepunkt wird aufgenommen, auch ein doppelter (Tim, 11.12.2026: "maximale Stiftpunkte natürlich mitschreiben").
   function strichPunkt(c, st, sx, sy, d) {
-    var x = rasterX(c, sx) - st.rx0, y = rasterY(c, sy) - st.ry0, p = st.p, n = p.length;
-    var mind = 0.35 / c.s * FEIN_F;
-    if (Math.abs(x - p[n - 3]) < mind && Math.abs(y - p[n - 2]) < mind) { if (d > p[n - 1]) p[n - 1] = d; return false; }
+    var x = rasterX(c, sx) - st.rx0, y = rasterY(c, sy) - st.ry0, p = st.p;
     p.push(x, y, d);
     if (x < st.bb[0]) st.bb[0] = x; if (x > st.bb[2]) st.bb[2] = x;
     if (y < st.bb[1]) st.bb[1] = y; if (y > st.bb[3]) st.bb[3] = y;
@@ -83681,12 +83690,56 @@ tools/0nedraw/0nedraw-mathe.js
 
   function floatStrich(st, ax, ay, g, schneiden, senke) {
     var p = st.p, n = p.length / 3, hw = st.w * g / 2;
-    var px = 0, py = 0, pr = 0;
+    var X = new Array(n), Y = new Array(n), R = new Array(n);
     for (var i = 0; i < n; i++) {
-      var x = ax + p[3 * i] * g, y = ay + p[3 * i + 1] * g, r = hw * druckFaktor(p[3 * i + 2]);
-      if (schneiden) kreisGeschnitten(x, y, r, senke); else senke.kreis(x, y, r);
-      if (i > 0) segment(px, py, pr, x, y, r, schneiden, senke);
-      px = x; py = y; pr = r;
+      X[i] = ax + p[3 * i] * g; Y[i] = ay + p[3 * i + 1] * g; R[i] = hw * druckFaktor(p[3 * i + 2]);
+    }
+    for (i = 0; i < n; i++) {
+      if (schneiden) kreisGeschnitten(X[i], Y[i], R[i], senke); else senke.kreis(X[i], Y[i], R[i]);
+      if (i > 0) kurvenStueck(X, Y, R, i, i === n - 1, schneiden, senke);
+    }
+  }
+
+  // Zwischen den Eingabepunkten: zentripetale Catmull-Rom-Kurve, die durch jeden Punkt geht (keine Ecken an den Punkten,
+  // kein Ueberschwingen, keine Schlaufen). Stueck i-1 -> i braucht den Nachbarn i+1; das juengste Stueck (letztes = true)
+  // bleibt gerade. Das Live-Bild ruft genau diese Funktion mit denselben Punkten, also entsteht der Strich so, wie er
+  // bleibt: nichts formt sich nach dem Absetzen um.
+  var KURVE_PX = 2, KURVE_MAX = 64;
+  function kurvenStueck(X, Y, R, i, letztes, schneiden, senke) {
+    var a = i - 1, x1 = X[a], y1 = Y[a], x2 = X[i], y2 = Y[i];
+    var l = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+    if (!(l > 0)) return;
+    var m = Math.min(KURVE_MAX, Math.ceil(l / KURVE_PX));
+    if (letztes || m < 2) { segment(x1, y1, R[a], x2, y2, R[i], schneiden, senke); return; }
+    var x0, y0, x3 = X[i + 1], y3 = Y[i + 1];
+    if (a > 0) { x0 = X[a - 1]; y0 = Y[a - 1]; } else { x0 = 2 * x1 - x2; y0 = 2 * y1 - y2; }
+    var d12 = Math.sqrt(l), d01 = Math.sqrt(Math.hypot(x1 - x0, y1 - y0)), d23 = Math.sqrt(Math.hypot(x3 - x2, y3 - y2));
+    if (d01 < 1e-6) d01 = d12;
+    if (d23 < 1e-6) d23 = d12;
+    // Tangenten der nicht-uniformen Catmull-Rom-Kurve, auf das Intervall [0, 1] des Stuecks skaliert
+    var t1x = ((x1 - x0) / d01 - (x2 - x0) / (d01 + d12) + (x2 - x1) / d12) * d12;
+    var t1y = ((y1 - y0) / d01 - (y2 - y0) / (d01 + d12) + (y2 - y1) / d12) * d12;
+    var t2x = ((x2 - x1) / d12 - (x3 - x1) / (d12 + d23) + (x3 - x2) / d23) * d12;
+    var t2y = ((y2 - y1) / d12 - (y3 - y1) / (d12 + d23) + (y3 - y2) / d23) * d12;
+    var qx = new Array(m + 1), qy = new Array(m + 1), qr = new Array(m + 1);
+    for (var j = 0; j <= m; j++) {
+      var t = j / m, t2 = t * t, t3 = t2 * t;
+      var h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+      qx[j] = h00 * x1 + h10 * t1x + h01 * x2 + h11 * t2x;
+      qy[j] = h00 * y1 + h10 * t1y + h01 * y2 + h11 * t2y;
+      qr[j] = R[a] + (R[i] - R[a]) * t;
+    }
+    // Normalen an den Gelenken gemittelt: benachbarte Vierecke teilen ihre Kante, die Kontur bleibt dicht
+    var nx = new Array(m + 1), ny = new Array(m + 1);
+    for (j = 0; j <= m; j++) {
+      var u = Math.max(0, j - 1), v = Math.min(m, j + 1), dx = qx[v] - qx[u], dy = qy[v] - qy[u], dl = Math.sqrt(dx * dx + dy * dy);
+      if (dl > 0) { nx[j] = -dy / dl; ny[j] = dx / dl; } else { nx[j] = -(y2 - y1) / l; ny[j] = (x2 - x1) / l; }
+    }
+    for (j = 0; j < m; j++) {
+      var q = [qx[j] + nx[j] * qr[j], qy[j] + ny[j] * qr[j], qx[j + 1] + nx[j + 1] * qr[j + 1], qy[j + 1] + ny[j + 1] * qr[j + 1],
+               qx[j + 1] - nx[j + 1] * qr[j + 1], qy[j + 1] - ny[j + 1] * qr[j + 1], qx[j] - nx[j] * qr[j], qy[j] - ny[j] * qr[j]];
+      if (schneiden) { q = boxSchnitt(q); if (q.length < 6) continue; }
+      senke.poly(positiv(q));
     }
   }
   function segment(ax, ay, ra, bx, by, rb, schneiden, senke) {
@@ -83999,7 +84052,7 @@ tools/0nedraw/0nedraw-mathe.js
     bitlen: bitlen, zuZahl: zuZahl, quotient: quotient, isqrt: isqrt, log2Big: log2Big,
     kamera: kamera, kopie: kopie, gleich: gleich, normiere: normiere, verschiebe: verschiebe, zoome: zoome, stufe: stufe,
     mitteExakt: mitteExakt, kameraAus: kameraAus, bildX: bildX, bildY: bildY, rasterX: rasterX, rasterY: rasterY,
-    druckFaktor: druckFaktor, vorbereiten: vorbereiten, strichAnfang: strichAnfang, strichPunkt: strichPunkt, strichZeichnen: strichZeichnen, flaeche: flaeche,
+    druckFaktor: druckFaktor, vorbereiten: vorbereiten, strichAnfang: strichAnfang, strichPunkt: strichPunkt, strichZeichnen: strichZeichnen, kurvenStueck: kurvenStueck, flaeche: flaeche,
     gitter: gitter, kameraFuer: kameraFuer, flug: flug, zoomText: zoomText, kameraText: kameraText, kameraAusText: kameraAusText
   };
   if (typeof module !== "undefined" && module.exports) module.exports = M; else wurzel.ZeichnenMathe = M;
@@ -84281,8 +84334,9 @@ tools/0nedraw/0nedraw.js
     }
     var st = M.strichAnfang(cam, p[0], p[1], d, BREITEN[einst.breite]);
     st.id = neueId(); st.o = aktObjekt.id; st.c = einst.farbe; st.t = jetzt;
-    strich = { st: st, pid: e.pointerId, lx: p[0], ly: p[1], lr: radiusPx(d), t0: performance.now() };
-    cl.fillStyle = st.c; cl.beginPath(); pfadSenke(cl).kreis(p[0], p[1], strich.lr); cl.fill();
+    st.z = [0];
+    strich = { st: st, pid: e.pointerId, X: [p[0]], Y: [p[1]], R: [radiusPx(d)], t0: performance.now(), ts0: e.timeStamp, typ: e.pointerType };
+    cl.fillStyle = st.c; cl.beginPath(); pfadSenke(cl).kreis(p[0], p[1], strich.R[0]); cl.fill();
   }
   function stueckMalen(ctx, ax, ay, ra, bx, by, rb) {
     var dx = bx - ax, dy = by - ay, l = Math.sqrt(dx * dx + dy * dy);
@@ -84293,32 +84347,40 @@ tools/0nedraw/0nedraw.js
       ctx.moveTo(q[0], q[1]); ctx.lineTo(q[2], q[3]); ctx.lineTo(q[4], q[5]); ctx.lineTo(q[6], q[7]); ctx.closePath();
     }
   }
+  // Jeder Eingabepunkt (alle coalesced events) kommt in den Strich. Live gemalt wird mit derselben Kurvenfunktion wie
+  // spaeter die Basis: das Stueck vor dem vorletzten Punkt wird fest gemalt, sobald sein Nachbar da ist; nur das juengste
+  // Stueck (gerade) und die Vorhersage liegen auf der Vorschau-Ebene und werden bei jedem Ereignis neu gemalt.
   function strichWeiter(e) {
     var liste = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     if (!liste.length) liste = [e];
+    var X = strich.X, Y = strich.Y, R = strich.R, sl = pfadSenke(cl);
     cl.fillStyle = strich.st.c; cl.beginPath();
     for (var i = 0; i < liste.length; i++) {
       var ev = liste[i], p = bildpunkt(ev), d = druck(ev);
-      if (!M.strichPunkt(cam, strich.st, p[0], p[1], d)) continue;
-      var r = radiusPx(d);
-      stueckMalen(cl, strich.lx, strich.ly, strich.lr, p[0], p[1], r);
-      strich.lx = p[0]; strich.ly = p[1]; strich.lr = r;
+      M.strichPunkt(cam, strich.st, p[0], p[1], d);
+      strich.st.z.push(Math.max(0, Math.round(ev.timeStamp - strich.ts0)));
+      X.push(p[0]); Y.push(p[1]); R.push(radiusPx(d));
+      var n = X.length;
+      sl.kreis(p[0], p[1], R[n - 1]);
+      if (n >= 3) M.kurvenStueck(X, Y, R, n - 2, false, false, sl);
     }
     cl.fill("nonzero");
-    // Vorhersage: nur Vorschau-Ebene, wird bei jedem Ereignis neu gemalt
+    zaehlePunkte(liste.length, e.timeStamp);
     leeren(cv);
+    cv.fillStyle = strich.st.c; cv.beginPath();
+    n = X.length;
+    if (n >= 2) M.kurvenStueck(X, Y, R, n - 1, true, false, pfadSenke(cv));
+    // Vorhersage: nur Vorschau, nie gespeichert
     var vorher = e.getPredictedEvents ? e.getPredictedEvents() : [];
-    if (vorher.length) {
-      cv.fillStyle = strich.st.c; cv.beginPath();
-      var lx = strich.lx, ly = strich.ly, lr = strich.lr;
-      for (i = 0; i < vorher.length; i++) { var q = bildpunkt(vorher[i]); stueckMalen(cv, lx, ly, lr, q[0], q[1], lr); lx = q[0]; ly = q[1]; }
-      cv.fill("nonzero");
-    }
+    var lx = X[n - 1], ly = Y[n - 1], lr = R[n - 1];
+    for (i = 0; i < vorher.length; i++) { var q = bildpunkt(vorher[i]); stueckMalen(cv, lx, ly, lr, q[0], q[1], lr); lx = q[0]; ly = q[1]; }
+    cv.fill("nonzero");
     latenzMessen(e.timeStamp);
     if (strich.st.p.length >= MAX_PUNKTE * 3) { var weiter = e; strichBeenden(); strichBeginnen(weiter); }
   }
   function strichBeenden() {
     var st = strich.st;
+    punkteMerken(strich.typ);
     strich = null;
     delete st.rx0; delete st.ry0;
     striche.set(st.id, st); stricheGeaendert();
@@ -84335,12 +84397,23 @@ tools/0nedraw/0nedraw.js
     reihe(latenz.handler, jetzt - t0);
     requestAnimationFrame(function () { reihe(latenz.frame, performance.now() - t0); if (messen) messAnzeigen(); });
   }
+  // Eingabepunkte je Sekunde des laufenden Strichs (ab ?mess sichtbar; letzter Wert je Zeigerart im localStorage)
+  function zaehlePunkte(k, ts) {
+    strich.np = (strich.np || 1) + k;
+    var dauer = ts - strich.ts0;
+    if (dauer > 150) latenz.pps = Math.round((strich.np - 1) / dauer * 1000);
+  }
+  function punkteMerken(typ) {
+    if (latenz.pps == null) return;
+    var alt = lesenLokal("zeichnen-punkte-s", {}); alt[typ] = latenz.pps; schreibenLokal("zeichnen-punkte-s", alt);
+  }
   function reihe(a, v) { a.push(v); if (a.length > 400) a.shift(); }
   function quantil(a, q) { if (!a.length) return null; var s = a.slice().sort(function (x, y) { return x - y; }); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; }
   function messAnzeigen() {
     var m = $("mess"); m.hidden = false;
     m.textContent = "Eingabe bis gemalt  p50 " + fmt(quantil(latenz.handler, 0.5)) + "  p95 " + fmt(quantil(latenz.handler, 0.95)) +
-      "\nEingabe bis Frame   p50 " + fmt(quantil(latenz.frame, 0.5)) + "  p95 " + fmt(quantil(latenz.frame, 0.95));
+      "\nEingabe bis Frame   p50 " + fmt(quantil(latenz.frame, 0.5)) + "  p95 " + fmt(quantil(latenz.frame, 0.95)) +
+      "\nPunkte je Sekunde   " + (latenz.pps == null ? "-" : latenz.pps);
   }
   function fmt(v) { return v == null ? "-" : v.toFixed(1) + " ms"; }
 
@@ -84538,9 +84611,9 @@ tools/0nedraw/0nedraw.js
   var API = KONF.api || "";
   var schlange = API ? lesenLokal("zeichnen-schlange", []) : [], sendetGerade = false, fehlversuche = 0, wiederUhr = 0;
   var protokoll = API ? null : lesenLokal("0nedraw-protokoll", []);
-  function strichDaten(st) { return { id: st.id, o: st.o, L: st.L, ax: st.ax.toString(), ay: st.ay.toString(), w: st.w, c: st.c, p: st.p, t: st.t }; }
+  function strichDaten(st) { return { id: st.id, o: st.o, L: st.L, ax: st.ax.toString(), ay: st.ay.toString(), w: st.w, c: st.c, p: st.p, t: st.t, z: st.z }; }
   function strichAusDaten(d) {
-    return M.vorbereiten({ id: d.id, o: d.o, L: d.L, ax: BigInt(d.ax), ay: BigInt(d.ay), w: d.w, c: d.c, p: d.p, t: d.t });
+    return M.vorbereiten({ id: d.id, o: d.o, L: d.L, ax: BigInt(d.ax), ay: BigInt(d.ay), w: d.w, c: d.c, p: d.p, t: d.t, z: d.z });
   }
   function aendern(op) {
     if (!API) { protokoll.push(op); schreibenLokal("0nedraw-protokoll", protokoll); return; }
@@ -85517,7 +85590,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '', letzterStand = '', diagBis = {};
+  let letzterDiag = '';
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -85545,25 +85618,8 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
-    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
-    if (typeof d === 'object' && typeof d.text === 'string') {
-      const neu = (liste, feld) => {
-        if (!Array.isArray(liste)) return;
-        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
-        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
-      };
-      neu(d.rahmen, 'rahmen');
-      neu(d.ereignisse, 'ereignisse');
-      const stand = {};
-      if (d.fahrt) stand.fahrt = d.fahrt;
-      if (d.turm) stand.turm = d.turm;
-      if (Object.keys(stand).length) {
-        const st = JSON.stringify(stand);
-        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
-      }
-      d = { text: d.text };
-    }
+    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
+    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -85588,7 +85644,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);

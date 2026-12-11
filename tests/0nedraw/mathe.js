@@ -211,5 +211,49 @@ test("Plus zoomt auf naechstes Objekt, passt am Ende ein", function () {
   pruefe(M.gleich(f.bei(1), kt), "Flugende = Ziel");
 });
 
+test("jeder Eingabepunkt bleibt, auch nah beieinander", function () {
+  var c = M.kamera(0, 0n, 0n, 0.5, 0.5, 300);
+  var st = M.strichAnfang(c, 0, 0, 128, 4);
+  [[0.1, 0], [0.1, 0], [0.2, 0.05], [5, 5]].forEach(function (p) { M.strichPunkt(c, st, p[0], p[1], 128); });
+  pruefe(st.p.length === 15, "5 Punkte gespeichert: " + st.p.length / 3);
+});
+
+test("Kurve: geht durch jeden Punkt, Live-Bild = Endbild, Kreis ohne Ecken", function () {
+  var c = M.kamera(0, 0n, 0n, 0.5, 0.5, 300);
+  // schneller Kreis, nur 12 Punkte (30 Grad Abstand, Sehnen ~78 px): als Polygon waeren die Ecken 10 px tief
+  var R0 = 150, n = 13, pts = [];
+  for (var i = 0; i < n; i++) pts.push([R0 * Math.cos(i * Math.PI / 6), R0 * Math.sin(i * Math.PI / 6)]);
+  var st = M.strichAnfang(c, pts[0][0], pts[0][1], 128, 4);
+  pts.slice(1).forEach(function (p) { M.strichPunkt(c, st, p[0], p[1], 128); });
+  var ende = sammle(c, W, H, st);
+  // Mittellinie der Vierecke (Mitte der beiden Kanten) liegt nah am echten Kreis (ausser im juengsten, geraden Stueck)
+  var maxAbw = 0, letzteSehne = 0;
+  ende.polys.forEach(function (q) {
+    var mx = (q[0] + q[6]) / 2, my = (q[1] + q[7]) / 2, w = Math.atan2(my, mx);
+    if (w < 0) w += 2 * Math.PI;
+    if (w > 11 * Math.PI / 6 - 0.01 || w < Math.PI / 6) return;   // erstes Stueck (ohne Vorgaenger) und juengstes (gerade) aussen vor
+    maxAbw = Math.max(maxAbw, Math.abs(Math.hypot(mx, my) - R0));
+  });
+  pruefe(maxAbw < 1.5, "Kurve weicht hoechstens 1,5 px vom Kreis ab: " + maxAbw.toFixed(2));
+  // Live: dieselben Aufrufe in der Reihenfolge des Zeichnens (fest gemalt + zuletzt das gerade juengste Stueck)
+  var X = [], Y = [], Rr = [], live = [];
+  var senke = { kreis: function () {}, poly: function (q) { live.push(q); } };
+  ende.kreise.forEach(function (k, j) {
+    X.push(k[0]); Y.push(k[1]); Rr.push(k[2]);
+    if (j >= 2) M.kurvenStueck(X, Y, Rr, j - 1, false, false, senke);
+  });
+  M.kurvenStueck(X, Y, Rr, X.length - 1, true, false, senke);
+  pruefe(live.length === ende.polys.length, "Live und Ende gleich viele Flaechen: " + live.length + " / " + ende.polys.length);
+  var diff = 0;
+  for (i = 0; i < Math.min(live.length, ende.polys.length); i++) for (var j = 0; j < live[i].length; j++) diff = Math.max(diff, Math.abs(live[i][j] - ende.polys[i][j]));
+  pruefe(diff < 1e-9, "Live-Bild = Endbild (max Abweichung " + diff + ")");
+  // Kurve geht durch die Eingabepunkte: jeder Punkt ist Ecke eines Vierecks-Mittelpunkts
+  pts.forEach(function (p, k) {
+    var best = 1e9;
+    ende.polys.forEach(function (q) { best = Math.min(best, Math.hypot((q[0] + q[6]) / 2 - p[0], (q[1] + q[7]) / 2 - p[1]), Math.hypot((q[2] + q[4]) / 2 - p[0], (q[3] + q[5]) / 2 - p[1])); });
+    pruefe(best < 0.01, "Punkt " + k + " liegt auf der Kurve: " + best);
+  });
+});
+
 console.log(JSON.stringify({ faelle: faelle, fehler: fehler }));
 process.exit(fehler ? 1 : 0);
