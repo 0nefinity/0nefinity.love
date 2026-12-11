@@ -74453,6 +74453,7 @@ tools/0necanvas/blocks-dinge.js
     return out;
   }
 
+  var OVERLAY_MIN_GAP_PX = 14; // thin out control point dots on dense strokes
   var PFAD_LEVELS = 8; // width buckets per unit of baseW
 
   function pfadRun(pts, a, b, lvl, baseW, col, glow) {
@@ -74670,10 +74671,14 @@ tools/0necanvas/blocks-dinge.js
         k: 'poly', pts: world, closed: !!p.schliessen,
         w: 1 / s, col: 'rgba(168,184,232,0.35)', dash: [5 / s, 5 / s]
       }];
-      // midpoint markers (insert affordance), dimmer than point handles
+      // midpoint markers (insert affordance), dimmer than point handles;
+      // only on segments long enough on screen, freehand strokes carry
+      // hundreds of control points and would drown in dots
       var segs = p.schliessen ? n : n - 1;
       for (i = 0; i < segs; i++) {
         var j = (i + 1) % n;
+        var sl = Math.hypot(world[2 * j] - world[2 * i], world[2 * j + 1] - world[2 * i + 1]) * s;
+        if (sl < OVERLAY_MIN_GAP_PX * 2) continue;
         prims.push({
           k: 'dot',
           x: (world[2 * i] + world[2 * j]) / 2,
@@ -74681,9 +74686,14 @@ tools/0necanvas/blocks-dinge.js
           r: 2.6 / s, col: 'rgba(168,184,232,0.5)'
         });
       }
+      // point dots: at least OVERLAY_MIN_GAP_PX apart on screen
+      var lastX = 0, lastY = 0;
       for (i = 0; i < n; i++) {
+        if (i > 0 && i < n - 1 &&
+            Math.hypot(world[2 * i] - lastX, world[2 * i + 1] - lastY) * s < OVERLAY_MIN_GAP_PX) continue;
+        lastX = world[2 * i]; lastY = world[2 * i + 1];
         prims.push({
-          k: 'dot', x: world[2 * i], y: world[2 * i + 1],
+          k: 'dot', x: lastX, y: lastY,
           r: 4.5 / s, col: '#a8b8e8', glow: 6
         });
       }
@@ -79397,10 +79407,7 @@ tools/0necanvas/engine.js
       }
       if (layer.valid && layer.canvas &&
           layer.canvas.width === pw && layer.canvas.height === ph) {
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.globalAlpha = 1;
-        ctx.shadowBlur = 0;
-        ctx.drawImage(layer.canvas, 0, 0);
+        blitLayer(layer);
         if (layer.capHit) capHit = true;
         return 0;
       }
@@ -79453,12 +79460,71 @@ tools/0necanvas/engine.js
       layer.pts = rbPts;
       capHit = capHit || outerCap;
       layer.valid = true;
+      layer.bb = layerBounds(layer.canvas);
 
+      blitLayer(layer);
+      return 0;
+    }
+
+    // Composite only the part of a cached layer that holds pixels: a layer
+    // is a full-screen canvas, but a stroke or symbol covers a sliver of it,
+    // and blitting every layer whole costs a full-screen pass per block
+    // per frame (measured: ~20 ms per layer under 4x CPU throttle).
+    function blitLayer(layer) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = 1;
       ctx.shadowBlur = 0;
-      ctx.drawImage(layer.canvas, 0, 0);
-      return 0;
+      var b = layer.bb;
+      if (!b) { ctx.drawImage(layer.canvas, 0, 0); return; }
+      if (b.w > 0 && b.h > 0) ctx.drawImage(layer.canvas, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
+    }
+
+    // Bounding box of non-transparent pixels, found on a box-filtered
+    // (repeated 2x halving) copy at most 256 px wide and padded by two
+    // small pixels, so faint glow tails stay inside. null = unknown.
+    var boundsA = null, boundsB = null;
+    function layerBounds(src) {
+      try {
+        var w = src.width, h = src.height;
+        if (!boundsA) {
+          boundsA = document.createElement('canvas');
+          boundsB = document.createElement('canvas');
+        }
+        var cur = src, cw = w, ch = h, flip = false;
+        while (cw > 256 || ch > 256) {
+          var nw = Math.max(1, Math.ceil(cw / 2)), nh = Math.max(1, Math.ceil(ch / 2));
+          var dst = flip ? boundsB : boundsA;
+          dst.width = nw; dst.height = nh; // also clears
+          dst.getContext('2d').drawImage(cur, 0, 0, cw, ch, 0, 0, nw, nh);
+          cur = dst; cw = nw; ch = nh; flip = !flip;
+        }
+        var rg = document.createElement('canvas');
+        rg.width = cw; rg.height = ch;
+        var g = rg.getContext('2d', { willReadFrequently: true });
+        g.drawImage(cur, 0, 0);
+        var d = g.getImageData(0, 0, cw, ch).data;
+        var x0 = cw, y0 = ch, x1 = -1, y1 = -1;
+        for (var y = 0; y < ch; y++) {
+          for (var x = 0; x < cw; x++) {
+            if (d[(y * cw + x) * 4 + 3] !== 0) {
+              if (x < x0) x0 = x;
+              if (x > x1) x1 = x;
+              if (y < y0) y0 = y;
+              if (y > y1) y1 = y;
+            }
+          }
+        }
+        if (x1 < 0) return { x: 0, y: 0, w: 0, h: 0 };
+        var fx = w / cw, fy = h / ch, pad = 2;
+        var bx0 = Math.max(0, Math.floor((x0 - pad) * fx));
+        var by0 = Math.max(0, Math.floor((y0 - pad) * fy));
+        var bx1 = Math.min(w, Math.ceil((x1 + 1 + pad) * fx));
+        var by1 = Math.min(h, Math.ceil((y1 + 1 + pad) * fy));
+        return { x: bx0, y: by0, w: bx1 - bx0, h: by1 - by0 };
+      } catch (e) {
+        console.error('OneCanvas: layer bounds failed, blitting whole layer', e);
+        return null;
+      }
     }
 
     /* ----- frame ----- */

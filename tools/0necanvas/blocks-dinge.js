@@ -541,6 +541,7 @@
     return out;
   }
 
+  var OVERLAY_MIN_GAP_PX = 14; // thin out control point dots on dense strokes
   var PFAD_LEVELS = 8; // width buckets per unit of baseW
 
   function pfadRun(pts, a, b, lvl, baseW, col, glow) {
@@ -758,10 +759,14 @@
         k: 'poly', pts: world, closed: !!p.schliessen,
         w: 1 / s, col: 'rgba(168,184,232,0.35)', dash: [5 / s, 5 / s]
       }];
-      // midpoint markers (insert affordance), dimmer than point handles
+      // midpoint markers (insert affordance), dimmer than point handles;
+      // only on segments long enough on screen, freehand strokes carry
+      // hundreds of control points and would drown in dots
       var segs = p.schliessen ? n : n - 1;
       for (i = 0; i < segs; i++) {
         var j = (i + 1) % n;
+        var sl = Math.hypot(world[2 * j] - world[2 * i], world[2 * j + 1] - world[2 * i + 1]) * s;
+        if (sl < OVERLAY_MIN_GAP_PX * 2) continue;
         prims.push({
           k: 'dot',
           x: (world[2 * i] + world[2 * j]) / 2,
@@ -769,9 +774,14 @@
           r: 2.6 / s, col: 'rgba(168,184,232,0.5)'
         });
       }
+      // point dots: at least OVERLAY_MIN_GAP_PX apart on screen
+      var lastX = 0, lastY = 0;
       for (i = 0; i < n; i++) {
+        if (i > 0 && i < n - 1 &&
+            Math.hypot(world[2 * i] - lastX, world[2 * i + 1] - lastY) * s < OVERLAY_MIN_GAP_PX) continue;
+        lastX = world[2 * i]; lastY = world[2 * i + 1];
         prims.push({
-          k: 'dot', x: world[2 * i], y: world[2 * i + 1],
+          k: 'dot', x: lastX, y: lastY,
           r: 4.5 / s, col: '#a8b8e8', glow: 6
         });
       }
