@@ -8240,7 +8240,15 @@ canvas {
     function getSymbolZoneHeight() {
       // Mobil: 50% der Viewport-Höhe (für mehr Text-Sichtbarkeit), Desktop: 70%
       const ratio = isTouchDevice() ? 0.50 : 0.7;
-      return window.innerHeight * ratio;
+      // Tablets (Touch, breiter als 768): Mitte sitzt bei 45 % Höhe, 50 % Zone reicht dann nicht,
+      // der Text rutschte unter das kreisende Symbol. Zone deshalb mindestens bis zur Unterkante
+      // des Symbols in Grundgroesse (Kreis 30 % + halbe Glyphe ~0.4 x 25 %), minus 20 px:
+      // darunter liegen noch 20 px Container-Margin und der Absatzabstand bis zum ersten Text.
+      // Mit Grundwerten statt cfg, damit Regler-Spiel den Text nicht verschiebt.
+      const minDim = Math.floor(Math.min(window.innerWidth, window.innerHeight) * 0.75);
+      const symbolBottomDoc = getResponsiveInitialOffsetY() + minDim * (0.30 + 0.25 * 0.4) - 20;
+      const containerTopDoc = symbolContainer.getBoundingClientRect().top + window.scrollY;
+      return Math.max(window.innerHeight * ratio, symbolBottomDoc - containerTopDoc);
     }
 
     function isPointInsideSymbolHitArea(clientX, clientY) {
@@ -79791,18 +79799,7 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
-      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
-      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
-      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
-      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
-      ro = new ResizeObserver(function () {
-        var pw = canvasEl.width, ph = canvasEl.height;
-        resize();
-        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
-          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
-        }
-      });
+      ro = new ResizeObserver(resize);
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -83854,7 +83851,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '';
+  let letzterDiag = '', letzterStand = '', diagBis = {};
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -83882,8 +83879,25 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
-    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
+    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
+    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
+    if (typeof d === 'object' && typeof d.text === 'string') {
+      const neu = (liste, feld) => {
+        if (!Array.isArray(liste)) return;
+        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
+        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
+      };
+      neu(d.rahmen, 'rahmen');
+      neu(d.ereignisse, 'ereignisse');
+      const stand = {};
+      if (d.fahrt) stand.fahrt = d.fahrt;
+      if (d.turm) stand.turm = d.turm;
+      if (Object.keys(stand).length) {
+        const st = JSON.stringify(stand);
+        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
+      }
+      d = { text: d.text };
+    }
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -83908,7 +83922,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);
