@@ -20953,6 +20953,460 @@ lets make the 9D move and let some space for your phantasy, what you wanna do wi
 </html>
 --------------------
 
+beweis.html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <!--#include virtual="/includes/something-in-the-head.html" -->
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>0nefinity - 0 ≡ 1 ≡ ∞, proved with zero, one and infinitely many axioms</title>
+<style>
+.paper, .paper * { white-space: normal; }
+.paper {
+  max-width: 42rem;
+  padding: 4.5rem 1.25rem 4rem;
+  text-align: left;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+  overflow-wrap: break-word;
+  line-height: 1.6;
+}
+.paper header { text-align: center; margin-bottom: 2.5rem; }
+.paper h1 { font-size: 2.4rem; margin: 0 0 0.6rem; letter-spacing: 0.02em; }
+.paper .sub { font-size: 1.15rem; margin: 0.2rem 0; }
+.paper .small { font-size: 0.9rem; color: var(--ui-text-70); margin: 0.2rem 0; }
+.paper .downloads {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem;
+  margin: 1.8rem 0 0;
+}
+.paper .downloads a {
+  font-size: 0.9rem; text-decoration: none;
+  padding: 0.35rem 0.9rem;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: 999px;
+}
+.paper .downloads a:hover, .paper .downloads a:focus-visible { border-color: var(--text-color); }
+.paper h2 { font-size: 1.55rem; margin: 3rem 0 1rem; line-height: 1.3; }
+.paper h3 { font-size: 1.15rem; margin: 2.2rem 0 0.6rem; line-height: 1.35; }
+.paper .num { display: inline-block; min-width: 1.6em; }
+.paper h2 .num { min-width: 1.4em; }
+.paper .toc .num, .paper h3 .num { min-width: 2.2em; }
+.paper .abstract { margin: 2rem 0; padding: 0 0.4rem; font-size: 0.95rem; }
+.paper .abstract h2 { font-size: 1rem; text-align: center; margin: 0 0 0.4rem; }
+.paper .abstract p { margin: 0.4rem 0; }
+.paper p { margin: 0.9rem 0; }
+.paper .run { font-weight: bold; margin-right: 0.4em; }
+.paper i.q { font-style: italic; }
+.paper code {
+  font-family: ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  font-size: 0.86em;
+  overflow-wrap: anywhere;
+  hyphens: none;
+}
+.paper var { font-style: italic; }
+.paper sub, .paper sup { line-height: 0; }
+.paper .thm { margin: 1.2rem 0; }
+.paper .thm > .body { font-style: italic; }
+.paper .thm .body code, .paper .thm .body .up { font-style: normal; }
+.paper .remark { margin: 1.2rem 0; }
+.paper .remark .head { font-style: italic; margin-right: 0.4em; }
+.paper ul, .paper ol { padding-left: 1.4rem; margin: 0.8rem 0; }
+.paper li { margin: 0.45rem 0; }
+.paper ol.lbl { list-style: none; padding-left: 2.4rem; }
+.paper ol.lbl > li { position: relative; }
+.paper ol.lbl > li > .l { position: absolute; left: -2.4rem; width: 2rem; text-align: right; font-weight: bold; }
+.paper blockquote { margin: 1rem 0; padding: 0 0 0 1rem; border-left: 1px solid var(--ui-border); font-style: italic; }
+.paper blockquote p { margin: 0.5rem 0; }
+.paper .toc { margin: 2rem 0; font-size: 0.95rem; }
+.paper .toc h2 { font-size: 1.2rem; margin: 0 0 0.6rem; }
+.paper .toc ol { list-style: none; padding-left: 0; margin: 0; }
+.paper .toc ol ol { padding-left: 1.6rem; }
+.paper .toc li { margin: 0.2rem 0; }
+.paper .toc a { text-decoration: none; }
+.paper .toc a:hover, .paper .toc a:focus-visible { text-decoration: underline; }
+.paper .tbl { overflow-x: auto; margin: 1.2rem 0; }
+.paper table { border-collapse: collapse; margin: 0 auto; font-size: 0.9rem; }
+.paper th, .paper td { text-align: left; vertical-align: top; padding: 0.35rem 0.6rem; }
+.paper thead th { border-top: 1px solid var(--text-color); border-bottom: 1px solid var(--ui-border-stronger); font-weight: normal; }
+.paper tbody tr:last-child td { border-bottom: 1px solid var(--text-color); }
+.paper td code { overflow-wrap: anywhere; }
+.paper .refs { font-size: 0.9rem; padding-left: 0; list-style: none; }
+.paper .refs li { position: relative; padding-left: 2.6rem; }
+.paper .refs li > .l { position: absolute; left: 0; }
+.paper a.cite { text-decoration: none; }
+.paper .end { text-align: center; font-size: 0.85rem; margin-top: 4rem; color: var(--ui-text-70); }
+.paper .end.allowed { margin-top: 0.4rem; color: var(--text-color); }
+@media print {
+  @page { size: A4; margin: 0; }
+  html, body {
+    background: var(--bg-color) !important;
+    color: var(--text-color) !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  body { display: block; text-shadow: none; }
+  #meta-nav, .back-button, .menu, .ctrl-panel, .paper .downloads, [class^="oe-"], [id^="oe-"] { display: none !important; }
+  .paper {
+    max-width: none; width: 100%;
+    padding: 18mm 20mm;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    font-size: 10.5pt;
+  }
+  .paper a { text-decoration: none; }
+  .paper h2, .paper h3 { break-after: avoid; }
+  .paper .thm, .paper .remark, .paper table, .paper blockquote, .paper li { break-inside: avoid; }
+  .paper .tbl { overflow: visible; }
+}
+@media (max-width: 30rem) {
+  .paper { padding-left: 1rem; padding-right: 1rem; }
+  .paper h1 { font-size: 2rem; }
+  .paper h2 { font-size: 1.3rem; }
+  .paper h3 { font-size: 1.05rem; }
+  .paper ol.lbl { padding-left: 2rem; }
+  .paper ol.lbl > li > .l { left: -2rem; width: 1.7rem; }
+}
+</style>
+</head>
+<body>
+<main class="O18 paper">
+
+<header>
+  <h1>0nefinity</h1>
+  <p class="sub">0 ≡ 1 ≡ ∞, proved with zero, one and infinitely many axioms</p>
+  <p class="small">Private draft, not submitted</p>
+  <p class="sub" style="margin-top:1.2rem">Tim Breitmar</p>
+  <p class="small">with a Lean 4 companion; prepared with Claude (Anthropic) as workshop</p>
+  <p class="small">12 December 2026</p>
+  <nav class="downloads">
+    <a href="/assets/beweis/0nefinity.pdf" download type="application/pdf">0nefinity.pdf</a>
+    <a href="/assets/beweis/018-aelteste-wesenheit.pdf" download type="application/pdf" hreflang="de">018-aelteste-wesenheit.pdf</a>
+  </nav>
+</header>
+
+<section class="abstract">
+<h2>Abstract</h2>
+<p>0nefinity is an artistic and philosophical web project built around one thesis: 0 ≡ 1 ≡ ∞, read not as an equation between numbers but as three states that every thing has at once. This draft asks whether parts of that thesis admit a strict proof, and how such a proof could itself carry the thesis in its form. We give (i) a <em>performative</em> argument: whoever does mathematics is, at that moment, faced with a real infinity (every written sentence already has infinitely many consequences) and with an absolute one (the totality of what can be formalised is no set); what is proved is the <em>facing</em>, not an object called the absolute infinite. We give (ii) a theorem stating that every axiom system has zero, one and infinitely many axioms simultaneously, so that any proof of anything is in this sense a 0nefinity proof. And we give (iii) a collection of small, machine-checked facts in Lean 4 with Mathlib: adding zero arbitrarily often, the ring in which 0 = 1, the Riemann sphere on which 0, 1, ∞ form a single orbit, three standard values of <var>x</var>/0, an identity element for ∞, and the countability argument that most things cannot be said. All mathematics used is known. What is new is the arrangement and the reading. A final section lists, without softening, what is not proved.</p>
+</section>
+
+<p lang="de"><span class="run">Zusammenfassung.</span>0nefinity ist ein künstlerisch-philosophisches Webprojekt mit der These 0 ≡ 1 ≡ ∞: drei Zustände, die jedes Ding zugleich hat. Dieser Entwurf zeigt drei Dinge. Erstens einen performativen Beweis: Wer Mathematik betreibt, steht in diesem Moment einer realen Unendlichkeit gegenüber (jeder hingeschriebene Satz hat schon unendlich viele Folgerungen) und einer absoluten (die Gesamtheit des Formalisierbaren ist keine Menge). Bewiesen wird das Gegenüberstehen, nicht die Existenz eines Objekts. Zweitens einen Satz: Jedes Axiomensystem hat zugleich null, ein und unendlich viele Axiome. Drittens eine Reihe kleiner, in Lean 4 maschinell geprüfter Sätze. Die verwendete Mathematik ist bekannt; neu sind Anordnung und Lesart. Was nicht bewiesen ist, steht im letzten Abschnitt.</p>
+
+<p><span class="run">A note on form.</span>The project treats form and content as inseparable. Its author, on the project: “<i class="q" lang="de">Texte, Namen, Symbole, Dateinamen, Funktionen, wie das UI funktioniert, wenn du dich mal umschaust, fast alles ist mehrdeutig und Teil des Kunstwerks. Ganz im Sinne von Douglas Hofstadter, GEB: Inhalt und Form sind nicht trennbar. Gelebte Mehrdeutigkeit.</i>” The paper therefore has three parts, named <b>0</b>, <b>1</b> and <b>∞</b>: what needs no axioms, the one argument, and what stays open. Quotations from the project and from conversations with its author are given verbatim, in the original language and spelling, marked in italics. Names of pages are kept as they are.</p>
+
+<nav class="toc" aria-label="Contents">
+<h2>Contents</h2>
+<ol>
+  <li><a href="#s0"><span class="num">0</span>What needs no axioms</a>
+    <ol>
+      <li><a href="#s0-1"><span class="num">0.1</span>The question</a></li>
+      <li><a href="#s0-2"><span class="num">0.2</span>Philosophical frame</a></li>
+      <li><a href="#s0-3"><span class="num">0.3</span>The performative proof</a></li>
+      <li><a href="#s0-4"><span class="num">0.4</span>Past ≡ present ≡ future ≡ now</a></li>
+      <li><a href="#s0-hidden">Hidden axioms</a></li>
+    </ol>
+  </li>
+  <li><a href="#s1"><span class="num">1</span>The one argument</a>
+    <ol>
+      <li><a href="#s1-1"><span class="num">1.1</span>Zero, one and infinitely many axioms at once</a></li>
+      <li><a href="#s1-2"><span class="num">1.2</span>Adding zero, as often as one likes</a></li>
+      <li><a href="#s1-3"><span class="num">1.3</span>The ring in which 0 = 1</a></li>
+      <li><a href="#s1-4"><span class="num">1.4</span>The Riemann sphere</a></li>
+      <li><a href="#s1-5"><span class="num">1.5</span>Division by zero, three times definite</a></li>
+      <li><a href="#s1-6"><span class="num">1.6</span>An identity element for infinity</a></li>
+      <li><a href="#s1-7"><span class="num">1.7</span>Most things cannot be said</a></li>
+      <li><a href="#s1-8"><span class="num">1.8</span>Writing 1 ≡ ∞</a></li>
+      <li><a href="#s1-9"><span class="num">1.9</span>Distillation</a></li>
+    </ol>
+  </li>
+  <li><a href="#s8"><span class="num">∞</span>What stays open</a>
+    <ol>
+      <li><a href="#s8-1"><span class="num">∞.1</span>What is not proved</a></li>
+      <li><a href="#s8-2"><span class="num">∞.2</span>New kinds of proof</a></li>
+      <li><a href="#s8-3"><span class="num">∞.3</span>One Lean, infinitely many proofs, zero people</a></li>
+      <li><a href="#s8-open">Open proof: 1 humanity, ∞ users</a></li>
+      <li><a href="#s8-4"><span class="num">∞.4</span>Publication</a></li>
+    </ol>
+  </li>
+  <li><a href="#refs">References</a></li>
+</ol>
+</nav>
+
+<!-- ====================================================================== 0 -->
+<h2 id="s0"><span class="num">0</span>What needs no axioms</h2>
+
+<h3 id="s0-1"><span class="num">0.1</span>The question</h3>
+
+<p>The draft began with a question: “<i class="q" lang="de">Hat eigentlich schon mal jemand bewiesen, dass man permanent von absoluter Unendlichkeit in jeder Facette umgeben ist?</i>” The honest first answer is no. Mathematics proves statements inside models; it says nothing about the world unless one adds assumptions. And the <em>absolute</em> infinite, in Cantor’s sense, is precisely what no proof can treat as an object. Cantor separated the transfinite, which can be counted and compared, from the absolute, which cannot be “increased or determined” and which he identified with what lies beyond mathematical grasp <a class="cite" href="#ref-2">[2</a>, <a class="cite" href="#ref-8">8]</a>. In his letters of 1899 he called totalities such as “all ordinals” <em>inconsistent multiplicities</em>: treating them as a set yields a contradiction, as Burali-Forti had shown for the ordinals <a class="cite" href="#ref-1">[1]</a>.</p>
+
+<p>A direct proof of “the absolute infinite exists” is therefore blocked twice: by the gap between models and world, and by the definition of the absolute itself. Whoever proved it would have bounded it.</p>
+
+<h3 id="s0-2"><span class="num">0.2</span>Philosophical frame</h3>
+
+<p>Several classical positions are close to the project and are used below.</p>
+
+<ul>
+<li><b>Cusanus</b> held that in the absolute maximum and minimum coincide (<em>coincidentia oppositorum</em>) <a class="cite" href="#ref-5">[5]</a>: the nearest classical ancestor of 0 ≡ ∞.</li>
+<li><b>Leibniz</b>: every portion of matter is “a garden full of plants”, and every branch of every plant is again such a garden <a class="cite" href="#ref-13">[13, §§66–67]</a>. Infinity is not far away; it is in every part.</li>
+<li><b>Hegel</b> distinguished the bad infinite, an endless “and so on”, from the true infinite, which contains its own limit <a class="cite" href="#ref-9">[9]</a>. To think a limit is already to be beyond it.</li>
+<li><b>Cantor</b>: the transfinite hierarchy and the absolute above it <a class="cite" href="#ref-2">[2]</a>. The project’s own page <a href="/youareinfinite"><code>youareinfinite</code></a> has the same structure: “<i class="q" lang="de">Unendlichkeiten können kleinere Unterunendlichkeiten enthalten.</i>” and “<i class="q">Things can just be grasped by larger things</i>”. Rucker draws the same connection between the absolute infinite and mind <a class="cite" href="#ref-17">[17]</a>.</li>
+<li><b>Gödel</b>: every consistent, effectively axiomatised theory strong enough for arithmetic leaves true sentences unproved <a class="cite" href="#ref-7">[7]</a>. <b>Tarski</b>: no such language defines its own truth <a class="cite" href="#ref-18">[18]</a>. In the author’s words, during the conversation that led to this draft: “<i class="q" lang="de">Ja damit zeigt gödel dass immer eine größere Unendlichkeit existiert und vorhanden ist, als Ausdrückbar ist</i>”. Strictly, Gödel shows that truth outruns proof; the cleaner statement about size is Cantor’s counting argument (Section 1.6).</li>
+<li><b>Carnap</b>: questions of existence are meaningful inside a framework and, outside every framework, become a practical choice of framework <a class="cite" href="#ref-4">[4]</a>. The author put it as: “<i class="q" lang="de">Ob Dinge generell existieren außerhalb des Denkens hängt doch auch wieder von Axiomen ab</i>”.</li>
+<li><b>Descartes</b>: whoever doubts that thinking takes place is thinking <a class="cite" href="#ref-6">[6]</a>. Hintikka read the <em>cogito</em> not as an inference but as a <em>performance</em>: its certainty comes from the act of uttering it <a class="cite" href="#ref-10">[10]</a>. This is a fixed point that is not an axiom.</li>
+</ul>
+
+<h3 id="s0-3"><span class="num">0.3</span>The performative proof</h3>
+
+<p>The central idea of this draft is the author’s: “<i class="q" lang="de">Zb sass der Mathematiker jetzt gerade mit absoluter und realuter Unendlichkeit konfrontiert ist</i>”. It does not claim that the absolute infinite <em>exists</em>. It claims that whoever does mathematics <em>is confronted</em> with it, now. That claim can be argued in three steps.</p>
+
+<ol class="lbl">
+<li><span class="l">(1)</span><b>The mathematician is doing mathematics.</b> Whoever reads or writes this argument is, right now, doing mathematics. To deny it, one has to do mathematics. This step needs no axiom; like the <em>cogito</em>, it is confirmed by being carried out <a class="cite" href="#ref-6">[6</a>, <a class="cite" href="#ref-10">10]</a>. (Zero axioms.)</li>
+<li><span class="l">(2)</span><b>Real infinity.</b> As soon as one sentence <var>φ</var> is written down, its set of consequences Cn{<var>φ</var>} is infinite (<a href="#thm-1">Theorem 1</a>), and to any <var>x</var> one may add 0 as often as one likes, finitely, countably, or over an index type of any size, and <var>x</var> stays <var>x</var> (<a href="#prop-2">Proposition 2</a>). This infinity is not far away and not large; it is in the act, now. The project’s page <a href="/diversity.md"><code>diversity.md</code></a> says the same of 0 = 0 + <var>n</var> − <var>n</var>: “<i class="q" lang="de">Für alle n gilt: sie sind ständig gültig und mathematisch implizit vorhanden.</i>”</li>
+<li><span class="l">(3)</span><b>Absolute infinity.</b> The totality of all that can be formalised is no set: the ordinals of a universe do not fit into that universe (Burali-Forti, <a href="#prop-5">Proposition 5</a>). It stands over against every set, every theory, every sentence of step (2), as a limit that cannot be grasped.</li>
+</ol>
+
+<p><b>What is proved</b> is the <em>encounter</em>: in the act of doing mathematics, a real infinity is present and an absolute infinity stands opposite. What is <em>not</em> proved is the existence of the absolute infinite as an object. This sidesteps the objection of Section 0.1, and it matches Cantor’s own framing, for whom the absolute was exactly that which is met but not determined.</p>
+
+<div class="remark"><span class="head">Remark.</span>Step (1) is <em>indexical</em>: it speaks of “I” and “now”. Lean, like every formal system, has no way to express either. The Lean companion therefore checks only the building blocks of steps (2) and (3) (<code>ZeroOneInfinity.real_and_absolute</code>). Step (1) is an argument, not a theorem.</div>
+
+<h3 id="s0-4"><span class="num">0.4</span>Past ≡ present ≡ future ≡ now</h3>
+
+<p>On this limit the author replied: “<i class="q" lang="de">Lean kann statt ich, jetzt aber das und das machen. Für Mathematik gilt unvergänglich also ist Vergangenheit≡Gegenwart≡Zukunft≡jetzt ein Axiom was Mathematiker immer hinter jedem Axiom axiokatisch bereits unbewusst annehmen. Also die Tatsache dass es jetzt existiert wird dadurch bewiesen dass es jetzt existiert</i>”. Three things Lean can do in place of “I, now”:</p>
+
+<ol class="lbl">
+<li><span class="l">(a)</span><b>Timelessness.</b> For any type of times <var>T</var> and any proposition <var>p</var>, the family <var>t</var> ↦ <var>p</var> is constant: <var>p</var> read in the past, now and in the future is the same <var>p</var> (<code>timeless</code>).</li>
+<li><span class="l">(b)</span><b>The hidden assumption, named.</b> In tense logic, with <var>Gφ</var> for “always in the future” and <var>Hφ</var> for “always in the past”, the assumption the author points to is the <em>necessitation rule</em>: from ⊢ <var>φ</var> infer ⊢ <var>Gφ</var> and ⊢ <var>Hφ</var>. The companion defines a small tense logic over an arbitrary order of times and proves the rule (<code>TFormula.necessitation</code>); a true mathematical (rigid) statement has the same truth value at every time and always was and always will be true (<code>TFormula.rigid_timeless</code>, <code>TFormula.rigid_always</code>). The assumption is not stated as an axiom anywhere in mathematics; it is built into the notion of validity itself: valid means true at every time.</li>
+<li><span class="l">(c)</span><b>Identity proves itself.</b> “It exists now, because it exists now” is, in Lean, the term <code>rfl : a = a</code>, the most basic proof term there is (<code>now_because_now</code>).</li>
+</ol>
+
+<p>All five of these theorems depend on <em>no</em> foundational axiom at all (<code>#print axioms</code>).</p>
+
+<div class="remark"><span class="head">Remark.</span>The circularity in (c) is valid for identity and only for identity. “<var>a</var> is <var>a</var>, because <var>a</var> is <var>a</var>” is a proof; “<var>X</var> exists, because <var>X</var> exists” is a proof only when it means the reflexive identity of something already given. For a statement with content (that a certain object exists, that a theory is consistent) the same circle proves nothing. (a) to (c) show that mathematics carries the timeless “now” in its notion of validity and in its identity; they do not turn step (1) of Section 0.3 into a theorem.</div>
+
+<h3 id="s0-hidden">Hidden axioms</h3>
+
+<p>The author continued: “<i class="q" lang="de">Ist 1 der 8 axiome die häufig mit 0 Bewusstsein darüber auf 8 Dinge gleinschermaßen (man beachte die eins im gleichermaßen) angewendet werden</i>”. Read this way, timelessness is one of infinitely many hidden axioms, applied with zero awareness to infinitely many things, and applied <em>equally</em>: the “gleich” in “gleichermaßen” is ≡. The sentence itself has the 0/1/∞ structure it describes.</p>
+
+<p>Some of these hidden assumptions, none of which appears in any axiom list: <var>a</var> = <var>a</var>; a sign means the same at every place it occurs; signs can be told apart; a proof can be read to its end in finite time; meaning stays the same over time; there is someone who reads.</p>
+
+<p>Lean makes the “gleichermaßen” visible as the universal quantifier: one statement, as many instances as there are things. From ∀<var>x</var>, <var>P x</var> follows <var>P a</var> for every <var>a</var> (<code>instance_of_forall</code>), and ∀<var>x</var>, <var>x</var> = <var>x</var> holds by <code>rfl</code> (<code>refl_equally</code>); both use no foundational axiom. For an infinite type the instances of one universal statement form an infinite set (<code>one_statement_infinitely_many</code>), and no finite list of instances exhausts them (<code>instances_inexhaustible</code>). One ∀, infinitely many instances, applied without being noticed each time it is used.</p>
+
+<!-- ====================================================================== 1 -->
+<h2 id="s1"><span class="num">1</span>The one argument</h2>
+
+<p>The author then asked: “<i class="q" lang="de">Ich frage mich wie sich 0nefinity auch ohne axiome, oder mit einem Axiom oder mit unendlich Axiomen beweisen lässt, am besten gleichzeitig</i>”. The answer below is a single fact about axiom systems in general. Everything in this part is formalised in Lean 4 (toolchain <code>v4.36.0-rc1</code>) with Mathlib (<code>v4.36.0-rc1</code>); theorem names are given in <code>typewriter</code>.</p>
+
+<h3 id="s1-1"><span class="num">1.1</span>Zero, one and infinitely many axioms at once</h3>
+
+<p>Fix propositional formulas over a set of atoms, with semantic consequence: Γ ⊨ <var>φ</var> if every valuation satisfying all of Γ satisfies <var>φ</var>. Let Cn(Γ) = {<var>φ</var> | Γ ⊨ <var>φ</var>}.</p>
+
+<div class="thm" id="thm-1"><b>Theorem 1</b> (<code>Formula.zero_one_infinity</code>)<b>.</b> <span class="body">For every finite theory Γ = {<var>γ</var><sub>1</sub>, …, <var>γ</var><sub><var>k</var></sub>}:</span>
+<ol class="lbl body">
+<li><span class="l">0</span>Cn(∅) ⊆ Cn(Γ): what follows from no axioms at all follows from Γ (<code>zero</code>);</li>
+<li><span class="l">1</span>Cn({<var>γ</var><sub>1</sub> ∧ … ∧ <var>γ</var><sub><var>k</var></sub>}) = Cn(Γ): Γ is equivalent to one single axiom (<code>one</code>);</li>
+<li><span class="l">∞</span>Cn(Cn(Γ)) = Cn(Γ) and Cn(Γ) is infinite: Γ is equivalent to infinitely many axioms, its whole closure (<code>Cn_Cn</code>, <code>infinite</code>). Moreover, adding any consequence as a new axiom changes nothing (<code>Cn_insert_of_mem</code>).</li>
+</ol>
+</div>
+
+<p>So every proof, of anything, rests at once on zero, one and infinitely many axioms. In this sense every proof is a 0nefinity proof, and the question “with how many axioms?” has the answer “0 1 8”.</p>
+
+<p>The infinite case of <b>1</b> is not a single finite formula but a single <em>schema</em> (as in Peano arithmetic or ZFC); this is discussed, not formalised. Consequence here is semantic; for propositional logic it coincides with provability by the completeness theorem, which the companion does not formalise.</p>
+
+<p>The Lean development is itself an instance. Lean reports, for every theorem, the foundational axioms it actually uses (<code>#print axioms</code>). No theorem uses more than Lean’s three standard ones (<code>propext</code>, <code>Classical.choice</code>, <code>Quot.sound</code>), and no axiom is declared anywhere in the sources. The counts differ from theorem to theorem:</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>foundational axioms used</th><th>theorems (examples)</th></tr></thead>
+<tbody>
+<tr><td>none</td><td><code>now_because_now</code>, <code>timeless</code>, <code>TFormula.necessitation</code>, <code>existsUnique_of_zero_eq_one</code>, <code>isUnit_zero_of_zero_eq_one</code>, <code>div_zero_is_one</code></td></tr>
+<tr><td>one (<code>propext</code>)</td><td><code>zero_eq_zero_add_sub</code>, <code>top_of_dvd_is_zero</code></td></tr>
+<tr><td>three</td><td><code>zero_one_infinity</code>, <code>one_orbit</code>, <code>unsayable</code>, <code>real_and_absolute</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>The fact that 0 = 1 forces a single element is proved from no foundational axiom at all. And by <a href="#thm-1">Theorem 1</a>, the three used elsewhere are also one axiom and infinitely many.</p>
+
+<h3 id="s1-2"><span class="num">1.2</span>Adding zero, as often as one likes</h3>
+
+<p>The author: “<i class="q" lang="de">Zb darüber dass egal was man immer beliebig oft +0 rechnen kann</i>”.</p>
+
+<div class="thm" id="prop-2"><b>Proposition 2.</b> <span class="body">In any additive monoid, <var>x</var> plus <var>n</var> zeros is <var>x</var> for every <var>n</var> (<code>iterate_add_zero</code>). In any topological additive monoid, <var>x</var> + ∑<sub><var>i</var> ∈ ℕ</sub> 0 = <var>x</var> (<code>add_countably_many_zeros</code>) and <var>x</var> + ∑<sub><var>i</var> ∈ <var>ι</var></sub> 0 = <var>x</var> for an index type <var>ι</var> of arbitrary size (<code>add_arbitrarily_many_zeros</code>); the series genuinely converges to 0 (<code>hasSum_zeros</code>). In any additive group, 0 = 0 + <var>n</var> − <var>n</var> (<code>zero_eq_zero_add_sub</code>).</span></div>
+
+<p>The statement for arbitrary <var>ι</var> is universe-polymorphic: it holds for index types in every universe <var>u</var>. There is no universe of all universes. The proof reaches every level and no top: this is the shape of the absolute infinite in type theory.</p>
+
+<h3 id="s1-3"><span class="num">1.3</span>The ring in which 0 = 1</h3>
+
+<div class="thm" id="prop-3"><b>Proposition 3</b> (<code>existsUnique_of_zero_eq_one</code>)<b>.</b> <span class="body">If 0 = 1 in a ring <var>R</var>, then <var>R</var> has exactly one element; it is 0, it is 1, and every element equals it. In that ring 0 is a unit with inverse 1 (<code>isUnit_zero_of_zero_eq_one</code>).</span></div>
+
+<p>The zero ring is usually called degenerate and excluded. Here it is the one structure in which 0 and 1 are literally the same and that single element is “everything there is”. It also exists (<code>PUnit</code>).</p>
+
+<h3 id="s1-4"><span class="num">1.4</span>The Riemann sphere</h3>
+
+<p>On ℂ̂ = ℂ ∪ {∞} (<code>OnePoint ℂ</code>):</p>
+
+<div class="thm" id="prop-4"><b>Proposition 4.</b>
+<ol class="body">
+<li><var>z</var> ↦ 1/<var>z</var> swaps 0 and ∞, fixes 1, and is its own inverse (<code>inv_zero_one_infinity</code>).</li>
+<li><var>ρ</var>(<var>z</var>) = 1/(1 − <var>z</var>) maps 0 ↦ 1 ↦ ∞ ↦ 0 and <var>ρ</var> ∘ <var>ρ</var> ∘ <var>ρ</var> = <span class="up">id</span> (<code>one_orbit</code>, <code>rot_bijective</code>).</li>
+</ol>
+</div>
+
+<p>The three points form a single orbit of a symmetry of order three. Each is carried to each other one; none is privileged. This is the closest mathematical picture of the thesis that the three are one thing seen from three places. The project’s page <a href="/axiome.md"><code>axiome.md</code></a>: “<i class="q" lang="de">Alles ist ein Punkt von weiter weg betrachtet</i>” and “<i class="q" lang="de">Unendlichkeit liegt im Auge des Betrachters</i>”.</p>
+
+<h3 id="s1-5"><span class="num">1.5</span>Division by zero, three times definite</h3>
+
+<p>The project’s page <a href="/0nefinity - math to allow triple definite defining dividing through zero"><code>0nefinity - math to allow triple definite defining dividing through zero</code></a>: “<i class="q" lang="de">Irgendwas geteilt durch Null ist 0 1 8, so wie alles andere auch</i>”. Three standard conventions give exactly these three values:</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>structure</th><th>value of <var>x</var>/0</th><th>Lean</th></tr></thead>
+<tbody>
+<tr><td>field, Lean/Mathlib convention</td><td>0</td><td><code>div_zero_is_zero</code></td></tr>
+<tr><td>zero ring (0 = 1)</td><td>1 (0 is a unit with inverse 1)</td><td><code>div_zero_is_one</code></td></tr>
+<tr><td>Riemann sphere</td><td>∞</td><td><code>div_zero_is_infty</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Wheel theory <a class="cite" href="#ref-3">[3]</a> adds a fourth, 0/0 = ⊥. The page <a href="/ich-hab-durch-null-geteilt.md"><code>ich-hab-durch-null-geteilt.md</code></a> anticipates this freedom: “<i class="q" lang="de">Defakto können wir uns entspannen, denn wir könnten irgendwas/0 beliebig definieren, wenn und wie wir es wollten, müssten es aber nicht</i>”.</p>
+
+<h3 id="s1-6"><span class="num">1.6</span>An identity element for ∞</h3>
+
+<p>The page <a href="/there-has-to-be-an-8-operator"><code>there-has-to-be-an-8-operator</code></a> asks for an operation ? with “<i class="q" lang="de">irgendwas ? 8 = irgendwas</i>”, next to <var>x</var> + 0 = <var>x</var> and <var>x</var> · 1 = <var>x</var>, and notes that it should be selective. One answer is the minimum on a totally ordered set with a top ∞ adjoined: min(<var>x</var>, ∞) = <var>x</var> for all <var>x</var> (<code>three_identities</code>), while min(<var>x</var>, 1) = <var>x</var> fails for <var>x</var> &gt; 1 (<code>min_one_not_id</code>).</p>
+
+<p>A second answer lives in ℕ itself. Ordered by divisibility, 1 is the bottom and 0 is the top: every number divides 0, and 0 is the only number with that property (<code>top_of_dvd_is_zero</code>). In this order 0 <em>is</em> the infinite element, and it is the identity of gcd, as 1 is of lcm (<code>gcd_zero_id</code>, <code>lcm_one_id</code>).</p>
+
+<h3 id="s1-7"><span class="num">1.7</span>Most things cannot be said</h3>
+
+<div class="thm" id="prop-5"><b>Proposition 5.</b>
+<ol class="body">
+<li>For every family <var>f</var> : <var>α</var> → 𝒫(<var>α</var>) there is a set not in the family (<code>every_list_incomplete</code>).</li>
+<li>Over a countable alphabet, no assignment of meanings to finite texts reaches every set of natural numbers (<code>unsayable</code>).</li>
+<li>The ordinals of a universe are not small in that universe (<code>ordinals_not_small</code>, Burali-Forti).</li>
+</ol>
+</div>
+
+<p>The first is Cantor’s diagonal argument; the project states it as “<i class="q" lang="de">Alle Listen glänzen in Unvollständigkeit</i>” (<a href="/validExpressions.md"><code>validExpressions.md</code></a>) and “<i class="q" lang="de">Nichtduale Identitätsbeziehungen können nicht vollständig aufgeschrieben werden</i>” (<a href="/axiome.md"><code>axiome.md</code></a>). The second makes precise that there is more than can be expressed. The third is step (3) of the performative proof.</p>
+
+<h3 id="s1-8"><span class="num">1.8</span>Writing 1 ≡ ∞</h3>
+
+<p>The author asked: “<i class="q" lang="de">Geil, man kann einfach so 1≡∞ hinschreiben? Wie oft theoretisch und wie oft praktisch für alles wo das gilt?</i>” The companion introduces a notation so that the sentence can be written literally. Lean reads a leading <code>1</code> as a number before it looks at notations, so the sentence is written <code>１≡∞</code> with the fullwidth digit one (U+FF11), which looks the same. Its meaning: for every type <var>α</var> and every property <var>P</var>, the one statement ∀<var>x</var>, <var>P x</var> is equivalent to the totality of its instances, {<var>a</var> | <var>P a</var>} = <var>α</var> (<code>one_equiv_infinity</code>). The file applies it to ℕ (infinitely many instances) and to the empty type (zero instances).</p>
+
+<p>How often does it apply? <em>Theoretically</em> absolutely infinitely often: to every property of every type, a totality that is no set. <em>Expressibly</em> countably often: only countably many properties can be written down (Section 1.7). <em>Practically</em> once: it is written down a single time and covers all the rest. This is a statement of logical equivalence between one and all, not the equation 1 = ∞ between numbers, which is false.</p>
+
+<h3 id="s1-9"><span class="num">1.9</span>Distillation</h3>
+
+<p>The author: “<i class="q" lang="de">018 sind ja nicht neu, sondern es ist die älteste Wesenheit</i>”. A companion essay in German (<em lang="de">018, die älteste Wesenheit</em>) walks through that history. Distilled from it and from this paper, two groups of machine-checked statements.</p>
+
+<p><span class="run">(1) Old things in new form.</span>All of these are known mathematics; the form and the reading are what is offered.</p>
+<ul>
+<li><b>Daodejing 42</b> (Dao → one → two → three → the ten thousand things): from the empty type, adding one element at a time gives a type with exactly <var>n</var> elements for every <var>n</var> (<code>card_dao</code>).</li>
+<li><b>von Neumann</b>: ∅ ∈ <var>ω</var>, and <var>ω</var> is closed under <var>n</var> ↦ <var>n</var> ∪ {<var>n</var>} (<code>von_neumann</code>).</li>
+<li><b>Leibniz</b>: every natural number is written with 0 and 1 alone, uniquely (<code>leibniz_binary</code>, <code>leibniz_unique</code>).</li>
+<li><b>Creation from nothing and Parmenides at once</b>: from the empty type there is exactly one map into anything (0 is initial); from anything exactly one map to the point (1 is terminal; “<i class="q" lang="de">Alles ist ein Punkt von weiter weg betrachtet</i>”); and nothing comes into nothing from something (<code>from_nothing</code>, <code>to_one</code>, <code>nothing_from_something</code>).</li>
+<li><b>Hegel, with a location</b>: being and nothing are distinct as soon as elements can be counted (<code>being_ne_nothing</code>); becoming, nothing plus one, is exactly one (<code>becoming</code>, no foundational axiom).</li>
+<li><b>Cusanus</b>: the inscribed regular <var>n</var>-gon has perimeter 2<var>n</var> sin(π/<var>n</var>) &lt; 2π for every <var>n</var> ≥ 1; the polygon never becomes the circle (<code>polygon_lt_circle</code>).</li>
+<li><b>Brahmagupta and the author</b>: <var>x</var> plus any number of zeros is <var>x</var> (Section 1.2).</li>
+</ul>
+
+<p><span class="run">(2) New arrangements on old ground.</span>Each ingredient is again known; the combination is this paper’s: zero, one and infinitely many axioms at once (<a href="#thm-1">Theorem 1</a>); <var>x</var>/0 as 0, 1, ∞ in three standard systems (1.5); an identity element for ∞ and 0 as the top of divisibility (1.6); 0, 1, ∞ as one orbit (1.4); the timeless “now” in the notion of validity (0.4); one universal statement ≡ all its instances (1.8); infinitely many proofs ≡ one proof (∞.3); and the performative encounter with real and absolute infinity (0.3).</p>
+
+<p>Nothing here is new as mathematics. That is what one should expect if 0 ≡ 1 ≡ ∞ is the oldest thing there is: there is nothing new to prove, only new forms in which to show the old.</p>
+
+<!-- ====================================================================== ∞ -->
+<h2 id="s8"><span class="num">∞</span>What stays open</h2>
+
+<h3 id="s8-1"><span class="num">∞.1</span>What is not proved</h3>
+
+<ul>
+<li><b>No new theorem.</b> Every mathematical fact in Part 1 is known and elementary for a specialist. A mathematics journal would not accept this as a research contribution. The contribution is the arrangement, the reading, and the machine check.</li>
+<li><b>Not 0 = 1 = ∞ as an equation of numbers.</b> In every nontrivial ring 0 ≠ 1. What is shown is co-presence (<a href="#thm-1">Theorem 1</a>), symmetry (the orbit of Section 1.4), coincidence in the degenerate case (Section 1.3), and role exchange (0 as top of divisibility). This matches the project’s reading of ≡ as identity of state, not of value; it is not a proof of numerical equality.</li>
+<li><b>Not the existence of the absolute infinite.</b> The performative proof establishes an encounter, not an object (Section 0.3).</li>
+<li><b>Not the world.</b> Nothing here shows that physical space or matter is infinite. The observable universe is finite; whether space is, is open.</li>
+<li><b>Step (1) is not formal.</b> The indexical step is an argument in the tradition of Descartes and Hintikka; no proof assistant can check it.</li>
+<li><b>Not formalised:</b> Gödel’s incompleteness theorems and Tarski’s theorem (not in Mathlib), the completeness theorem for the propositional calculus used in Section 1.1, and the infinite-schema case of the “one axiom” claim.</li>
+</ul>
+
+<h3 id="s8-2"><span class="num">∞.2</span>New kinds of proof</h3>
+
+<p>The question of how 0nefinity could be proved suggests proof forms that are not yet standard.</p>
+
+<ul>
+<li><b>Univalence.</b> In homotopy type theory, equivalent structures are equal <a class="cite" href="#ref-12">[12]</a>. Equality <em>is</em> equivalence: a natural home for ≡. A formalisation of the 0/1/∞ orbit up to univalent equality would make “the three are one thing” a literal statement about identity types.</li>
+<li><b>Axiom-independent proof.</b> Prove a statement uniformly over all axiom systems of a class, so that the result does not depend on which axioms are chosen; <a href="#thm-1">Theorem 1</a> is a first, small example.</li>
+<li><b>Self-witnessing proof.</b> A proof whose own structure is an instance of what it proves: a proof of “every proof has 0, 1 and ∞ axioms” that is checked to have 0, 1 and ∞ axioms. The Lean companion is a partial instance (Section 1.1).</li>
+<li><b>Paraconsistent proof.</b> In a paraconsistent logic a contradiction does not entail everything <a class="cite" href="#ref-16">[16]</a>. The page <a href="/theoremfraktal.md"><code>theoremfraktal.md</code></a> asserts 0 ≡ 1 ≡ ∞ together with 0 ≠ 1 ≠ ∞; a paraconsistent setting could hold both without collapse.</li>
+</ul>
+
+<h3 id="s8-3"><span class="num">∞.3</span>One Lean, infinitely many proofs, zero people</h3>
+
+<p>The author’s frame for the whole draft: “<i class="q" lang="de">Wir machen die unendlich beliebige Nutzung von lean zum Beweis selbst. 1 lean, 8 Beweise. 0 Leute did jemals jeden möglichen formalisieren können</i>”.</p>
+
+<ul>
+<li><b>1 system.</b> Lean has one small, finite trusted kernel.</li>
+<li><b>∞ proofs.</b> A formal system with finitely many rules has infinitely many theorems. The companion shows this for a small system after Hofstadter’s MIU puzzle <a class="cite" href="#ref-11">[11]</a>: start <code>MI</code>, two rules, and <code>M</code> <code>I</code><sup>2<sup><var>n</var></sup></sup> is a theorem for every <var>n</var> (<code>derivable_pow</code>, <code>theorems_infinite</code>).</li>
+<li><b>0 people.</b> No finite list contains all theorems (<code>no_finite_list</code>). Beyond that, by Gödel, even all Lean proofs together do not capture all arithmetical truths <a class="cite" href="#ref-7">[7]</a>.</li>
+</ul>
+
+<p>The Lean file of this paper is itself one of those infinitely many proofs. The paper is an instance of its own thesis: one system, used for one more proof among infinitely many, by an author who will not formalise them all.</p>
+
+<div class="remark"><span class="head">Remark.</span>“0 people” is proved in the form “no finite list”; nothing is proved about people. That every human list is finite is an assumption about the world.</div>
+
+<h3 id="s8-open">Open proof: 1 humanity, ∞ users</h3>
+
+<p>The author, in full:</p>
+
+<blockquote lang="de">
+<p>Man könnte auch sagen 1 Menschheit aus 8 (derzeit 8 Milliarden, aber potenziell beliebig viele) Individuen kreiert sich defakto aus dem Nichts, also schöpft aus der großen 0 ein (1) system um 8 beliebiges potenziell damit anstellen zu können. Sogar Kunst, wie wir beweisen können, wenn wir beliebig Formen lean abzubilden nutzen um die atemberaubendsten Kunstwerke daraus zu generieren durch die Entscheidungen mathematischer Anordnung getroffen durch zum einen</p>
+<p>1. einen Mathematiker, der aus dem 1nen lean 1ns von beliebig vielen möglichen lean Formalisierungstools aus dem 0 kreierte um auf mehr oder weniger 0 sagende Weise 1 zu beweisen (und zwar auf 1e weitere von 8 Möglichkeiten)</p>
+<p>Und 2. Zum andren durch einen(1) von beliebig8 viele Nutzern auf Ihrer pers0nlich nutzungsweise dazu beitragen Auf welch unendliche Weise beweisen wird dass 018 das selbe ist wie 0nefinity so wie alles sowie der Mathematiker sowie das Mathematiische system.</p>
+<p>Also 1 system wird benutzt von 1 Nutzer (das eine system ist aber nur eine von 8 möglichen adaptionen des Systems, sowie der Nutzer nur einer von 8 möglichen Nutzern ist, ist aber auch 0 egal)</p>
+<p>Und dadurch kann so eine 8 Vielfalt entstehen, sodass man hiernichts dirnichts (nier0, dir0) eins beweist: die beweisformen 018 zu beweisen sind derer viele. Evtl sogar alle, bzw 1 alle.</p>
+</blockquote>
+
+<p>The structure is again 0 → 1 → ∞: from nothing (0) comes one system, one user, one mathematician (1), and from them infinitely many individuals, adaptations and forms of proof (∞). A proof is then also a work of art: the arrangement of its steps is a decision, made once by the one who formalises and again by each one who uses it.</p>
+
+<p>Two remarks keep this honest. First, “all forms of proof” do not form a set, for the same reason the ordinals do not (Section 1.7): any collection of proof forms can be extended by one more. They can be grasped only as one, and that is exactly the author’s “<i class="q" lang="de">1 alle</i>”: Cantor’s absolute infinite, met as a whole and never counted. Second, the companion shows the small formal shadow of “infinitely many, and one”: every proved statement has infinitely many proof terms (wrap a proof in <code>id</code> <var>n</var> times, <code>detour</code>), and inside Lean all of them are the same proof, since any two proofs of one proposition are definitionally equal (<code>one_proof</code>, <code>infinitely_many_are_one</code>; no foundational axiom used). The terms differ only as written text, for the reader; Lean sees one proof. ∞ proofs ≡ 1 proof.</p>
+
+<h3 id="s8-4"><span class="num">∞.4</span>Publication</h3>
+
+<p>This is a private draft. Two routes are realistic: a philosophy-of-mathematics venue, for the performative argument and the reading; and an arXiv preprint (for example <code>math.HO</code> or <code>cs.LO</code>) with the Lean sources attached. A first submission to arXiv requires an endorsement by an established author in the chosen category.</p>
+
+<p><span class="run">Acknowledgement.</span>The thesis, the questions and the ideas of Sections 0.3, 1.1 and 1.2 are the author’s. The formal arrangement, the Lean code and the text were prepared with Claude (Anthropic). The rotation <var>ρ</var> of Section 1.4 was first formalised in an earlier sketch in October 2026.</p>
+
+<h2 id="refs">References</h2>
+<!-- 18 Quellen, gezaehlt von 1 bis 18: 1 + 8 -->
+<ol class="refs">
+<li id="ref-1"><span class="l">[1]</span>C. Burali-Forti, <em>Una questione sui numeri transfiniti</em>, Rendiconti del Circolo Matematico di Palermo 11 (1897), 154–164.</li>
+<li id="ref-2"><span class="l">[2]</span>G. Cantor, <em>Grundlagen einer allgemeinen Mannigfaltigkeitslehre</em>, Teubner, Leipzig, 1883.</li>
+<li id="ref-3"><span class="l">[3]</span>J. Carlström, <em>Wheels – on division by zero</em>, Mathematical Structures in Computer Science 14 (2004), 143–184.</li>
+<li id="ref-4"><span class="l">[4]</span>R. Carnap, <em>Empiricism, Semantics, and Ontology</em>, Revue Internationale de Philosophie 4 (1950), 20–40.</li>
+<li id="ref-5"><span class="l">[5]</span>Nicolaus Cusanus, <em>De docta ignorantia</em>, 1440.</li>
+<li id="ref-6"><span class="l">[6]</span>R. Descartes, <em>Meditationes de prima philosophia</em>, Paris, 1641.</li>
+<li id="ref-7"><span class="l">[7]</span>K. Gödel, <em lang="de">Über formal unentscheidbare Sätze der Principia Mathematica und verwandter Systeme I</em>, Monatshefte für Mathematik und Physik 38 (1931), 173–198.</li>
+<li id="ref-8"><span class="l">[8]</span>M. Hallett, <em>Cantorian Set Theory and Limitation of Size</em>, Oxford University Press, 1984.</li>
+<li id="ref-9"><span class="l">[9]</span>G. W. F. Hegel, <em lang="de">Wissenschaft der Logik</em>, 1812–1816.</li>
+<li id="ref-10"><span class="l">[10]</span>J. Hintikka, <em>Cogito, ergo sum: Inference or Performance?</em>, The Philosophical Review 71 (1962), 3–32.</li>
+<li id="ref-11"><span class="l">[11]</span>D. R. Hofstadter, <em>Gödel, Escher, Bach: an Eternal Golden Braid</em>, Basic Books, 1979.</li>
+<li id="ref-12"><span class="l">[12]</span>The Univalent Foundations Program, <em>Homotopy Type Theory: Univalent Foundations of Mathematics</em>, Institute for Advanced Study, 2013.</li>
+<li id="ref-13"><span class="l">[13]</span>G. W. Leibniz, <em>Monadologie</em>, 1714.</li>
+<li id="ref-14"><span class="l">[14]</span>The mathlib Community, <em>The Lean mathematical library</em>, Proceedings of CPP 2020, ACM, 367–381.</li>
+<li id="ref-15"><span class="l">[15]</span>L. de Moura, S. Ullrich, <em>The Lean 4 Theorem Prover and Programming Language</em>, CADE-28, LNCS 12699, Springer, 2021, 625–635.</li>
+<li id="ref-16"><span class="l">[16]</span>G. Priest, <em>In Contradiction</em>, 2nd ed., Oxford University Press, 2006.</li>
+<li id="ref-17"><span class="l">[17]</span>R. Rucker, <em>Infinity and the Mind</em>, Birkhäuser, 1982.</li>
+<li id="ref-18"><span class="l">[18]</span>A. Tarski, <em lang="de">Der Wahrheitsbegriff in den formalisierten Sprachen</em>, Studia Philosophica 1 (1936), 261–405.</li>
+</ol>
+
+<p class="end">this paper is 97% black so it punishes printing</p>
+<p class="end allowed">Print it, save it, share it. Explicitly allowed.</p>
+
+</main>
+<!--#include virtual="/includes/something-in-the-body.html" -->
+</body>
+</html>
+--------------------
+
 bibelaufdenpunkt.html
 <!DOCTYPE html>
 <!-- bibelaufdenpunkt.html 
