@@ -7974,6 +7974,7 @@ requestAnimationFrame(draw);
 <!DOCTYPE html>
 <html lang="de">
 <head>
+<!--#config timefmt="%s" -->
 <!--#include virtual="/includes/something-in-the-head.html" -->
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
@@ -84174,6 +84175,7 @@ html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
 
 .nulldraw .leiste{position:fixed;top:var(--oben,0px);left:0;right:0;z-index:3;display:flex;align-items:center;gap:2px;height:calc(48px + env(safe-area-inset-top));padding:env(safe-area-inset-top) max(4px,env(safe-area-inset-right)) 0 max(4px,env(safe-area-inset-left));background:rgba(0,0,0,.72);border-bottom:1px solid #141416;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 .nulldraw .knopf{display:inline-grid;place-items:center;width:44px;height:44px;flex:none;border:0;border-radius:8px;background:transparent;color:#d6d6d6;padding:0;font:inherit;text-decoration:none;cursor:pointer}
+@media (max-width:340px){.nulldraw .leiste .knopf{width:40px}}
 .nulldraw .knopf svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .nulldraw .knopf:active{background:#1a1a1d}
 .nulldraw .knopf:disabled{color:#3e3e44;cursor:default}
