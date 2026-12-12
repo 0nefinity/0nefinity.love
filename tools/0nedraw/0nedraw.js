@@ -11,7 +11,7 @@
      var z = Nulldraw.mount({            alle Felder optional
        api, csrf, anmelden, zurueck,     wie oben
        schliessen: function () {},       zeigt den Pfeil als Knopf, der das aufruft (statt Link auf zurueck)
-       speicher: "name",                 eigener Raum im localStorage (ohne: derselbe wie die Seite /0nedraw)
+       speicher: "name",                 eigener Raum im Browserspeicher (IndexedDB) (ohne: derselbe wie die Seite /0nedraw)
        adresse: false,                   Kamera in #k= der Adresse schreiben/lesen (Standard: nur beim Selbststart)
        gast: true                        als Vollflaeche ueber einer fremden Seite (setzt html.nulldraw-gast, faengt Tasten)
      });
@@ -580,16 +580,88 @@
 
   // ---- Speichern -------------------------------------------------------------------
   // Mit data-api: Warteschlange im localStorage, nacheinander an den Server gesendet, nichts geht bei Funkloch verloren.
-  // Ohne: das Aenderungsprotokoll liegt nur im Browser (jeder Besucher hat seinen eigenen Raum).
+  // Ohne: das Aenderungsprotokoll liegt nur im Browser (IndexedDB, jeder Besucher hat seinen eigenen Raum).
   var API = KONF.api || "";
   var schlange = API ? lesenLokal("zeichnen-schlange", []) : [], sendetGerade = false, fehlversuche = 0, wiederUhr = 0;
-  var protokoll = API ? null : lesenLokal("0nedraw-protokoll", []);
+  // IndexedDB statt localStorage: dessen Grenze (ca. 5 MB) war ab ~200k Punkten erreicht und Striche gingen verloren.
+  // Je Aenderung ein Eintrag, angehaengt statt das ganze Protokoll neu zu schreiben.
+  var DB_NAME = KONF.speicher ? "0nedraw[" + KONF.speicher + "]" : "0nedraw", LS_PROTOKOLL = PRAEFIX + "0nedraw-protokoll";
+  var db = null, dbVersprechen = null, lokalBereit = false, lokalLaeuft = false, lokalFehl = 0, lokalUhr = 0;
+  var offen = [];                       // Aenderungen, die noch nicht in IndexedDB liegen
+  function idbOeffnen() {
+    if (dbVersprechen) return dbVersprechen;
+    dbVersprechen = new Promise(function (ok, nein) {
+      if (!window.indexedDB) { nein(new Error("IndexedDB nicht verfügbar")); return; }
+      var q = indexedDB.open(DB_NAME, 1);
+      q.onupgradeneeded = function () { q.result.createObjectStore("ops", { autoIncrement: true }); q.result.createObjectStore("meta"); };
+      q.onsuccess = function () { db = q.result; ok(db); };
+      q.onerror = function () { nein(q.error || new Error("IndexedDB nicht zu öffnen")); };
+      q.onblocked = function () { nein(new Error("IndexedDB blockiert")); };
+    }).catch(function (e) { dbVersprechen = null; throw e; });
+    return dbVersprechen;
+  }
+  // eine Transaktion; fn bekommt (ops, meta) und darf eine Anfrage zurueckgeben, deren Ergebnis nach dem Abschluss ankommt
+  function idbTx(fn) {
+    return idbOeffnen().then(function (d) {
+      return new Promise(function (ok, nein) {
+        var tx, anfrage;
+        try { tx = d.transaction(["ops", "meta"], "readwrite"); anfrage = fn(tx.objectStore("ops"), tx.objectStore("meta")); }
+        catch (e) { if (tx) { try { tx.abort(); } catch (e2) { /* schon beendet */ } } nein(e); return; }
+        tx.oncomplete = function () { ok(anfrage && anfrage.result); };
+        tx.onabort = tx.onerror = function () { nein(tx.error || new Error("IndexedDB-Schreiben abgebrochen")); };
+      });
+    });
+  }
+  // Alter Stand aus localStorage: erst vollstaendig schreiben, zurueckLESEN und vergleichen, dann erst den alten Eintrag loeschen.
+  function lokalLaden() {
+    var roh = localStorage.getItem(LS_PROTOKOLL), alt = null;
+    if (roh != null) {
+      try { alt = JSON.parse(roh); if (!Array.isArray(alt)) throw new Error("kein Protokoll"); }
+      catch (e) { return Promise.reject(new Error("alter lokaler Stand unlesbar: " + e.message)); }
+    }
+    var schritt = Promise.resolve();
+    if (alt) {
+      schritt = idbTx(function (ops, meta) {
+        var m = meta.get("ls-uebernommen:" + LS_PROTOKOLL);   // schon geschrieben (Absturz vor dem Loeschen)? dann nicht doppelt
+        m.onsuccess = function () { if (!m.result) { alt.forEach(function (op) { ops.add(op); }); meta.put(true, "ls-uebernommen:" + LS_PROTOKOLL); } };
+      });
+    }
+    return schritt.then(function () {
+      return idbTx(function (ops) { return ops.getAll(); });
+    }).then(function (ist) {
+      if (alt) {
+        var ok = ist.length >= alt.length;
+        for (var i = 0; ok && i < alt.length; i++) ok = JSON.stringify(ist[i]) === JSON.stringify(alt[i]);
+        if (!ok) throw new Error("Rückleseprobe stimmt nicht, alter Stand bleibt erhalten");
+        localStorage.removeItem(LS_PROTOKOLL);
+      }
+      return ist;
+    });
+  }
+  function lokalSchreiben() {
+    if (API || !lokalBereit || lokalLaeuft || !offen.length) return;
+    var stapel = offen.slice();
+    lokalLaeuft = true;
+    idbTx(function (ops) { stapel.forEach(function (op) { ops.add(op); }); }).then(function () {
+      offen.splice(0, stapel.length); lokalLaeuft = false; lokalFehl = 0;
+      if (meldungArt === "lokal") meldungZu();
+      lokalSchreiben();
+      if (!lebt && !offen.length && db) db.close();
+    }).catch(function (err) {
+      lokalLaeuft = false; lokalFehl++;
+      console.error("0nedraw lokal speichern: " + err.message);
+      zeigeMeldung("Lokales Zwischenspeichern fehlgeschlagen (" + err.message + "). Bleibt im Speicher, neuer Versuch läuft.", "Erneut versuchen", function () { clearTimeout(lokalUhr); lokalSchreiben(); }, "lokal");
+      clearTimeout(lokalUhr);
+      lokalUhr = setTimeout(lokalSchreiben, Math.min(30000, 1500 * Math.pow(2, lokalFehl - 1)));
+    });
+  }
+  an(window, "beforeunload", function (e) { if (!API && offen.length && meldungArt === "lokal") { e.preventDefault(); e.returnValue = ""; } });
   function strichDaten(st) { return { id: st.id, o: st.o, L: st.L, ax: st.ax.toString(), ay: st.ay.toString(), w: st.w, c: st.c, p: st.p, t: st.t, z: st.z }; }
   function strichAusDaten(d) {
     return M.vorbereiten({ id: d.id, o: d.o, L: d.L, ax: BigInt(d.ax), ay: BigInt(d.ay), w: d.w, c: d.c, p: d.p, t: d.t, z: d.z });
   }
   function aendern(op) {
-    if (!API) { protokoll.push(op); schreibenLokal("0nedraw-protokoll", protokoll); }
+    if (!API) { offen.push(op); lokalSchreiben(); }
     else { schlange.push(op); schreibenLokal("zeichnen-schlange", schlange); senden(); }
     if (op.op !== "objekt") melde("strich", { op: op.op, anzahl: striche.size });
   }
@@ -656,14 +728,24 @@
   }
   function laden() {
     if (!API) {
-      var neu = new Map();
-      falten(protokoll, neu);
-      // verdichten: nur der Stand bleibt (Rueckgaengig-Spuren fallen weg), damit das Protokoll nicht endlos waechst
-      var dicht = [];
-      objekte.forEach(function (o) { dicht.push({ op: "objekt", o: { id: o.id, kamera: M.kameraText(o.kamera), t: o.t } }); });
-      neu.forEach(function (st) { dicht.push({ op: "strich", s: strichDaten(st) }); });
-      if (dicht.length < protokoll.length) { protokoll = dicht; schreibenLokal("0nedraw-protokoll", protokoll); }
-      uebernehmen(neu);
+      idbOeffnen().then(lokalLaden).then(function (protokoll) {
+        var neu = new Map();
+        falten(protokoll, neu);
+        // verdichten: nur der Stand bleibt (Rueckgaengig-Spuren fallen weg), damit das Protokoll nicht endlos waechst
+        var dicht = [];
+        objekte.forEach(function (o) { dicht.push({ op: "objekt", o: { id: o.id, kamera: M.kameraText(o.kamera), t: o.t } }); });
+        neu.forEach(function (st) { dicht.push({ op: "strich", s: strichDaten(st) }); });
+        if (dicht.length >= protokoll.length) return neu;
+        return idbTx(function (ops) { ops.clear(); dicht.forEach(function (op) { ops.add(op); }); }).then(function () { return neu; });
+      }).then(function (neu) {
+        uebernehmen(neu);
+        lokalBereit = true; lokalSchreiben();
+        if (meldungArt === "laden") meldungZu();
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () { /* nur ein Wunsch an den Browser */ });
+      }).catch(function (err) {
+        console.error("0nedraw laden: " + err.message);
+        zeigeMeldung("Zeichnung nicht geladen (" + err.message + "). Der alte Stand bleibt unangetastet.", "Erneut laden", function () { meldungZu(); laden(); }, "laden");
+      });
       return;
     }
     fetch(API + "/daten", { credentials: "same-origin", cache: "no-store" }).then(function (r) {
@@ -984,7 +1066,7 @@
   groesse();
   laden();
   senden();
-  // fuer Tests und Messung (Playwright): nur lesend plus Flug und Zoom
+  // fuer Tests und Messung (Playwright): lesend, Flug, Zoom und Einspielen fertiger Striche (gleicher Weg wie Zeichnen)
   var testZugang = window.__zeichnen = {
     latenz: function () { return { handler: { p50: quantil(latenz.handler, 0.5), p95: quantil(latenz.handler, 0.95), n: latenz.handler.length },
                                    frame: { p50: quantil(latenz.frame, 0.5), p95: quantil(latenz.frame, 0.95), n: latenz.frame.length } }; },
@@ -992,6 +1074,11 @@
     stufe: function () { return M.stufe(cam); },
     anzahl: function () { return striche.size; },
     schlange: function () { return API ? schlange.length : 0; },
+    ungespeichert: function () { return API ? schlange.length : offen.length; },
+    einspielen: function (ops) {
+      ops.forEach(function (op) { if (op.op === "strich") { var st = strichAusDaten(op.s); striche.set(st.id, st); } aendern(op); });
+      stricheGeaendert(); zeichneBasis();
+    },
     fliegt: function () { return !!flugAktiv; },
     zoome: function (f, px, py) { M.zoome(cam, f, px || 0, py || 0); kameraGeaendert(); },
     ansicht: function () { return M.ansicht(cam, rahmen(), W, H, VORSCHAU_PX / 2 + 10).map(function (e) { return { id: e.id, x: e.x, y: e.y, gr: e.gr, drin: e.drin, klein: e.klein }; }); },
@@ -1012,6 +1099,8 @@
       if (gast) document.documentElement.classList.remove("nulldraw-gast");
       if (window.__zeichnen === testZugang) delete window.__zeichnen;
       hoerer = {};
+      lokalSchreiben();
+      if (db && !offen.length && !lokalLaeuft) db.close();
       if (aktiv === instanz) aktiv = null;
     }
   };
