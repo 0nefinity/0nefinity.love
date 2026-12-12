@@ -7419,7 +7419,7 @@ requestAnimationFrame(draw);
 <!--#include virtual="/includes/something-in-the-head.html" -->
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
-<link rel="manifest" href="/tools/0nedraw/0nedraw.webmanifest">
+<link rel="manifest" href="/tools/0nedraw/manifest.json">
 <title>0nedraw</title>
 <!-- Ein Zeichenraum, eine Quelle: tools/0nedraw/ ist das ganze Werkzeug, diese Seite nur der Rahmen darum. -->
 <link rel="stylesheet" href="/tools/0nedraw/0nedraw.css?v=<!--#flastmod virtual="/tools/0nedraw/0nedraw.css" -->">
@@ -84171,7 +84171,7 @@ tools/0nedraw/0nedraw.js
 })();
 --------------------
 
-tools/0nedraw/0nedraw.webmanifest
+tools/0nedraw/manifest.json
 {
   "name": "0nedraw",
   "short_name": "0nedraw",

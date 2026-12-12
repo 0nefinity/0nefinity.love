@@ -7978,7 +7978,7 @@ requestAnimationFrame(draw);
 <!--#include virtual="/includes/something-in-the-head.html" -->
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
-<link rel="manifest" href="/tools/0nedraw/0nedraw.webmanifest">
+<link rel="manifest" href="/tools/0nedraw/manifest.json">
 <title>0nedraw</title>
 <!-- Ein Zeichenraum, eine Quelle: tools/0nedraw/ ist das ganze Werkzeug, diese Seite nur der Rahmen darum. -->
 <link rel="stylesheet" href="/tools/0nedraw/0nedraw.css?v=<!--#flastmod virtual="/tools/0nedraw/0nedraw.css" -->">
@@ -85535,6 +85535,22 @@ tools/0nedraw/0nedraw.js
     window.Nulldraw.mount({ api: d.api, csrf: d.csrf, anmelden: d.anmelden, zurueck: d.zurueck, adresse: true });
   }
 })();
+
+tools/0nedraw/manifest.json
+{
+  "name": "0nedraw",
+  "short_name": "0nedraw",
+  "start_url": "/0nedraw",
+  "scope": "/0nedraw",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    { "src": "/tools/0nedraw/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/tools/0nedraw/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
 
 tools/1klang-formel.js
 // Formula language of 1klang.html (t in beats). Used by the worklet (compile, sound) and the page (parse, MathML).
