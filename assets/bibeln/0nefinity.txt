@@ -83887,6 +83887,13 @@ tools/0nedraw/0nedraw.js
      });
      z.on("geladen" | "strich" | "kamera", function (daten) {})   geladen: {anzahl}; strich: {anzahl}; kamera: {kamera}
      z.anzahl(); z.unmount();           unmount baut alles ab (DOM, Listener, Uhren, Animationen); gespeichert ist schon
+     z.png()                            Promise<Blob image/png> der GANZEN Zeichnung (unabhaengig vom Bildausschnitt): alle Striche
+                                        eingepasst (Rand 5 %), schwarzer Grund, laengste Kante 2048 px, quadratisch, ohne Gitter und
+                                        Oberflaeche. Leere Zeichnung: 64x64 px ganz schwarz.
+     z.daten()                          Promise<{striche, objekte}> im Format von GET <api>/daten (striche in Zeichenreihenfolge,
+                                        je { id, o, L, ax, ay, w, c, p, t, z } mit ax/ay als Text; objekte { id, kamera, t }), also
+                                        als Cockpit-Protokoll ablegbar und per api wieder ladbar. Leere Zeichnung: { striche: [], objekte: [] }.
+                                        png() und daten() warten, bis die Zeichnung geladen ist (nach 20 s: Fehler).
      Nulldraw.aktiv()                   laufende Instanz oder null (es laeuft hoechstens eine)
 
    Aufbau dieser Datei: Einstellungen, Oberflaeche, Zustand, Darstellung, Stift/Finger/Maus, Rueckgaengig, Speichern,
@@ -85075,7 +85082,43 @@ tools/0nedraw/0nedraw.js
   };
 
   // ---- API -------------------------------------------------------------------------
+  var PNG_KANTE = 2048, PNG_ANTEIL = 0.9, PNG_LEER = 64;
+  function bereit() {
+    if (huelle.dataset.geladen === "1") return Promise.resolve();
+    return new Promise(function (ok, nein) {
+      var uhr = window.setTimeout(function () { nein(new Error("0nedraw: Zeichnung nicht geladen (Zeitueberschreitung)")); }, 20000);
+      (hoerer.geladen = hoerer.geladen || []).push(function () { window.clearTimeout(uhr); ok(); });
+    });
+  }
+  function pngGanz() {
+    return bereit().then(function () {
+      var g = striche.size ? M.rahmenGesamt(rahmen()) : null;
+      var S = g ? PNG_KANTE : PNG_LEER;
+      var c = document.createElement("canvas"); c.width = S; c.height = S;
+      var x = c.getContext("2d", { alpha: false });
+      x.fillStyle = HINTERGRUND; x.fillRect(0, 0, S, S);
+      if (g) {
+        var k = M.kameraFuer(g.L, g.mx2, g.my2, g.ext, S, S, PNG_ANTEIL);
+        x.setTransform(1, 0, 0, 1, S / 2, S / 2);
+        striche.forEach(function (st) { strichMalen(x, k, S, S, st); });
+      }
+      return new Promise(function (ok, nein) {
+        c.toBlob(function (blob) { if (blob) ok(blob); else nein(new Error("0nedraw: PNG konnte nicht erzeugt werden")); }, "image/png");
+      });
+    });
+  }
+  function datenGanz() {
+    return bereit().then(function () {
+      var o = [];
+      striche.forEach(function (st) { o.push(strichDaten(st)); });
+      var ob = [];
+      objekte.forEach(function (e) { ob.push({ id: e.id, kamera: M.kameraText(e.kamera), t: e.t }); });
+      return { striche: o, objekte: ob };
+    });
+  }
   var instanz = {
+    png: pngGanz,
+    daten: datenGanz,
     on: function (name, fn) { (hoerer[name] = hoerer[name] || []).push(fn); return instanz; },
     anzahl: function () { return striche.size; },
     unmount: function () {
