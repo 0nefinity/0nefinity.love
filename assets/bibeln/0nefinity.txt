@@ -11845,8 +11845,8 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 ### Volumetrischer Spot-Nebel mit Glyph-Löchern (Three.js)
 `shadows.html` (`createFogMaterial()`, `buildOneSphere()`, `updateShaderUniforms()`, `updateFogUniforms()`): `ShaderMaterial`, bei dem drei Glyph-SDF-Texturen als Löcher einer Kugel wirken; Spot-Winkel, Penumbra, Zerfall, Invert-Modus. Brauchbar, stark szenengekoppelt (Shader-Strings plus Uniform-Satz herauslösen; three@0.168 liegt unter `/tools/vendor/three/`).
 
-### Farbwechselndes Licht auf Druckfarben, Relief, gebürstete Rillen, drehbare Karte
-`farb wechselnde Lichtquelle.html` (Fragment-Shader `FS`, `figuren()`, `hoehe()`, `ringe()`, `zeichne()`, `trifftKarte()`, `achse()`/`gerade()`): drei Motive als Distanzfelder (0, 1, ∞) in drei Druckfarben (Cyan, Magenta, Gelb, multiplikativ auf Papier), Lichtfarbe aus Farbton und Sättigung, so dass Rot/Grün/Blau je ein Motiv zeigen; dieselben Ringe je Farbe um ein Drittel versetzt (beim Farbwechsel laufen sie); Höhenfeld mit Normalen aus Differenzen und weichem Selbstschatten (16 Schritte Richtung Licht), anisotroper Glanz je Motiv (Kajiya-Kay mit eigener Rillenrichtung, nur bei seitlichem Licht), Punktlicht frei im Raum, Schatten der Karte auf einer Wand, Karte per Ray-Plane-Schnitt drehbar (Trackball, Drehung um die Normale), Auflösung folgt der Bildrate. Brauchbar; Shader plus `figuren` als Muster herauslösbar.
+### Farbwechselndes Licht auf drei Druckfarben, 0/1/∞-Muster
+`farb wechselnde Lichtquelle.html` (Fragment-Shader `FS`, `glyph()`/`imFeld()`, `tinte()`, `linien()`, `schicht()`): 0, 1, ∞ als Distanzfelder, je eine Druckfarbe (Cyan, Magenta, Gelb, multiplikativ auf Papier), so dass rotes/grünes/blaues Licht je ein Bild zeigt; sechs Muster (Kacheln mit Zwischengitter, Wellen-Verzerrung, Kaleidoskop mit Spiegelfalz, logarithmische Spirale ins Unendliche, Umriss-Echos per `fract(d)`, Zufallsgitter per Hash), je Farbe um ein Drittel versetzt, damit der Farbwechsel als Film läuft; Kantenglättung über `fwidth(d)`, Auflösung folgt der Bildrate. Brauchbar; `glyph`/`tinte`/`linien` direkt kopierbar.
 
 ### Shader-Helfer und Kreisschar in vier Techniken
 `fun-with-circles/shader-kreise.html` (`createShader()`/`createProgram()` mit Fehlerlog, Fragment-Shader mit Schleife und `smoothstep`), `fun-with-circles/kreise-auf-einem-canvas.html`, `kreise-p5.html`, `cssKreise.html`; `fun-with-circles/radialfun.html` vergleicht Kreisverteilung `theta = i*360/n` in CSS, Canvas, SVG, Three.js (Farbe aus CSS-Variable mit Cache-Leerung). Roh bis brauchbar; `createShader/createProgram` als Standardhelfer, `syncInputs` (Range plus Zahlfeld synchron) als Eingabemuster. Ähnlich auch in: `fun-with-circles/Weiße Kreise.html` (Canvas-Variante, gleiches Prinzip).
@@ -32000,10 +32000,9 @@ farb wechselnde Lichtquelle.html
   <!--#include virtual="/includes/something-in-the-head.html" -->
 <meta charset="UTF-8">
 <title>farb wechselnde Lichtquelle</title>
-<meta name="keywords" content="Lichtquelle, angeschienen, Farbe, Licht, Tiefenstrukturen, Drehung, colorimetry, RGB">
+<meta name="keywords" content="Lichtquelle, angeschienen, Farbe, Licht, weißes Licht, Muster, colorimetry, RGB">
 <style>
-#feld { touch-action: none; cursor: grab; }
-#feld:active { cursor: grabbing; }
+#feld { touch-action: manipulation; cursor: pointer; }
 #feld canvas {
   position: absolute;
   inset: 0;
@@ -32044,17 +32043,20 @@ farb wechselnde Lichtquelle.html
   const gl = bild.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: true });
   if (!gl) fail("WebGL2 fehlt.");
 
-  // ---- the scene ----
-  // A card (radius 1) floats at the origin, a dark wall stands behind it at z = WAND, the eye
-  // looks from z = AUGE. The card is printed in three inks, one picture per ink: cyan carries
-  // the 0, magenta the 1, yellow the ∞. Each ink swallows exactly one colour of light, so red
-  // light shows the cyan picture only, green the magenta one, blue the yellow one, and white
-  // light shows all three at once. The three inks also carry the same rings, each a third of a
-  // ring further out: red, green, blue one after another and the rings walk.
-  // Under the ink the card is embossed (Tiefenstrukturen) and brushed: each figure has its own
-  // groove direction, so a light from the side makes one figure shine and leaves the others matt.
-  const AUGE = 5.0;
-  const WAND = -1.4;
+  // ---- the print ----
+  // The whole screen is one print in three inks. Cyan swallows red light, magenta green, yellow blue,
+  // so each light colour shows one ink only: red the cyan picture (made of 0), green the magenta one
+  // (made of 1), blue the yellow one (made of ∞); white light shows all three woven into each other.
+  // In every pattern the three pictures are the same figure a third of a step apart, so red, green,
+  // blue one after another is a film of three frames: the colour change is the movement.
+  const MUSTER = [
+    { value: 0, label: "gekachelt" },
+    { value: 1, label: "Wellen" },
+    { value: 2, label: "Kaleidoskop" },
+    { value: 3, label: "Spirale" },
+    { value: 4, label: "verschlungen" },
+    { value: 5, label: "durcheinander" },
+  ];
 
   const VS = `#version 300 es
 in vec2 a;
@@ -32063,173 +32065,144 @@ void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
   const FS = `#version 300 es
 precision highp float;
 uniform vec2 uRes;
-uniform mat3 uR;        // columns: card x, card y, card normal (world)
-uniform vec3 uL;        // light position (world)
-uniform vec3 uLc;       // light colour (linear)
-uniform float uDepth;   // relief height
-uniform vec3 uBg;       // page background (linear)
-uniform vec2 uLamp;     // lamp on screen (px), uLampOn: 0 hidden, 1 visible, between = behind the card
-uniform float uLampOn;
-uniform float uLampR;
+uniform vec2 uMitte;   // centre of the visible print (px)
+uniform float uEinheit; // px per unit
+uniform int uMuster;
+uniform vec3 uLc;      // light colour (linear)
 out vec4 o;
 
-const float AUGE = ${AUGE.toFixed(4)};
-const float WAND = ${WAND.toFixed(4)};
-const float RING = 0.09;
+const float PI = 3.14159265;
+const float TAU = 6.28318531;
+
+mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, s, -s, c); }
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
 float seg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
   float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
   return length(pa - ba * h);
 }
-float sd0(vec2 p) {
-  vec2 q = vec2(p.x * 1.45, p.y);
-  return abs(length(q) - 0.58) / 1.25 - 0.095;
+// the three glyphs, about 1.3 high, centred
+float g0(vec2 p) {
+  return abs(length(vec2(p.x * 1.45, p.y)) - 0.52) / 1.25 - 0.1;
 }
-float sd1(vec2 p) {
-  float d = seg(p, vec2(0.04, -0.6), vec2(0.04, 0.62));
-  d = min(d, seg(p, vec2(0.04, 0.62), vec2(-0.25, 0.38)));
-  d = min(d, seg(p, vec2(-0.24, -0.62), vec2(0.32, -0.62)));
-  return d - 0.07;
+float g1(vec2 p) {
+  float d = seg(p, vec2(0.04, -0.58), vec2(0.04, 0.6));
+  d = min(d, seg(p, vec2(0.04, 0.6), vec2(-0.25, 0.36)));
+  d = min(d, seg(p, vec2(-0.24, -0.6), vec2(0.32, -0.6)));
+  return d - 0.085;
 }
-float sdInf(vec2 p) {
-  const float a = 0.74;
+float gInf(vec2 p) {
+  const float a = 0.68;
   float x2 = p.x * p.x, y2 = p.y * p.y, r2 = x2 + y2;
   float f = r2 * r2 - a * a * (x2 - y2);
   vec2 g = vec2(4.0 * p.x * r2 - 2.0 * a * a * p.x, 4.0 * p.y * r2 + 2.0 * a * a * p.y);
-  return abs(f) / max(length(g), 0.08) - 0.07;
+  return abs(f) / max(length(g), 0.08) - 0.085;
 }
-vec3 figuren(vec2 p) { return vec3(sd0(p), sd1(p), sdInf(p)); }
+float glyph(int k, vec2 p) { return k == 0 ? g0(p) : (k == 1 ? g1(p) : gInf(p)); }
+// glyph k in a cell of size s, q relative to the cell centre
+float imFeld(int k, vec2 q, float s) { return glyph(k, q / s * 1.7) * s / 1.7; }
 
-// relief: 0 and 1 stand up, the ∞ is cut in
-float hoehe(vec2 p) {
-  vec3 d = figuren(p);
-  vec3 m = 1.0 - smoothstep(-0.02, 0.03, d);
-  return uDepth * (1.0 * m.x + 0.7 * m.y - 0.8 * m.z);
+float tinte(float d) {
+  float fw = fwidth(d) * 0.75 + 1e-5;
+  return 1.0 - smoothstep(-fw, fw, d);
+}
+// contour lines of a distance field, phase in steps
+float linien(float d, float sp, float ph, float lw) {
+  float fw = fwidth(d) + 1e-5;
+  float dl = abs(fract(d / sp + ph) - 0.5) * sp;
+  float c = 1.0 - smoothstep(lw - fw, lw + fw, dl);
+  return mix(2.0 * lw / sp, c, smoothstep(sp * 0.45, sp * 0.15, fw));
 }
 
-float ringe(float r, float phase, float w) {
-  float dl = abs(fract(r / RING - phase + 0.5) - 0.5) * RING;
-  float c = 1.0 - smoothstep(0.013 - w, 0.013 + w, dl);
-  return mix(0.026 / RING, c, smoothstep(RING * 0.45, RING * 0.15, w));
+// one ink layer: k = 0 (0, cyan), 1 (1, magenta), 2 (∞, yellow)
+float schicht(int k, vec2 p) {
+  float ph = float(k) / 3.0;
+  if (uMuster == 0) {
+    // tiled and woven: a big grid and a small grid between it, turning in a checker
+    const float S = 0.34;
+    vec2 q = p + vec2(ph * S, ph * S * 0.5);
+    vec2 id = floor(q / S);
+    vec2 c = fract(q / S) - 0.5;
+    float a = mod(id.x + id.y, 2.0) == 0.0 ? 0.0 : PI * 0.5;
+    float d = imFeld(k, rot(a) * c * S, S);
+    vec2 q2 = q + S * 0.5;
+    vec2 c2 = fract(q2 / S) - 0.5;
+    float d2 = imFeld(k, rot(PI * 0.25) * c2 * S, S * 0.48);
+    return max(tinte(d), tinte(d2));
+  }
+  if (uMuster == 1) {
+    // waves: the grid is bent, and the bend walks a third of a wave per colour
+    const float S = 0.24;
+    float w = TAU * ph;
+    vec2 q = p + 0.11 * vec2(sin(p.y * 5.0 + w), sin(p.x * 4.0 + w * 1.0 + 1.3));
+    q.x += 0.5 * S * floor(q.y / S);
+    vec2 c = fract(q / S) - 0.5;
+    float d = imFeld(k, rot(0.6 * sin(q.y * 3.0 + w)) * c * S, S);
+    return tinte(d);
+  }
+  if (uMuster == 2) {
+    // kaleidoscope: twelve mirrored slices, each colour turned a third of a slice further
+    const float N = 12.0;
+    float r = length(p), a = atan(p.y, p.x) + ph * TAU / N;
+    float sl = TAU / N;
+    a = abs(mod(a, sl) - sl * 0.5);
+    vec2 q = r * vec2(cos(a), sin(a));
+    const float S = 0.2;
+    vec2 c = fract(q / S) - 0.5;
+    vec2 id = floor(q / S);
+    float d = imFeld(k, rot(id.x * 0.7 + id.y * 1.3) * c * S, S);
+    float ring = linien(r, 0.36, ph, 0.012);
+    return max(tinte(d), ring * 0.9);
+  }
+  if (uMuster == 3) {
+    // spiral into the middle: log-polar cells, smaller and smaller, never ending
+    float r = max(length(p), 1e-6);
+    vec2 u = vec2(log(r), atan(p.y, p.x)) / (TAU / 14.0);
+    u.x += u.y * 0.5;          // the twist
+    u.x -= ph;                 // each colour one third further in
+    vec2 c = fract(u) - 0.5;
+    vec2 id = floor(u);
+    float d = glyph(k, rot(PI * 0.5 + mod(id.y, 2.0) * PI) * c * 1.7) / 1.7;
+    float cov = tinte(d);
+    float fw = fwidth(u.x);
+    return mix(cov, 0.3, smoothstep(0.25, 0.6, fw));
+  }
+  if (uMuster == 4) {
+    // intertwined: big glyphs echo in rings of their own outline, the echoes walk outwards
+    const float S = 0.9;
+    vec2 q = p;
+    q.y += 0.5 * S * floor(q.x / S + 0.5) * (k == 1 ? -1.0 : 1.0);
+    vec2 c = fract(q / S + 0.5) - 0.5;
+    vec2 id = floor(q / S + 0.5);
+    float tw = (hash(id + float(k)) - 0.5) * 1.2;
+    float d = imFeld(k, rot(tw) * c * S, S * 0.7);
+    return max(tinte(d), linien(d, 0.05, ph, 0.009) * smoothstep(0.32, 0.0, d) * 0.95);
+  }
+  // all over each other: two grids of glyphs, random size and turn, overlapping
+  float cov = 0.0;
+  for (int j = 0; j < 2; j++) {
+    float S = j == 0 ? 0.3 : 0.19;
+    vec2 q = p * rot(float(j) * 0.9) + vec2(ph * S, float(j) * 0.37);
+    vec2 id = floor(q / S);
+    vec2 c = fract(q / S) - 0.5;
+    float h = hash(id + float(k) * 7.0 + float(j) * 13.0);
+    float d = imFeld(k, rot(h * TAU) * (c - (vec2(hash(id + 3.1), hash(id + 5.7)) - 0.5) * 0.25) * S, S * (0.7 + 0.6 * h));
+    cov = max(cov, tinte(d));
+  }
+  return cov;
 }
 
 vec3 lin2srgb(vec3 c) { return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)); }
 
 void main() {
-  vec2 s = (gl_FragCoord.xy - 0.5 * uRes) / (min(uRes.x, uRes.y) * 0.4);
-  vec3 ro = vec3(0.0, 0.0, AUGE);
-  vec3 rd = normalize(vec3(s, -AUGE));
-  vec3 ex = uR[0], ey = uR[1], n = uR[2];
-
-  float dn = dot(rd, n);
-  float t = abs(dn) > 1e-5 ? -dot(ro, n) / dn : -1.0;
-  vec3 q = ro + rd * t;
-  vec2 p = vec2(dot(q, ex), dot(q, ey));
-  // derivatives on every pixel, before any branch
-  float w = length(fwidth(p)) * 0.7 + 1e-4;
-  vec3 dfig = figuren(p);
-  vec3 col;
-
-  if (t > 0.0 && dot(p, p) < 1.0) {
-    vec3 Lv = uL - q;
-    float Ld = length(Lv);
-    vec3 Lw = Lv / Ld;
-    float att = 2.0 / (1.0 + Ld * Ld / 5.76);
-    vec3 Vw = -rd;
-    if (dn < 0.0) {
-      // front: the print
-      vec3 m = 1.0 - smoothstep(-w, w, dfig);
-      float r = length(p);
-      vec3 c = vec3(
-        max(m.x, 0.65 * ringe(r, 0.0, w)),
-        max(m.y, 0.65 * ringe(r, 1.0 / 3.0, w)),
-        max(m.z, 0.65 * ringe(r, 2.0 / 3.0, w))
-      );
-      vec3 refl = vec3(0.92);
-      refl *= mix(vec3(1.0), vec3(0.05, 0.9, 1.0), c.x);   // cyan:    0
-      refl *= mix(vec3(1.0), vec3(1.0, 0.07, 0.85), c.y);  // magenta: 1
-      refl *= mix(vec3(1.0), vec3(1.0, 0.94, 0.06), c.z);  // yellow:  ∞
-
-      // light and eye in card space
-      vec3 l = vec3(dot(Lw, ex), dot(Lw, ey), dot(Lw, n));
-      vec3 v = vec3(dot(Vw, ex), dot(Vw, ey), dot(Vw, n));
-      const float e = 0.004;
-      float h0 = hoehe(p);
-      vec3 nl = normalize(vec3(
-        -(hoehe(p + vec2(e, 0.0)) - hoehe(p - vec2(e, 0.0))) / (2.0 * e),
-        -(hoehe(p + vec2(0.0, e)) - hoehe(p - vec2(0.0, e))) / (2.0 * e),
-        1.0));
-      float ndl = max(dot(nl, l), 0.0);
-
-      // the relief shades itself (soft, marched towards the light)
-      float sh = 1.0;
-      if (l.z > 0.0 && uDepth > 0.0) {
-        vec3 pos = vec3(p, h0 + 1e-4);
-        float k = length(l.xy);
-        float dt = 0.012 / max(k, 0.05);
-        float top = uDepth * 1.05;
-        for (int i = 1; i <= 16; i++) {
-          float tt = dt * float(i);
-          vec3 qq = pos + l * tt;
-          if (qq.z > top) break;
-          sh = min(sh, clamp(10.0 * (qq.z - hoehe(qq.xy)) / tt, 0.0, 1.0));
-        }
-      }
-
-      // brushed grooves: 0 at 0°, 1 at 60°, ∞ at 120°, the plain card in rings round the middle
-      vec3 hv = normalize(l + v);
-      vec3 wf = m * vec3(1.0, 0.98, 0.96);
-      float wsum = wf.x + wf.y + wf.z;
-      float wbg = max(0.0, 1.0 - wsum);
-      vec2 tc = r > 1e-4 ? vec2(-p.y, p.x) / r : vec2(1.0, 0.0);
-      float g0 = dot(vec2(1.0, 0.0), hv.xy);
-      float g1 = dot(vec2(0.5, 0.8660254), hv.xy);
-      float g2 = dot(vec2(-0.5, 0.8660254), hv.xy);
-      float gb = dot(tc, hv.xy);
-      const float SH = 400.0;
-      float spec = (wf.x * pow(max(0.0, 1.0 - g0 * g0), SH)
-                  + wf.y * pow(max(0.0, 1.0 - g1 * g1), SH)
-                  + wf.z * pow(max(0.0, 1.0 - g2 * g2), SH)) / max(wsum, 1.0)
-                  + wbg * 0.35 * pow(max(0.0, 1.0 - gb * gb), SH * 0.5);
-      // a groove only shines in a light from the side; from straight above the print keeps its colours
-      spec *= smoothstep(0.2, 0.45, length(hv.xy)) * smoothstep(0.0, 0.15, l.z) * smoothstep(0.0, 0.15, v.z);
-
-      col = (refl * ndl * sh + 0.5 * spec * sh) * uLc * att + refl * 0.012;
-    } else {
-      // back: unprinted
-      float ndl = max(dot(-n, Lw), 0.0);
-      col = vec3(0.35) * ndl * uLc * att + 0.006;
-    }
-  } else {
-    // the wall, with the card's shadow on it
-    float tw = (WAND - ro.z) / rd.z;
-    vec3 b = ro + rd * tw;
-    vec3 Lv = uL - b;
-    float Ld = length(Lv);
-    vec3 Lw = Lv / Ld;
-    float att = 2.0 / (1.0 + Ld * Ld / 5.76);
-    float sh = 1.0;
-    float dl = dot(Lw, n);
-    if (abs(dl) > 1e-5) {
-      float th = -dot(b, n) / dl;
-      if (th > 0.0 && th < Ld) {
-        vec3 hp = b + Lw * th;
-        float rho = length(vec2(dot(hp, ex), dot(hp, ey)));
-        float pen = 0.01 + 0.04 * th;
-        sh = smoothstep(1.0 - pen, 1.0 + pen, rho);
-      }
-    }
-    col = vec3(0.035) * max(Lw.z, 0.0) * uLc * att * sh;
-  }
-
-  // the lamp
-  if (uLampOn > 0.0) {
-    float d = length(gl_FragCoord.xy - uLamp) / uLampR;
-    col += uLc * uLampOn * (1.4 * exp(-d * d) + 0.12 * exp(-d * 0.25));
-  }
-
-  o = vec4(lin2srgb(uBg + col), 1.0);
+  vec2 p = (gl_FragCoord.xy - uMitte) / uEinheit;
+  vec3 c = vec3(schicht(0, p), schicht(1, p), schicht(2, p));
+  vec3 refl = vec3(0.92);
+  refl *= mix(vec3(1.0), vec3(0.04, 0.9, 1.0), c.x);   // cyan:    0
+  refl *= mix(vec3(1.0), vec3(1.0, 0.06, 0.85), c.y);  // magenta: 1
+  refl *= mix(vec3(1.0), vec3(1.0, 0.94, 0.05), c.z);  // yellow:  ∞
+  o = vec4(lin2srgb(refl * uLc), 1.0);
 }`;
 
   function shader(type, src) {
@@ -32245,83 +32218,32 @@ void main() {
   gl.linkProgram(prog);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) fail("Shader: " + gl.getProgramInfoLog(prog));
   gl.useProgram(prog);
-  const buf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   const aLoc = gl.getAttribLocation(prog, "a");
   gl.enableVertexAttribArray(aLoc);
   gl.vertexAttribPointer(aLoc, 2, gl.FLOAT, false, 0, 0);
   const U = {};
-  for (const k of ["uRes", "uR", "uL", "uLc", "uDepth", "uBg", "uLamp", "uLampOn", "uLampR"]) U[k] = gl.getUniformLocation(prog, k);
+  for (const k of ["uRes", "uMitte", "uEinheit", "uMuster", "uLc"]) U[k] = gl.getUniformLocation(prog, k);
 
   // ---- state ----
-  const LICHT_START = [-1.0, 0.9];
-  const st = {
-    farbe: 0, tempo: 45, saettigung: 1, hoehe: 1.6, tiefe: 0.02, drehung: 8,
-    licht: LICHT_START.slice(),
-    R: [1, 0, 0, 0, 1, 0, 0, 0, 1], // column-major: card x, card y, card normal
-    pause: false,
-  };
+  const st = { farbe: 0, tempo: 45, muster: 0, weiss: false, pause: false };
 
-  // rotation helpers (column-major 3x3)
-  function mul(A, B) {
-    const C = new Array(9);
-    for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) {
-      C[c * 3 + r] = A[r] * B[c * 3] + A[3 + r] * B[c * 3 + 1] + A[6 + r] * B[c * 3 + 2];
-    }
-    return C;
-  }
-  function achse(x, y, z, a) {
-    const l = Math.hypot(x, y, z);
-    if (!(l > 0) || !a) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
-    x /= l; y /= l; z /= l;
-    const c = Math.cos(a), s = Math.sin(a), k = 1 - c;
-    return [
-      c + x * x * k, y * x * k + z * s, z * x * k - y * s,
-      x * y * k - z * s, c + y * y * k, z * y * k + x * s,
-      x * z * k + y * s, y * z * k - x * s, c + z * z * k,
-    ];
-  }
-  // keeps the columns orthonormal after many small turns
-  function gerade(R) {
-    let x = R.slice(0, 3), y = R.slice(3, 6);
-    const nx = Math.hypot(...x); x = x.map((v) => v / nx);
-    const d = x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
-    y = y.map((v, i) => v - d * x[i]);
-    const ny = Math.hypot(...y); y = y.map((v) => v / ny);
-    const z = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
-    return [...x, ...y, ...z];
-  }
-
-  function hsv(h, s) {
+  function hsv(h) {
     h = ((h % 360) + 360) % 360 / 60;
     const i = Math.floor(h), f = h - i;
-    const p = 1 - s, q = 1 - s * f, t = 1 - s * (1 - f);
-    return [[1, t, p], [q, 1, p], [p, 1, t], [p, q, 1], [t, p, 1], [1, p, q]][i % 6];
+    return [[1, f, 0], [1 - f, 1, 0], [0, 1, f], [0, 1 - f, 1], [f, 0, 1], [1, 0, 1 - f]][i % 6];
   }
   const srgb2lin = (c) => Math.pow(Math.min(1, Math.max(0, c)), 2.2);
 
-  let bg = [0, 0, 0];
-  function leseHintergrund() {
-    const probe = document.createElement("div");
-    probe.style.color = "var(--bg-color)";
-    probe.style.display = "none";
-    document.body.appendChild(probe);
-    const m = getComputedStyle(probe).color.match(/[\d.]+/g);
-    probe.remove();
-    if (!m || m.length < 3) fail("--bg-color nicht lesbar.");
-    bg = m.slice(0, 3).map((v) => srgb2lin(Number(v) / 255));
-  }
-
-  // ---- canvas size, with the resolution following the frame rate ----
-  let cssW = 1, cssH = 1, dprMax = 1, aufl = 1;
+  // ---- canvas size, resolution follows the frame rate ----
+  let cssW = 1, cssH = 1, dprMax = 1, aufl = 1, dirty = true;
   function groesse() {
     const b = feld.getBoundingClientRect();
     cssW = Math.max(1, b.width);
     cssH = Math.max(1, b.height);
     dprMax = Math.min(2, window.devicePixelRatio || 1);
-    aufl = Math.min(aufl, dprMax);
-    setzeAufl(aufl);
+    setzeAufl(Math.min(aufl, dprMax));
   }
   function setzeAufl(a) {
     aufl = Math.max(0.35, Math.min(dprMax, a));
@@ -32330,58 +32252,27 @@ void main() {
     dirty = true;
   }
 
-  // screen (css px) <-> scene
-  const skala = () => Math.min(cssW, cssH) * 0.4;
-  function zuSzene(cx, cy) {
-    const b = feld.getBoundingClientRect();
-    return [(cx - b.left - cssW / 2) / skala(), -(cy - b.top - cssH / 2) / skala()];
-  }
-  function lichtWelt() {
-    // the lamp sits under the finger at its own height
-    const k = (AUGE - st.hoehe) / AUGE;
-    return [st.licht[0] * k, st.licht[1] * k, st.hoehe];
-  }
-  function trifftKarte(s) {
-    const R = st.R, n = [R[6], R[7], R[8]];
-    const d = [s[0], s[1], -AUGE], dl = Math.hypot(...d);
-    const rd = d.map((v) => v / dl);
-    const dn = rd[0] * n[0] + rd[1] * n[1] + rd[2] * n[2];
-    if (Math.abs(dn) < 1e-5) return null;
-    const t = -(AUGE * n[2]) / dn;
-    if (!(t > 0)) return null;
-    const q = [rd[0] * t, rd[1] * t, AUGE + rd[2] * t];
-    const px = q[0] * R[0] + q[1] * R[1] + q[2] * R[2];
-    const py = q[0] * R[3] + q[1] * R[4] + q[2] * R[5];
-    return px * px + py * py < 1 ? t : null;
+  // the part of the print the panel leaves free (desktop: panel docked at the left)
+  let frei = [0, 0];
+  function freieFlaeche() {
+    const el = panel.el;
+    let links = 0;
+    if (el && window.innerWidth > 768) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.left < 40 && r.right < cssW * 0.6) links = r.right;
+    }
+    if (links !== frei[0]) { frei = [links, 0]; dirty = true; }
   }
 
-  // ---- drawing ----
-  let dirty = true;
   function zeichne() {
-    const L = lichtWelt();
-    const lc = hsv(st.farbe, st.saettigung).map(srgb2lin);
+    const lc = (st.weiss ? [1, 1, 1] : hsv(st.farbe)).map(srgb2lin);
+    const freiW = Math.max(1, cssW - frei[0]);
     gl.viewport(0, 0, bild.width, bild.height);
     gl.uniform2f(U.uRes, bild.width, bild.height);
-    gl.uniformMatrix3fv(U.uR, false, new Float32Array(st.R));
-    gl.uniform3f(U.uL, L[0], L[1], L[2]);
+    gl.uniform2f(U.uMitte, (frei[0] + freiW / 2) * aufl, bild.height / 2);
+    gl.uniform1f(U.uEinheit, Math.min(freiW, cssH) * 0.5 * aufl);
+    gl.uniform1i(U.uMuster, st.muster);
     gl.uniform3f(U.uLc, lc[0], lc[1], lc[2]);
-    gl.uniform1f(U.uDepth, Math.max(0, st.tiefe));
-    gl.uniform3f(U.uBg, bg[0], bg[1], bg[2]);
-    // lamp on screen; behind the eye it is not drawn, behind the card it is dimmed
-    let on = 0, lx = 0, ly = 0;
-    if (L[2] < AUGE - 1e-3) {
-      const f = AUGE / (AUGE - L[2]);
-      const sx = L[0] * f, sy = L[1] * f;
-      const S = Math.min(bild.width, bild.height) * 0.4;
-      lx = bild.width / 2 + sx * S;
-      ly = bild.height / 2 + sy * S;
-      const tk = trifftKarte([sx, sy]);
-      const tl = Math.hypot(sx, sy, -AUGE) * (AUGE - L[2]) / AUGE;
-      on = tk !== null && tk < tl ? 0.15 : 1;
-    }
-    gl.uniform2f(U.uLamp, lx, ly);
-    gl.uniform1f(U.uLampOn, on);
-    gl.uniform1f(U.uLampR, 5 * aufl);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -32390,6 +32281,14 @@ void main() {
   const panel = Controls.createPanel({ position: "left" });
   panel.addPauseButton({ paused: false, onChange: (v) => { st.pause = !!v; dirty = true; } });
   panel
+    .addSelect("muster", {
+      label: "Muster", options: MUSTER, value: st.muster,
+      onChange: (v) => { st.muster = musterNr(v); dirty = true; },
+    })
+    .addToggle("weiss", {
+      label: "weißes Licht", value: st.weiss,
+      onChange: (v) => { st.weiss = !!v; dirty = true; },
+    })
     .addSlider("farbe", {
       label: "Farbe", min: 0, max: 360, step: 1, decimals: 0, wrap: true, value: st.farbe,
       onChange: (v) => { st.farbe = Number(v) || 0; dirty = true; },
@@ -32398,80 +32297,39 @@ void main() {
       label: "Tempo", min: 0, max: 360, step: 1, decimals: 0, grow: true, value: st.tempo,
       onChange: (v) => { st.tempo = Number(v) || 0; dirty = true; },
     })
-    .addSlider("saettigung", {
-      label: "Sättigung", min: 0, max: 1, step: 0.01, decimals: 2, value: st.saettigung,
-      onChange: (v) => { st.saettigung = Math.max(0, Math.min(1, Number(v) || 0)); dirty = true; },
-    })
-    .addDivider()
-    .addSlider("hoehe", {
-      label: "Höhe", min: -5, max: 5, step: 0.01, decimals: 2, grow: true, value: st.hoehe,
-      onChange: (v) => { st.hoehe = Number(v) || 0; dirty = true; },
-    })
-    .addSlider("tiefe", {
-      label: "Tiefenstrukturen", min: 0, max: 0.2, step: 0.001, decimals: 3, grow: true, value: st.tiefe,
-      onChange: (v) => { st.tiefe = Math.max(0, Number(v) || 0); dirty = true; },
-    })
-    .addSlider("drehung", {
-      label: "Drehung", min: -90, max: 90, step: 0.1, decimals: 1, grow: true, value: st.drehung,
-      onChange: (v) => { st.drehung = Number(v) || 0; dirty = true; },
-    })
-    .addResetButton({
-      afterReset: () => {
-        const vorher = { licht: st.licht.slice(), R: st.R.slice() };
-        st.licht = LICHT_START.slice();
-        st.R = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-        dirty = true;
-        return () => { st.licht = vorher.licht; st.R = vorher.R; dirty = true; };
-      },
-    });
+    .addResetButton({});
 
-  // ---- touch and mouse: on the card it turns the card, beside it it carries the light ----
-  let zug = null;
-  feld.addEventListener("pointerdown", (e) => {
-    if (zug) return;
-    const s = zuSzene(e.clientX, e.clientY);
-    const karte = trifftKarte(s) !== null;
-    zug = { id: e.pointerId, karte, x: e.clientX, y: e.clientY };
-    if (!karte) st.licht = s;
-    feld.setPointerCapture(e.pointerId);
+  function musterNr(v) {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) ? ((n % MUSTER.length) + MUSTER.length) % MUSTER.length : 0;
+  }
+
+  // a tap on the print turns to the next pattern
+  let tipp = null;
+  feld.addEventListener("pointerdown", (e) => { tipp = { id: e.pointerId, x: e.clientX, y: e.clientY }; });
+  feld.addEventListener("pointerup", (e) => {
+    if (!tipp || tipp.id !== e.pointerId) return;
+    const weit = Math.hypot(e.clientX - tipp.x, e.clientY - tipp.y);
+    tipp = null;
+    if (weit > 10) return;
+    st.muster = (st.muster + 1) % MUSTER.length;
+    panel.set("muster", st.muster);
     dirty = true;
   });
-  feld.addEventListener("pointermove", (e) => {
-    if (!zug || zug.id !== e.pointerId) return;
-    if (zug.karte) {
-      const dx = e.clientX - zug.x, dy = e.clientY - zug.y;
-      const a = Math.hypot(dx, dy) / skala();
-      st.R = gerade(mul(achse(-dy, dx, 0, a), st.R));
-    } else {
-      st.licht = zuSzene(e.clientX, e.clientY);
-    }
-    zug.x = e.clientX;
-    zug.y = e.clientY;
-    dirty = true;
-  });
-  const los = (e) => { if (zug && zug.id === e.pointerId) zug = null; };
-  feld.addEventListener("pointerup", los);
-  feld.addEventListener("pointercancel", los);
-  feld.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    const h = st.hoehe - e.deltaY * 0.002;
-    st.hoehe = Math.round(h * 100) / 100;
-    panel.set("hoehe", st.hoehe);
-    dirty = true;
-  }, { passive: false });
+  feld.addEventListener("pointercancel", () => { tipp = null; });
 
   bild.addEventListener("webglcontextlost", (e) => { e.preventDefault(); fail("Grafikkontext verloren, Seite neu laden."); });
   new ResizeObserver(groesse).observe(feld);
 
   // ---- loop ----
-  let last = performance.now(), sumDt = 0, nDt = 0, fps = 0, letzteAnpassung = 0;
+  let last = performance.now(), sumDt = 0, nDt = 0, fps = 0, letzteAnpassung = 0, letzteFlaeche = 0;
   function frame(now) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    const laeuft = !st.pause && (st.tempo !== 0 || st.drehung !== 0);
+    if (now - letzteFlaeche > 300) { freieFlaeche(); letzteFlaeche = now; }
+    const laeuft = !st.pause && !st.weiss && st.tempo !== 0;
     if (laeuft) {
       st.farbe = (((st.farbe + st.tempo * dt) % 360) + 360) % 360;
-      if (st.drehung) st.R = gerade(mul(st.R, achse(0, 0, 1, st.drehung * dt * Math.PI / 180)));
       if (now - farbeAnzeige > 120) { panel.set("farbe", Math.round(st.farbe)); farbeAnzeige = now; }
       dirty = true;
     }
@@ -32483,7 +32341,7 @@ void main() {
         const avg = sumDt / nDt;
         fps = 1 / avg;
         sumDt = 0; nDt = 0;
-        if (laeuft || zug) {
+        if (laeuft) {
           if (avg > 0.021) { setzeAufl(aufl * 0.85); letzteAnpassung = now; }
           else if (avg < 0.0125 && aufl < dprMax && now - letzteAnpassung > 2000) { setzeAufl(aufl * 1.1); letzteAnpassung = now; }
         }
@@ -32492,35 +32350,26 @@ void main() {
     requestAnimationFrame(frame);
   }
 
-  // test hook
   window.__farbLicht = {
-    zustand: () => ({ ...st, R: st.R.slice(), licht: st.licht.slice(), fps, aufl, canvas: [bild.width, bild.height] }),
-    setze: (z) => {
-      if (z.licht) st.licht = z.licht.slice();
-      if (z.R) st.R = gerade(z.R.slice());
-      if (z.drehe) st.R = gerade(mul(achse(...z.drehe), st.R));
-      dirty = true;
-    },
+    zustand: () => ({ ...st, fps, aufl, frei: frei.slice(), canvas: [bild.width, bild.height] }),
   };
 
-  leseHintergrund();
+  st.muster = musterNr(panel.get("muster"));
+  st.weiss = !!panel.get("weiss");
   st.farbe = Number(panel.get("farbe")) || 0;
   st.tempo = Number(panel.get("tempo")) || 0;
-  st.saettigung = Math.max(0, Math.min(1, Number(panel.get("saettigung"))));
-  if (!Number.isFinite(st.saettigung)) st.saettigung = 1;
-  st.hoehe = Number(panel.get("hoehe"));
-  if (!Number.isFinite(st.hoehe)) st.hoehe = 1.6;
-  st.tiefe = Math.max(0, Number(panel.get("tiefe")) || 0);
-  st.drehung = Number(panel.get("drehung")) || 0;
   // URL > page defaults > code values
   const url = new URLSearchParams(location.search);
-  for (const k of ["farbe", "tempo", "saettigung", "hoehe", "tiefe", "drehung"]) {
+  for (const k of ["muster", "weiss", "farbe", "tempo"]) {
     const roh = url.has(k) ? String(url.get(k)).trim() : "";
     if (!roh) continue;
-    let v = Number(roh.replace(",", "."));
-    if (!Number.isFinite(v)) continue;
-    if (k === "saettigung") v = Math.max(0, Math.min(1, v));
-    if (k === "tiefe") v = Math.max(0, v);
+    let v;
+    if (k === "weiss") v = !/^(0|false|nein|aus)$/i.test(roh);
+    else {
+      v = Number(roh.replace(",", "."));
+      if (!Number.isFinite(v)) continue;
+      if (k === "muster") v = musterNr(v);
+    }
     st[k] = v;
     panel.set(k, v);
   }
