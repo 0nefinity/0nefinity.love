@@ -90,6 +90,18 @@ async function vorlage(browser) {
     await p.context().close();
   }
 
+  // --- 1b. Sehr langer Strich: jeder gespeicherte Strich bleibt klein genug fuer eine Serveranfrage (60 kB) ---
+  {
+    const p = await neueSeite(browser);
+    await p.mouse.move(100, 100); await p.mouse.down();
+    for (let i = 1; i <= 3000; i++) await p.mouse.move(100 + (i * 7) % 600, 100 + Math.round(Math.sin(i / 30) * 200 + i / 8) % 500);
+    await p.mouse.up();
+    await p.waitForFunction(() => window.__zeichnen.ungespeichert() === 0);
+    const groesste = await p.evaluate(async () => Math.max(...(await T.leseOps("0nedraw")).map((o) => JSON.stringify(o).length)));
+    pruefe(groesste < 45000, "langer Strich: groesster Eintrag unter 45 kB", groesste);
+    await p.context().close();
+  }
+
   // --- 2. Migration aus localStorage (Standardraum und benannter Raum) ---
   for (const raum of ["", "t1"]) {
     const p = await neueSeite(browser);
