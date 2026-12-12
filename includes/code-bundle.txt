@@ -3121,7 +3121,7 @@ requestAnimationFrame(layout);
 
 0necanvas-design-atelier.html
 <!DOCTYPE html>
-<html lang="de">
+<html data-no-meta lang="de">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -4862,7 +4862,7 @@ requestAnimationFrame(draw);
 
 0necanvas-design-null.html
 <!DOCTYPE html>
-<html lang="de">
+<html data-no-meta lang="de">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -6226,7 +6226,7 @@ requestAnimationFrame(function(n){lastT=n;draw(n);});
 
 0necanvas-design-werkbank.html
 <!DOCTYPE html>
-<html lang="de">
+<html data-no-meta lang="de">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
