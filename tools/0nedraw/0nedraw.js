@@ -170,7 +170,7 @@
     if (modus === "float" || modus === "bigint") { ctx.fillStyle = st.c; ctx.fill("nonzero"); }
     return modus;
   }
-  function gitterMalen() {
+  function gitterMalen(cb, cam) {
     var lagen = M.gitter(cam), hw = W / 2, hh = H / 2;
     for (var i = 0; i < lagen.length; i++) {
       var g = lagen[i], d = g.abstand, r = 0.9;
@@ -181,10 +181,73 @@
       cb.fill();
     }
   }
-  function zeichneBasis() {
-    cb.save(); cb.setTransform(1, 0, 0, 1, 0, 0); cb.fillStyle = HINTERGRUND; cb.fillRect(0, 0, basis.width, basis.height); cb.restore();
-    gitterMalen();
+  // Basisebene. Ist ein volles Bild teuer (viel Gezeichnetes), zeigt jede Kamerabewegung das letzte scharfe Bild
+  // skaliert und verschoben (eine drawImage-Operation), und ein Nachschaerfen malt das Bild in Haeppchen von
+  // NACH_BUDGET_MS je Frame neu und tauscht es ein, sobald es fertig ist. Steht die Kamera, ist das Bild nach dem
+  // letzten Durchgang wieder exakt. Inhaltsaenderungen (neuer Strich, Radieren) malen sofort voll.
+  var TEUER_MS = 10, NACH_BUDGET_MS = 2;
+  var teuer = false, scharf = null, nach = null, nachLaeuft = false, nachGen = 0;   // scharf/nach: { canvas, ctx, cam, stand }
+  function leinwand() {
+    var c = document.createElement("canvas"); c.width = basis.width; c.height = basis.height;
+    var x = c.getContext("2d", { alpha: false }); mitteSetzen(x);
+    return { canvas: c, ctx: x, cam: null, stand: -1 };
+  }
+  function grundMalen(ctx, c) {
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = HINTERGRUND; ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height); ctx.restore();
+    gitterMalen(ctx, c);
+  }
+  function vollMalen() {
+    var t0 = performance.now();
+    grundMalen(cb, cam);
     striche.forEach(function (st) { strichMalen(cb, cam, W, H, st); });
+    teuer = performance.now() - t0 > TEUER_MS;
+    if (teuer) {
+      if (!scharf || scharf.canvas.width !== basis.width || scharf.canvas.height !== basis.height) scharf = leinwand();
+      scharf.ctx.save(); scharf.ctx.setTransform(1, 0, 0, 1, 0, 0); scharf.ctx.drawImage(basis, 0, 0); scharf.ctx.restore();
+      scharf.cam = M.kopie(cam); scharf.stand = stricheStand;
+    } else scharf = null;
+  }
+  // Bild von Kamera a nach Kamera b umrechnen: Faktor und Lage der alten Bildmitte im neuen Bild
+  function bildZeigen(q) {
+    var a = q.cam, f = (cam.s / a.s) * Math.pow(2, cam.k - a.k), m = M.mitteExakt(a);
+    var mx = M.bildX(cam, m.L, m.X), my = M.bildY(cam, m.L, m.Y);
+    grundMalen(cb, cam);
+    cb.save(); cb.setTransform(1, 0, 0, 1, 0, 0);
+    cb.imageSmoothingEnabled = true;
+    var bw = basis.width * f, bh = basis.height * f;
+    cb.drawImage(q.canvas, (W / 2 + mx) * DPR - bw / 2, (H / 2 + my) * DPR - bh / 2, bw, bh);
+    cb.restore();
+  }
+  function nachschaerfen() {
+    if (nachLaeuft) return;
+    nachLaeuft = true;
+    var gen = ++nachGen;
+    if (!nach || nach.canvas.width !== basis.width || nach.canvas.height !== basis.height) nach = leinwand();
+    nach.cam = M.kopie(cam); nach.stand = stricheStand;
+    var liste = Array.from(striche.values()), i = 0, summe = 0;
+    grundMalen(nach.ctx, nach.cam);
+    function haeppchen() {
+      if (!nachLaeuft || gen !== nachGen) return;
+      if (nach.stand !== stricheStand) { nachLaeuft = false; zeichneBasis(); return; }
+      var t0 = performance.now();
+      while (i < liste.length && performance.now() - t0 < NACH_BUDGET_MS) strichMalen(nach.ctx, nach.cam, W, H, liste[i++]);
+      summe += performance.now() - t0;
+      if (i < liste.length) { requestAnimationFrame(haeppchen); return; }
+      nachLaeuft = false;
+      var alt = scharf; scharf = nach; nach = alt;
+      teuer = summe > TEUER_MS;
+      if (M.gleich(scharf.cam, cam)) {
+        cb.save(); cb.setTransform(1, 0, 0, 1, 0, 0); cb.drawImage(scharf.canvas, 0, 0); cb.restore();
+        if (!teuer) scharf = null;
+      } else { bildZeigen(scharf); nachschaerfen(); }
+    }
+    requestAnimationFrame(haeppchen);
+  }
+  function zeichneBasis() {
+    if (teuer && scharf && scharf.stand === stricheStand && scharf.canvas.width === basis.width && scharf.canvas.height === basis.height) {
+      if (M.gleich(scharf.cam, cam)) { cb.save(); cb.setTransform(1, 0, 0, 1, 0, 0); cb.drawImage(scharf.canvas, 0, 0); cb.restore(); }
+      else { bildZeigen(scharf); nachschaerfen(); }
+    } else { nachLaeuft = false; vollMalen(); }
     zoomAnzeigen();
     if (uebersichtOffen) uebersichtSetzen();
   }
@@ -292,6 +355,7 @@
     rueck.push({ art: "neu", st: st }); vor.length = 0; knoepfe();
     aendern({ op: "strich", s: strichDaten(st) });
     strichMalen(cb, cam, W, H, st);   // gleiche Bildschirmzeit: kein Aufblitzen zwischen Live- und Basisebene
+    if (scharf && scharf.stand === stricheStand - 1 && M.gleich(scharf.cam, cam)) { strichMalen(scharf.ctx, cam, W, H, st); scharf.stand = stricheStand; }
     leeren(cl); leeren(cv);
   }
   function strichVerwerfen() { strich = null; leeren(cl); leeren(cv); }

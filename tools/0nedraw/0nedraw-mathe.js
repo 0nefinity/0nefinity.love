@@ -164,11 +164,20 @@
     return bigStrich(c, st, senke) ? "bigint" : "unsichtbar";
   }
 
+  // Detailstufe nur fuer die Anzeige: Punkte, die im Bild weniger als DETAIL_PX vom zuletzt gemalten liegen und deren
+  // Breite sich kaum aendert, fallen beim Malen weg. Die gespeicherten Punkte bleiben unberuehrt (ND-01), der Unterschied
+  // liegt unter einem halben Pixel. Der letzte Punkt wird immer gemalt.
+  var DETAIL_PX = 0.5, DETAIL_R = 0.25;
   function floatStrich(st, ax, ay, g, schneiden, senke) {
-    var p = st.p, n = p.length / 3, hw = st.w * g / 2;
-    var X = new Array(n), Y = new Array(n), R = new Array(n);
-    for (var i = 0; i < n; i++) {
-      X[i] = ax + p[3 * i] * g; Y[i] = ay + p[3 * i + 1] * g; R[i] = hw * druckFaktor(p[3 * i + 2]);
+    var p = st.p, roh = p.length / 3, hw = st.w * g / 2;
+    var X = [], Y = [], R = [], n = 0;
+    for (var i = 0; i < roh; i++) {
+      var x = ax + p[3 * i] * g, y = ay + p[3 * i + 1] * g, r = hw * druckFaktor(p[3 * i + 2]);
+      if (n > 0 && i < roh - 1) {
+        var dx = x - X[n - 1], dy = y - Y[n - 1];
+        if (dx * dx + dy * dy < DETAIL_PX * DETAIL_PX && Math.abs(r - R[n - 1]) < DETAIL_R) continue;
+      }
+      X.push(x); Y.push(y); R.push(r); n++;
     }
     for (i = 0; i < n; i++) {
       if (schneiden) kreisGeschnitten(X[i], Y[i], R[i], senke); else senke.kreis(X[i], Y[i], R[i]);
