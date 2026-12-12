@@ -21075,12 +21075,12 @@ beweis.html
 <header>
   <h1>0nefinity</h1>
   <p class="sub">0 ≡ 1 ≡ ∞, proved with zero, one and infinitely many axioms</p>
-  <p class="small">Private draft, not submitted</p>
+  <p class="small">Preprint, not peer-reviewed</p>
   <p class="sub" style="margin-top:1.2rem">Tim Breitmar</p>
   <p class="small">with a Lean 4 companion; prepared with Claude (Anthropic) as workshop</p>
   <p class="small">12 December 2026</p>
   <nav class="downloads">
-    <a href="/assets/beweis/0nefinity.pdf" download type="application/pdf">0nefinity.pdf</a>
+    <a href="/assets/beweis/0nepaper.pdf" download type="application/pdf">0nepaper.pdf</a>
     <a href="/assets/beweis/018-aelteste-wesenheit.pdf" download type="application/pdf" hreflang="de">018-aelteste-wesenheit.pdf</a>
   </nav>
 </header>
@@ -21150,7 +21150,7 @@ beweis.html
 <li><b>Leibniz</b>: every portion of matter is “a garden full of plants”, and every branch of every plant is again such a garden <a class="cite" href="#ref-13">[13, §§66–67]</a>. Infinity is not far away; it is in every part.</li>
 <li><b>Hegel</b> distinguished the bad infinite, an endless “and so on”, from the true infinite, which contains its own limit <a class="cite" href="#ref-9">[9]</a>. To think a limit is already to be beyond it.</li>
 <li><b>Cantor</b>: the transfinite hierarchy and the absolute above it <a class="cite" href="#ref-2">[2]</a>. The project’s own page <a href="/youareinfinite"><code>youareinfinite</code></a> has the same structure: “<i class="q" lang="de">Unendlichkeiten können kleinere Unterunendlichkeiten enthalten.</i>” and “<i class="q">Things can just be grasped by larger things</i>”. Rucker draws the same connection between the absolute infinite and mind <a class="cite" href="#ref-17">[17]</a>.</li>
-<li><b>Gödel</b>: every consistent, effectively axiomatised theory strong enough for arithmetic leaves true sentences unproved <a class="cite" href="#ref-7">[7]</a>. <b>Tarski</b>: no such language defines its own truth <a class="cite" href="#ref-18">[18]</a>. In the author’s words, during the conversation that led to this draft: “<i class="q" lang="de">Ja damit zeigt gödel dass immer eine größere Unendlichkeit existiert und vorhanden ist, als Ausdrückbar ist</i>”. Strictly, Gödel shows that truth outruns proof; the cleaner statement about size is Cantor’s counting argument (Section 1.6).</li>
+<li><b>Gödel</b>: every consistent, effectively axiomatised theory strong enough for arithmetic leaves true sentences unproved <a class="cite" href="#ref-7">[7]</a>. <b>Tarski</b>: no such language defines its own truth <a class="cite" href="#ref-18">[18]</a>. In the author’s words, during the conversation that led to this draft: “<i class="q" lang="de">Ja damit zeigt gödel dass immer eine größere Unendlichkeit existiert und vorhanden ist, als Ausdrückbar ist</i>”. Strictly, Gödel shows that truth outruns proof; the cleaner statement about size is Cantor’s counting argument (<a href="#s1-7">Section 1.7</a>).</li>
 <li><b>Carnap</b>: questions of existence are meaningful inside a framework and, outside every framework, become a practical choice of framework <a class="cite" href="#ref-4">[4]</a>. The author put it as: “<i class="q" lang="de">Ob Dinge generell existieren außerhalb des Denkens hängt doch auch wieder von Axiomen ab</i>”.</li>
 <li><b>Descartes</b>: whoever doubts that thinking takes place is thinking <a class="cite" href="#ref-6">[6]</a>. Hintikka read the <em>cogito</em> not as an inference but as a <em>performance</em>: its certainty comes from the act of uttering it <a class="cite" href="#ref-10">[10]</a>. This is a fixed point that is not an axiom.</li>
 </ul>
@@ -21371,7 +21371,7 @@ beweis.html
 
 <h3 id="s8-4"><span class="num">∞.4</span>Publication</h3>
 
-<p>This is a private draft. Two routes are realistic: a philosophy-of-mathematics venue, for the performative argument and the reading; and an arXiv preprint (for example <code>math.HO</code> or <code>cs.LO</code>) with the Lean sources attached. A first submission to arXiv requires an endorsement by an established author in the chosen category.</p>
+<p>This is a preprint, not peer-reviewed. Two routes are realistic: a philosophy-of-mathematics venue, for the performative argument and the reading; and an arXiv preprint (for example <code>math.HO</code> or <code>cs.LO</code>) with the Lean sources attached. A first submission to arXiv requires an endorsement by an established author in the chosen category.</p>
 
 <p><span class="run">Acknowledgement.</span>The thesis, the questions and the ideas of Sections 0.3, 1.1 and 1.2 are the author’s. The formal arrangement, the Lean code and the text were prepared with Claude (Anthropic). The rotation <var>ρ</var> of Section 1.4 was first formalised in an earlier sketch in October 2026.</p>
 
