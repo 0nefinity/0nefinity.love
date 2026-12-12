@@ -32227,7 +32227,7 @@ void main() {
   for (const k of ["uRes", "uMitte", "uEinheit", "uMuster", "uLc"]) U[k] = gl.getUniformLocation(prog, k);
 
   // ---- state ----
-  const st = { farbe: 0, tempo: 45, muster: 0, weiss: false, pause: false };
+  const st = { farbe: 0, tempo: 45, muster: 0, weiss: false, pause: false, halten: false };
 
   function hsv(h) {
     h = ((h % 360) + 360) % 360 / 60;
@@ -32265,7 +32265,7 @@ void main() {
   }
 
   function zeichne() {
-    const lc = (st.weiss ? [1, 1, 1] : hsv(st.farbe)).map(srgb2lin);
+    const lc = (st.weiss && !st.halten ? [1, 1, 1] : hsv(st.farbe)).map(srgb2lin);
     const freiW = Math.max(1, cssW - frei[0]);
     gl.viewport(0, 0, bild.width, bild.height);
     gl.uniform2f(U.uRes, bild.width, bild.height);
@@ -32298,6 +32298,23 @@ void main() {
       onChange: (v) => { st.tempo = Number(v) || 0; dirty = true; },
     })
     .addResetButton({});
+
+  // white light on, and a hand on the colour slider: the print shows that colour until the hand lets go
+  {
+    const row = panel.bodyEl.querySelector('[data-key="farbe"]');
+    if (!row) fail("Farbregler fehlt.");
+    let zeiger = false;
+    const halte = (an) => { if (st.halten !== an) { st.halten = an; dirty = true; } };
+    row.addEventListener("pointerdown", () => { zeiger = true; halte(true); }, true);
+    const los = () => { if (zeiger) { zeiger = false; halte(false); } };
+    window.addEventListener("pointerup", los, true);
+    window.addEventListener("pointercancel", los, true);
+    row.addEventListener("keydown", () => halte(true));
+    row.addEventListener("keyup", () => { if (!zeiger) halte(false); });
+    row.addEventListener("input", () => halte(true));
+    row.addEventListener("change", () => { if (!zeiger) halte(false); });
+    row.addEventListener("focusout", () => { if (!zeiger) halte(false); });
+  }
 
   function musterNr(v) {
     const n = Math.round(Number(v));
