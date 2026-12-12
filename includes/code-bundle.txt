@@ -7974,18 +7974,17 @@ requestAnimationFrame(draw);
 <!DOCTYPE html>
 <html lang="de">
 <head>
-<!--#config timefmt="%s" -->
-<meta charset="UTF-8">
+<!--#include virtual="/includes/something-in-the-head.html" -->
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <title>0nedraw</title>
-<link rel="icon" href="/favicon.ico" sizes="any">
 <!-- Ein Zeichenraum, eine Quelle: tools/0nedraw/ ist das ganze Werkzeug, diese Seite nur der Rahmen darum. -->
 <link rel="stylesheet" href="/tools/0nedraw/0nedraw.css?v=<!--#flastmod virtual="/tools/0nedraw/0nedraw.css" -->">
 </head>
 <body data-zurueck="/index.html">
 <script src="/tools/0nedraw/0nedraw-mathe.js?v=<!--#flastmod virtual="/tools/0nedraw/0nedraw-mathe.js" -->"></script>
 <script src="/tools/0nedraw/0nedraw.js?v=<!--#flastmod virtual="/tools/0nedraw/0nedraw.js" -->"></script>
+<!--#include virtual="/includes/something-in-the-body.html" -->
 </body>
 </html>
 
@@ -84167,8 +84166,13 @@ html:not(.nulldraw-gast),html:not(.nulldraw-gast) body{margin:0;height:100%;over
 .nulldraw #vorschau.radiert{cursor:cell}
 .nulldraw .knopf[aria-pressed="true"]{background:#1a1a1d;color:#fff;box-shadow:inset 0 -2px 0 #d6d6d6}
 .nulldraw [hidden]{display:none!important}
+/* Eigene Seite mit den Standard-Meta-Knoepfen (0nefinity-Menue oben rechts, Punkt oben links, je 4.375rem): die Leiste sitzt darunter, nichts ueberdeckt sich. meta.css setzt text-shadow, pre-wrap und Flex-Zentrierung auf alles, das hier nicht gewollt ist. */
+html:not(.nulldraw-gast) .nulldraw{--oben:4.375rem;text-shadow:none;text-align:left}
+html:not(.nulldraw-gast) .nulldraw,html:not(.nulldraw-gast) .nulldraw *{white-space:normal;text-shadow:none}
+html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
+@media (max-width:768px) and (min-resolution:2dppx){html:not(.nulldraw-gast) .nulldraw{--oben:5.5rem}}
 
-.nulldraw .leiste{position:fixed;top:0;left:0;right:0;z-index:3;display:flex;align-items:center;gap:2px;height:calc(48px + env(safe-area-inset-top));padding:env(safe-area-inset-top) max(4px,env(safe-area-inset-right)) 0 max(4px,env(safe-area-inset-left));background:rgba(0,0,0,.72);border-bottom:1px solid #141416;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.nulldraw .leiste{position:fixed;top:var(--oben,0px);left:0;right:0;z-index:3;display:flex;align-items:center;gap:2px;height:calc(48px + env(safe-area-inset-top));padding:env(safe-area-inset-top) max(4px,env(safe-area-inset-right)) 0 max(4px,env(safe-area-inset-left));background:rgba(0,0,0,.72);border-bottom:1px solid #141416;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 .nulldraw .knopf{display:inline-grid;place-items:center;width:44px;height:44px;flex:none;border:0;border-radius:8px;background:transparent;color:#d6d6d6;padding:0;font:inherit;text-decoration:none;cursor:pointer}
 .nulldraw .knopf svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .nulldraw .knopf:active{background:#1a1a1d}
@@ -84189,7 +84193,7 @@ html:not(.nulldraw-gast),html:not(.nulldraw-gast) body{margin:0;height:100%;over
 .nulldraw .zoomknoepfe .knopf{width:48px;height:48px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .nulldraw .zoomknoepfe .knopf+.knopf{border-top:1px solid #1c1c20;border-radius:0 0 9px 9px}
 .nulldraw .zoomknoepfe .knopf:first-child{border-radius:9px 9px 0 0}
-.nulldraw .schwebe{position:fixed;z-index:3;top:calc(56px + env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));background:rgba(0,0,0,.72);border:1px solid #1c1c20}
+.nulldraw .schwebe{position:fixed;z-index:3;top:calc(var(--oben,0px) + 56px + env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));background:rgba(0,0,0,.72);border:1px solid #1c1c20}
 
 .nulldraw .uebersicht{position:fixed;inset:0;z-index:2;pointer-events:none}
 .nulldraw .faeden{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
@@ -84204,7 +84208,7 @@ html:not(.nulldraw-gast),html:not(.nulldraw-gast) body{margin:0;height:100%;over
 @media (hover:hover){.nulldraw .karte:hover{border-color:#fff}.nulldraw .ring:hover{border-color:#fff}}
 @keyframes auf{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
 
-.nulldraw .pop{position:fixed;z-index:4;top:calc(52px + env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));padding:8px;border-radius:8px;background:#0b0b0c;border:1px solid #1f1f23;box-shadow:0 8px 24px rgba(0,0,0,.6);display:grid;grid-template-columns:repeat(6,44px);gap:0}
+.nulldraw .pop{position:fixed;z-index:4;top:calc(var(--oben,0px) + 52px + env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));padding:8px;border-radius:8px;background:#0b0b0c;border:1px solid #1f1f23;box-shadow:0 8px 24px rgba(0,0,0,.6);display:grid;grid-template-columns:repeat(6,44px);gap:0}
 .nulldraw .wahl{width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;padding:0;cursor:pointer}
 .nulldraw .wahl:active{background:#1a1a1e}
 .nulldraw .wahl:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
@@ -84220,7 +84224,7 @@ html:not(.nulldraw-gast),html:not(.nulldraw-gast) body{margin:0;height:100%;over
 .nulldraw .eintrag:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
 .nulldraw .trenner{grid-column:1/-1;height:1px;background:#1f1f23;margin:6px 2px}
 
-.nulldraw .objekte{position:fixed;z-index:4;top:calc(48px + env(safe-area-inset-top));right:0;bottom:0;width:min(340px,100vw);display:flex;flex-direction:column;background:#070708;border-left:1px solid #17171a}
+.nulldraw .objekte{position:fixed;z-index:4;top:calc(var(--oben,0px) + 48px + env(safe-area-inset-top));right:0;bottom:0;width:min(340px,100vw);display:flex;flex-direction:column;background:#070708;border-left:1px solid #17171a}
 .nulldraw .objektkopf{display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 4px 0 14px;color:#9a9aa0;font-size:.8125rem;letter-spacing:.06em;text-transform:uppercase;flex:none}
 .nulldraw .objektliste{overflow-y:auto;flex:1;padding:0 6px calc(8px + env(safe-area-inset-bottom))}
 .nulldraw .objekt{display:grid;grid-template-columns:64px 1fr;align-items:center;gap:12px;width:100%;min-height:72px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
