@@ -83731,48 +83731,60 @@ tools/0nedraw/0nedraw-mathe.js
   // Breite sich kaum aendert, fallen beim Malen weg. Die gespeicherten Punkte bleiben unberuehrt (ND-01), der Unterschied
   // liegt unter einem halben Pixel. Der letzte Punkt wird immer gemalt.
   var DETAIL_PX = 0.5, DETAIL_R = 0.25;
+  // Dieselbe Regel malt das Live-Bild: ein Punkt zaehlt nur, wenn er weit genug vom zuletzt gemalten liegt.
+  function behalten(px, py, pr, x, y, r) {
+    var dx = x - px, dy = y - py;
+    return dx * dx + dy * dy >= DETAIL_PX * DETAIL_PX || Math.abs(r - pr) >= DETAIL_R;
+  }
   function floatStrich(st, ax, ay, g, schneiden, senke) {
     var p = st.p, roh = p.length / 3, hw = st.w * g / 2;
     var X = [], Y = [], R = [], n = 0;
     for (var i = 0; i < roh; i++) {
       var x = ax + p[3 * i] * g, y = ay + p[3 * i + 1] * g, r = hw * druckFaktor(p[3 * i + 2]);
       if (n > 0 && i < roh - 1) {
-        var dx = x - X[n - 1], dy = y - Y[n - 1];
-        if (dx * dx + dy * dy < DETAIL_PX * DETAIL_PX && Math.abs(r - R[n - 1]) < DETAIL_R) continue;
+        if (!behalten(X[n - 1], Y[n - 1], R[n - 1], x, y, r)) continue;
       }
       X.push(x); Y.push(y); R.push(r); n++;
     }
     for (i = 0; i < n; i++) {
       if (schneiden) kreisGeschnitten(X[i], Y[i], R[i], senke); else senke.kreis(X[i], Y[i], R[i]);
-      if (i > 0) kurvenStueck(X, Y, R, i, i === n - 1, schneiden, senke);
+      if (i > 0) kurvenStueck(X, Y, R, i, schneiden, senke);
     }
   }
 
-  // Zwischen den Eingabepunkten: zentripetale Catmull-Rom-Kurve, die durch jeden Punkt geht (keine Ecken an den Punkten,
-  // kein Ueberschwingen, keine Schlaufen). Stueck i-1 -> i braucht den Nachbarn i+1; das juengste Stueck (letztes = true)
-  // bleibt gerade. Das Live-Bild ruft genau diese Funktion mit denselben Punkten, also entsteht der Strich so, wie er
-  // bleibt: nichts formt sich nach dem Absetzen um.
+  // Zwischen den Eingabepunkten: Hermite-Kurve, die durch jeden Punkt geht. Die Tangente an einem Punkt entsteht nur aus
+  // diesem und den zwei Punkten davor, nie aus einem Folgepunkt. Darum steht ein Stueck fest, sobald sein Endpunkt da ist,
+  // und aendert sich danach nie mehr (Tim, 12.12.2026: "da flattert so eine Linie rum"). Das Live-Bild ruft genau diese
+  // Funktion mit denselben Punkten, also entsteht der Strich so, wie er bleibt. Stueck i-1 -> i.
   var KURVE_PX = 2, KURVE_MAX = 64;
-  function kurvenStueck(X, Y, R, i, letztes, schneiden, senke) {
+  function rueckTangente(X, Y, k, l, ex, ey) {
+    // Richtung am Punkt k aus den letzten Sehnen (k-1 -> k, k-2 -> k-1), auf Laenge l; ex/ey = Sehne des Stuecks als Rueckfall
+    var dx = X[k] - X[k - 1], dy = Y[k] - Y[k - 1], tx = dx, ty = dy;
+    if (k >= 2) {
+      var ex2 = X[k - 1] - X[k - 2], ey2 = Y[k - 1] - Y[k - 2];
+      tx = dx + 0.5 * (dx - ex2); ty = dy + 0.5 * (dy - ey2);
+      var tl = Math.sqrt(tx * tx + ty * ty), dl = Math.sqrt(dx * dx + dy * dy);
+      // spitze Knicke (>60 Grad zur eigenen Sehne): Sehne nehmen, sonst Schleifen
+      if (!(tl > 0) || (tx * dx + ty * dy) / (tl * dl) < 0.5) { tx = dx; ty = dy; }
+    }
+    var n = Math.sqrt(tx * tx + ty * ty);
+    if (!(n > 0)) return [ex, ey];
+    return [tx / n * l, ty / n * l];
+  }
+  function kurvenStueck(X, Y, R, i, schneiden, senke) {
     var a = i - 1, x1 = X[a], y1 = Y[a], x2 = X[i], y2 = Y[i];
     var l = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
     if (!(l > 0)) return;
     var m = Math.min(KURVE_MAX, Math.ceil(l / KURVE_PX));
-    if (letztes || m < 2) { segment(x1, y1, R[a], x2, y2, R[i], schneiden, senke); return; }
-    var x0, y0, x3 = X[i + 1], y3 = Y[i + 1];
-    if (a > 0) { x0 = X[a - 1]; y0 = Y[a - 1]; } else { x0 = 2 * x1 - x2; y0 = 2 * y1 - y2; }
-    var d12 = Math.sqrt(l), d01 = Math.sqrt(Math.hypot(x1 - x0, y1 - y0)), d23 = Math.sqrt(Math.hypot(x3 - x2, y3 - y2));
-    if (d01 < 1e-6) d01 = d12;
-    if (d23 < 1e-6) d23 = d12;
-    // Tangenten der nicht-uniformen Catmull-Rom-Kurve, auf das Intervall [0, 1] des Stuecks skaliert
-    var t1x = ((x1 - x0) / d01 - (x2 - x0) / (d01 + d12) + (x2 - x1) / d12) * d12;
-    var t1y = ((y1 - y0) / d01 - (y2 - y0) / (d01 + d12) + (y2 - y1) / d12) * d12;
-    var t2x = ((x2 - x1) / d12 - (x3 - x1) / (d12 + d23) + (x3 - x2) / d23) * d12;
-    var t2y = ((y2 - y1) / d12 - (y3 - y1) / (d12 + d23) + (y3 - y2) / d23) * d12;
+    if (m < 2) { segment(x1, y1, R[a], x2, y2, R[i], schneiden, senke); return; }
+    var sx = x2 - x1, sy = y2 - y1;
+    var t1 = a >= 1 ? rueckTangente(X, Y, a, l, sx, sy) : [sx, sy];
+    var t2 = rueckTangente(X, Y, i, l, sx, sy);
+    var t1x = t1[0], t1y = t1[1], t2x = t2[0], t2y = t2[1];
     var qx = new Array(m + 1), qy = new Array(m + 1), qr = new Array(m + 1);
     for (var j = 0; j <= m; j++) {
-      var t = j / m, t2 = t * t, t3 = t2 * t;
-      var h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+      var t = j / m, t2_ = t * t, t3 = t2_ * t;
+      var h00 = 2 * t3 - 3 * t2_ + 1, h10 = t3 - 2 * t2_ + t, h01 = -2 * t3 + 3 * t2_, h11 = t3 - t2_;
       qx[j] = h00 * x1 + h10 * t1x + h01 * x2 + h11 * t2x;
       qy[j] = h00 * y1 + h10 * t1y + h01 * y2 + h11 * t2y;
       qr[j] = R[a] + (R[i] - R[a]) * t;
@@ -83783,6 +83795,10 @@ tools/0nedraw/0nedraw-mathe.js
       var u = Math.max(0, j - 1), v = Math.min(m, j + 1), dx = qx[v] - qx[u], dy = qy[v] - qy[u], dl = Math.sqrt(dx * dx + dy * dy);
       if (dl > 0) { nx[j] = -dy / dl; ny[j] = dx / dl; } else { nx[j] = -(y2 - y1) / l; ny[j] = (x2 - x1) / l; }
     }
+    // an den Enden die Tangente: benachbarte Stuecke teilen dieselbe Kante, ohne Luecke und ohne Nachbarn zu kennen
+    var l1 = Math.sqrt(t1x * t1x + t1y * t1y), l2 = Math.sqrt(t2x * t2x + t2y * t2y);
+    if (l1 > 0) { nx[0] = -t1y / l1; ny[0] = t1x / l1; }
+    if (l2 > 0) { nx[m] = -t2y / l2; ny[m] = t2x / l2; }
     for (j = 0; j < m; j++) {
       var q = [qx[j] + nx[j] * qr[j], qy[j] + ny[j] * qr[j], qx[j + 1] + nx[j + 1] * qr[j + 1], qy[j + 1] + ny[j + 1] * qr[j + 1],
                qx[j + 1] - nx[j + 1] * qr[j + 1], qy[j + 1] - ny[j + 1] * qr[j + 1], qx[j] - nx[j] * qr[j], qy[j] - ny[j] * qr[j]];
@@ -84208,7 +84224,7 @@ tools/0nedraw/0nedraw-mathe.js
     bitlen: bitlen, zuZahl: zuZahl, quotient: quotient, isqrt: isqrt, log2Big: log2Big,
     kamera: kamera, kopie: kopie, gleich: gleich, normiere: normiere, verschiebe: verschiebe, zoome: zoome, stufe: stufe,
     mitteExakt: mitteExakt, kameraAus: kameraAus, bildX: bildX, bildY: bildY, rasterX: rasterX, rasterY: rasterY,
-    druckFaktor: druckFaktor, vorbereiten: vorbereiten, strichAnfang: strichAnfang, strichPunkt: strichPunkt, strichZeichnen: strichZeichnen, kurvenStueck: kurvenStueck, flaeche: flaeche,
+    druckFaktor: druckFaktor, vorbereiten: vorbereiten, strichAnfang: strichAnfang, strichPunkt: strichPunkt, strichZeichnen: strichZeichnen, kurvenStueck: kurvenStueck, behalten: behalten, flaeche: flaeche,
     gitter: gitter, kameraFuer: kameraFuer, flug: flug, zoomText: zoomText, kameraText: kameraText, kameraAusText: kameraAusText
   };
   if (typeof module !== "undefined" && module.exports) module.exports = M; else wurzel.ZeichnenMathe = M;
@@ -84627,34 +84643,27 @@ tools/0nedraw/0nedraw.js
       ctx.moveTo(q[0], q[1]); ctx.lineTo(q[2], q[3]); ctx.lineTo(q[4], q[5]); ctx.lineTo(q[6], q[7]); ctx.closePath();
     }
   }
-  // Jeder Eingabepunkt (alle coalesced events) kommt in den Strich. Live gemalt wird mit derselben Kurvenfunktion wie
-  // spaeter die Basis: das Stueck vor dem vorletzten Punkt wird fest gemalt, sobald sein Nachbar da ist; nur das juengste
-  // Stueck (gerade) und die Vorhersage liegen auf der Vorschau-Ebene und werden bei jedem Ereignis neu gemalt.
+  // Jeder Eingabepunkt (alle coalesced events) kommt in den Strich und wird sofort und endgueltig gemalt: das Stueck vom
+  // vorigen zum neuen Punkt, mit derselben Kurvenfunktion wie spaeter die Basis. Die Kurve braucht nur Punkte bis zum neuen
+  // (keine Vorschau, keine Vorhersage), darum aendert sich nichts, was einmal auf dem Bildschirm steht
+  // (Tim, 12.12.2026: "da flattert so eine Linie rum"). X/Y/R sind die gemalten Punkte (Detailregel wie in der Basis).
   function strichWeiter(e) {
     var liste = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     if (!liste.length) liste = [e];
     var X = strich.X, Y = strich.Y, R = strich.R, sl = pfadSenke(cl);
     cl.fillStyle = strich.st.c; cl.beginPath();
     for (var i = 0; i < liste.length; i++) {
-      var ev = liste[i], p = bildpunkt(ev), d = druck(ev);
+      var ev = liste[i], p = bildpunkt(ev), d = druck(ev), r = radiusPx(d);
       M.strichPunkt(cam, strich.st, p[0], p[1], d);
       strich.st.z.push(Math.max(0, Math.round(ev.timeStamp - strich.ts0)));
-      X.push(p[0]); Y.push(p[1]); R.push(radiusPx(d));
       var n = X.length;
-      sl.kreis(p[0], p[1], R[n - 1]);
-      if (n >= 3) M.kurvenStueck(X, Y, R, n - 2, false, false, sl);
+      if (!M.behalten(X[n - 1], Y[n - 1], R[n - 1], p[0], p[1], r)) continue;
+      X.push(p[0]); Y.push(p[1]); R.push(r);
+      sl.kreis(p[0], p[1], r);
+      M.kurvenStueck(X, Y, R, n, false, sl);
     }
     cl.fill("nonzero");
     zaehlePunkte(liste.length, e.timeStamp);
-    leeren(cv);
-    cv.fillStyle = strich.st.c; cv.beginPath();
-    n = X.length;
-    if (n >= 2) M.kurvenStueck(X, Y, R, n - 1, true, false, pfadSenke(cv));
-    // Vorhersage: nur Vorschau, nie gespeichert
-    var vorher = e.getPredictedEvents ? e.getPredictedEvents() : [];
-    var lx = X[n - 1], ly = Y[n - 1], lr = R[n - 1];
-    for (i = 0; i < vorher.length; i++) { var q = bildpunkt(vorher[i]); stueckMalen(cv, lx, ly, lr, q[0], q[1], lr); lx = q[0]; ly = q[1]; }
-    cv.fill("nonzero");
     latenzMessen(e.timeStamp);
     if (strich.st.p.length >= MAX_PUNKTE * 3) { var weiter = e; strichBeenden(); strichBeginnen(weiter); }
   }

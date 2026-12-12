@@ -316,34 +316,27 @@
       ctx.moveTo(q[0], q[1]); ctx.lineTo(q[2], q[3]); ctx.lineTo(q[4], q[5]); ctx.lineTo(q[6], q[7]); ctx.closePath();
     }
   }
-  // Jeder Eingabepunkt (alle coalesced events) kommt in den Strich. Live gemalt wird mit derselben Kurvenfunktion wie
-  // spaeter die Basis: das Stueck vor dem vorletzten Punkt wird fest gemalt, sobald sein Nachbar da ist; nur das juengste
-  // Stueck (gerade) und die Vorhersage liegen auf der Vorschau-Ebene und werden bei jedem Ereignis neu gemalt.
+  // Jeder Eingabepunkt (alle coalesced events) kommt in den Strich und wird sofort und endgueltig gemalt: das Stueck vom
+  // vorigen zum neuen Punkt, mit derselben Kurvenfunktion wie spaeter die Basis. Die Kurve braucht nur Punkte bis zum neuen
+  // (keine Vorschau, keine Vorhersage), darum aendert sich nichts, was einmal auf dem Bildschirm steht
+  // (Tim, 12.12.2026: "da flattert so eine Linie rum"). X/Y/R sind die gemalten Punkte (Detailregel wie in der Basis).
   function strichWeiter(e) {
     var liste = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     if (!liste.length) liste = [e];
     var X = strich.X, Y = strich.Y, R = strich.R, sl = pfadSenke(cl);
     cl.fillStyle = strich.st.c; cl.beginPath();
     for (var i = 0; i < liste.length; i++) {
-      var ev = liste[i], p = bildpunkt(ev), d = druck(ev);
+      var ev = liste[i], p = bildpunkt(ev), d = druck(ev), r = radiusPx(d);
       M.strichPunkt(cam, strich.st, p[0], p[1], d);
       strich.st.z.push(Math.max(0, Math.round(ev.timeStamp - strich.ts0)));
-      X.push(p[0]); Y.push(p[1]); R.push(radiusPx(d));
       var n = X.length;
-      sl.kreis(p[0], p[1], R[n - 1]);
-      if (n >= 3) M.kurvenStueck(X, Y, R, n - 2, false, false, sl);
+      if (!M.behalten(X[n - 1], Y[n - 1], R[n - 1], p[0], p[1], r)) continue;
+      X.push(p[0]); Y.push(p[1]); R.push(r);
+      sl.kreis(p[0], p[1], r);
+      M.kurvenStueck(X, Y, R, n, false, sl);
     }
     cl.fill("nonzero");
     zaehlePunkte(liste.length, e.timeStamp);
-    leeren(cv);
-    cv.fillStyle = strich.st.c; cv.beginPath();
-    n = X.length;
-    if (n >= 2) M.kurvenStueck(X, Y, R, n - 1, true, false, pfadSenke(cv));
-    // Vorhersage: nur Vorschau, nie gespeichert
-    var vorher = e.getPredictedEvents ? e.getPredictedEvents() : [];
-    var lx = X[n - 1], ly = Y[n - 1], lr = R[n - 1];
-    for (i = 0; i < vorher.length; i++) { var q = bildpunkt(vorher[i]); stueckMalen(cv, lx, ly, lr, q[0], q[1], lr); lx = q[0]; ly = q[1]; }
-    cv.fill("nonzero");
     latenzMessen(e.timeStamp);
     if (strich.st.p.length >= MAX_PUNKTE * 3) { var weiter = e; strichBeenden(); strichBeginnen(weiter); }
   }

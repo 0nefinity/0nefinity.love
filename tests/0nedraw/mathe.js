@@ -226,12 +226,12 @@ test("Kurve: geht durch jeden Punkt, Live-Bild = Endbild, Kreis ohne Ecken", fun
   var st = M.strichAnfang(c, pts[0][0], pts[0][1], 128, 4);
   pts.slice(1).forEach(function (p) { M.strichPunkt(c, st, p[0], p[1], 128); });
   var ende = sammle(c, W, H, st);
-  // Mittellinie der Vierecke (Mitte der beiden Kanten) liegt nah am echten Kreis (ausser im juengsten, geraden Stueck)
+  // Mittellinie der Vierecke (Mitte der beiden Kanten) liegt nah am echten Kreis 
   var maxAbw = 0, letzteSehne = 0;
   ende.polys.forEach(function (q) {
     var mx = (q[0] + q[6]) / 2, my = (q[1] + q[7]) / 2, w = Math.atan2(my, mx);
     if (w < 0) w += 2 * Math.PI;
-    if (w > 11 * Math.PI / 6 - 0.01 || w < Math.PI / 6) return;   // erstes Stueck (ohne Vorgaenger) und juengstes (gerade) aussen vor
+    if (w < Math.PI / 3) return;   // die ersten zwei Stuecke (zu wenig Vorgaenger fuer die Tangente) aussen vor
     maxAbw = Math.max(maxAbw, Math.abs(Math.hypot(mx, my) - R0));
   });
   pruefe(maxAbw < 1.5, "Kurve weicht hoechstens 1,5 px vom Kreis ab: " + maxAbw.toFixed(2));
@@ -240,9 +240,8 @@ test("Kurve: geht durch jeden Punkt, Live-Bild = Endbild, Kreis ohne Ecken", fun
   var senke = { kreis: function () {}, poly: function (q) { live.push(q); } };
   ende.kreise.forEach(function (k, j) {
     X.push(k[0]); Y.push(k[1]); Rr.push(k[2]);
-    if (j >= 2) M.kurvenStueck(X, Y, Rr, j - 1, false, false, senke);
+    if (j >= 1) M.kurvenStueck(X, Y, Rr, j, false, senke);
   });
-  M.kurvenStueck(X, Y, Rr, X.length - 1, true, false, senke);
   pruefe(live.length === ende.polys.length, "Live und Ende gleich viele Flaechen: " + live.length + " / " + ende.polys.length);
   var diff = 0;
   for (i = 0; i < Math.min(live.length, ende.polys.length); i++) for (var j = 0; j < live[i].length; j++) diff = Math.max(diff, Math.abs(live[i][j] - ende.polys[i][j]));
@@ -302,9 +301,29 @@ test("Detailstufe nur fuer die Anzeige", function () {
   pruefe(kreise.length < 80, "dichte Punkte werden beim Malen zusammengefasst: " + kreise.length);
   var letzt = kreise[kreise.length - 1];
   nah(letzt[0], 20, 0.01, "letzter Punkt wird immer gemalt");
+  var kept = [[0, 0]], gleichLive = true;
+  for (var q = 1; q <= 400; q++) { var k = kept[kept.length - 1], xx = q * 0.05, yy = Math.sin(q / 40) * 3; if (M.behalten(k[0], k[1], 4, xx, yy, 4)) kept.push([xx, yy]); }
+  pruefe(Math.abs(kept.length - kreise.length) <= 1, "Live-Regel behaelt gleich viele Punkte wie die Basis: " + kept.length + " / " + kreise.length);
   var weit = M.kopie(c); M.zoome(weit, 64, 0, 0); kreise = [];
   M.strichZeichnen(weit, 80000, 60000, st, { kreis: function (x, y) { kreise.push([x, y]); }, poly: function () {} });
   pruefe(kreise.length === 401, "hineingezoomt erscheint jeder Punkt: " + kreise.length);
+});
+
+test("Kurve: gemaltes Stueck aendert sich nie, wenn ein Punkt dazukommt (kein Flattern)", function () {
+  var c = M.kamera(0, 0n, 0n, 0.5, 0.5, 300);
+  var pts = [], i;
+  for (i = 0; i < 60; i++) pts.push([i * 3.1 + 7 * Math.sin(i / 3), 40 * Math.sin(i / 9) + (i % 5 === 0 ? 2.3 : 0)]);
+  var st = M.strichAnfang(c, pts[0][0], pts[0][1], 128, 4), vorher = null;
+  for (i = 1; i < pts.length; i++) {
+    M.strichPunkt(c, st, pts[i][0], pts[i][1], 128);
+    var jetzt = sammle(c, W, H, st);
+    if (vorher) {
+      var gleich = true;
+      vorher.polys.forEach(function (q, k) { if (JSON.stringify(q) !== JSON.stringify(jetzt.polys[k])) gleich = false; });
+      pruefe(gleich && jetzt.polys.length >= vorher.polys.length, "Punkt " + i + ": alle schon gemalten Flaechen unveraendert");
+    }
+    vorher = jetzt;
+  }
 });
 
 // ---- Pixel-Radierer: Striche teilen, nie veraendern ----
