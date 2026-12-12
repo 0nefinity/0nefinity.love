@@ -80369,7 +80369,18 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      ro = new ResizeObserver(resize);
+      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
+      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
+      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
+      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
+      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
+      ro = new ResizeObserver(function () {
+        var pw = canvasEl.width, ph = canvasEl.height;
+        resize();
+        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
+          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
+        }
+      });
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -84923,7 +84934,8 @@ tools/0nedraw/0nedraw.js
   function groesse() {
     DPR = Math.min(window.devicePixelRatio || 1, 3);
     W = window.innerWidth; H = window.innerHeight;
-    [basis, live, vorschau].forEach(function (c) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); });
+    // CSS-Groesse = Fensterkoordinaten der Zeiger (nie 100vh/dvh, die in manchen WebViews abweichen): Inhalt klebt unter dem Finger
+    [basis, live, vorschau].forEach(function (c) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); c.style.width = W + "px"; c.style.height = H + "px"; });
     [cb, cl, cv].forEach(mitteSetzen);
     zeichneBasis();
   }
@@ -85153,6 +85165,17 @@ tools/0nedraw/0nedraw.js
   function stiftAktiv() { var ja = false; zeiger.forEach(function (z) { if (z.typ === "pen") ja = true; }); return ja; }
   function fingerZahl() { var n = 0; zeiger.forEach(function (z) { if (z.typ === "touch") n++; }); return n; }
 
+  // Landet ein zweiter Finger, war der erste nur der Anfang einer Geste, wenn er kaum gezeichnet hat: wenige Punkte in
+  // der ersten Drittelsekunde, oder kaum Weg (unter 24 px) in der ersten Sekunde (ein Pinch beginnt oft mit einem ruhenden Finger)
+  function strichIstGeste() {
+    var dauer = performance.now() - strich.t0;
+    if (strich.st.p.length < 30 && dauer < 300) return true;
+    if (dauer >= 1000) return false;
+    var weg = 0, X = strich.X, Y = strich.Y;
+    for (var i = 1; i < X.length && weg < 24; i++) weg += Math.hypot(X[i] - X[i - 1], Y[i] - Y[i - 1]);
+    return weg < 24;
+  }
+
   vorschau.addEventListener("pointerdown", function (e) {
     if (e.pointerType === "touch" && stiftAktiv()) return;   // Handballen bei aktivem Stift
     if (e.pointerType === "pen" && !stiftGesehen) { stiftGesehen = true; schreibenLokal("zeichnen-stift", true); }
@@ -85166,7 +85189,7 @@ tools/0nedraw/0nedraw.js
     try { vorschau.setPointerCapture(e.pointerId); } catch (err) { console.error("setPointerCapture: " + err.message); }
     e.preventDefault();
     if (e.pointerType === "touch" && fingerZahl() >= 2) {
-      if (strich && strich.st.p.length < 30 && performance.now() - strich.t0 < 300) strichVerwerfen();   // zweiter Finger: es war eine Geste
+      if (strich && strichIstGeste()) strichVerwerfen();   // zweiter Finger: es war eine Geste
       else if (strich && zeiger.has(strich.pid) && zeiger.get(strich.pid).typ === "touch") strichBeenden();
       gesteStarten();
       return;
@@ -85208,6 +85231,7 @@ tools/0nedraw/0nedraw.js
     if (geste && geste.art === "pinch") {
       if (fingerZahl() === 0) { tippGeste(); geste = null; }
       else if (fingerZahl() === 1) geste = { art: "pan", nachPinch: geste };
+      else { var f = finger(); geste.mitte = mitteVon(f); geste.abstand = abstandVon(f); }   // einer von mehreren hoch: neu ansetzen, sonst springt der Inhalt
     } else if (geste && zeiger.size === 0) {
       if (geste.nachPinch) { geste = geste.nachPinch; tippGeste(); }
       geste = null;
@@ -85224,7 +85248,14 @@ tools/0nedraw/0nedraw.js
     geste = { art: "pinch", n: n, t0: performance.now(), weg: 0, mitte: mitteVon(f), abstand: abstandVon(f), skal: 1 };
   }
   function mitteVon(f) { var x = 0, y = 0; f.forEach(function (z) { x += z.x; y += z.y; }); return [x / f.length, y / f.length]; }
-  function abstandVon(f) { return f.length < 2 ? 0 : Math.hypot(f[0].x - f[1].x, f[0].y - f[1].y); }
+  // Mass fuer den Zoom: doppelter mittlerer Abstand der Finger zur Fingermitte (bei zwei Fingern ihr Abstand, bei mehr
+  // aendert ein einzelner Finger die Mitte und den Abstand gleichzeitig stimmig)
+  function abstandVon(f) {
+    if (f.length < 2) return 0;
+    var m = mitteVon(f), s = 0;
+    f.forEach(function (z) { s += Math.hypot(z.x - m[0], z.y - m[1]); });
+    return 2 * s / f.length;
+  }
   function gesteWeiter() {
     var f = finger();
     if (f.length < 2) return;
@@ -85854,9 +85885,11 @@ tools/0nedraw/0nedraw.js
   }
   function halteStart(richtung, pointerId) {
     uebersichtZu();
+    // Ein Tipp mitten im Flug des vorigen Tipps setzt dort an, wo dieser landen wollte (sonst gehen schnelle Tipps verloren)
+    var von = flugAktiv ? flugAktiv.ziel : M.kopie(cam);
     flugAktiv = null;
     var jetzt = performance.now();
-    var h = { richtung: richtung, id: pointerId, t0: jetzt, letzt: jetzt, weg: 0, v: 0, ziel: null, gesucht: -1e9 };
+    var h = { richtung: richtung, id: pointerId, t0: jetzt, letzt: jetzt, weg: 0, v: 0, ziel: null, gesucht: -1e9, von: von };
     halten = h;
     var zoomEl = $("zoom");
     zoomEl.classList.toggle("rein", richtung > 0); zoomEl.classList.toggle("raus", richtung < 0);
@@ -85876,7 +85909,7 @@ tools/0nedraw/0nedraw.js
     if (!h) return;
     halten = null;
     var jetzt = performance.now(), r = halteZiel(h, jetzt), v = Math.max(h.v, 0.05), ziel;
-    if (jetzt - h.t0 < HALTE_MS) ziel = M.zoomTippen(cam, r, h.richtung * Math.max(0, TIPP_STUFEN - h.weg), W, H);
+    if (jetzt - h.t0 < HALTE_MS) ziel = M.zoomTippen(h.von, r, h.richtung * TIPP_STUFEN, W, H);
     else ziel = M.zoomSchritt(cam, r, h.richtung * h.v * AUSLAUF_S);
     var rest = Math.abs(M.stufe(ziel) - M.stufe(cam));
     // Auslauf mit Anfangstempo = letztes Haltetempo: x(t) = rest * (1 - (1 - t)^2) hat Anfangstempo 2 * rest / dauer
@@ -86625,7 +86658,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '', letzterStand = '', diagBis = {};
+  let letzterDiag = '';
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -86653,25 +86686,8 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
-    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
-    if (typeof d === 'object' && typeof d.text === 'string') {
-      const neu = (liste, feld) => {
-        if (!Array.isArray(liste)) return;
-        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
-        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
-      };
-      neu(d.rahmen, 'rahmen');
-      neu(d.ereignisse, 'ereignisse');
-      const stand = {};
-      if (d.fahrt) stand.fahrt = d.fahrt;
-      if (d.turm) stand.turm = d.turm;
-      if (Object.keys(stand).length) {
-        const st = JSON.stringify(stand);
-        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
-      }
-      d = { text: d.text };
-    }
+    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
+    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -86696,7 +86712,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);
