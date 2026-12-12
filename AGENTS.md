@@ -48,6 +48,7 @@ Ausnahmen: `why-coordinatesystem-is-chicken.html` behält ihr Huhn-Icon (`profil
 - Entwicklung auf `claude-dev` (Vorschau dev.0nefinity.love), stabile Stände auf `main` (0nefinity.love).
 - Änderungen per Pull Request. Merge nach `main` nur, wenn stabil und getestet.
 - Commit-Messages formlos, Deutsch oder Deutsch/Englisch gemischt (z. B. `"zwischenspeichern"`, `"018 ascii animation, yeah"`).
+- **Meta-Buttons auf jeder Seite:** Punkt oben links und Menü oben rechts kommen aus `includes/something-in-the-body.html` (Kopf: `something-in-the-head.html`). Der Pre-commit-Hook (`tests/meta-buttons/static-check.py`) setzt beide Includes in neu hinzugefügte Seiten selbst ein und bricht bei Altseiten ohne sie ab. Echte Ausnahmen (Mockups, Proben, Fragmente) tragen ausdrücklich `<html data-no-meta>`; Liste: `python3 tests/meta-buttons/static-check.py --list`.
 - Pre-commit-Hook: `git config core.hooksPath tools/git-hooks` (baut Menü und Suchindex neu, prüft Autofill). Die Bibel `assets/bibeln/0nefinity.txt` ist generiert: `.gitattributes` nutzt den Merge-Treiber `bible` (`git config merge.bible.driver true`; setzen pre-commit und post-Hooks selbst, auf einem frischen Klon einmal von Hand), sodass parallele Zweige nie an ihr kollidieren; post-merge, post-rewrite und post-checkout bauen sie neu.
 
 ## Coding-Regeln
