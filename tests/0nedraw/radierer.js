@@ -1,0 +1,73 @@
+// Test der Radierer von 0nedraw mit synthetischen Stift-Ereignissen (Seitentaste buttons&2 und &32, Wechsel mitten im Zug,
+// Objekt- und Pixel-Radierer, Rueckgaengig, Speichern). Aufruf: node tests/0nedraw/radierer.js <Basisadresse>
+"use strict";
+const { chromium } = require("playwright");
+const BASIS = (process.argv[2] || "").replace(/\/$/, "");
+let fehler = 0, faelle = 0;
+function pruefe(ok, text, extra) { faelle++; if (!ok) { fehler++; console.error("FEHLER: " + text + (extra !== undefined ? " (" + JSON.stringify(extra) + ")" : "")); } else console.log("ok: " + text); }
+(async () => {
+  const b = await chromium.launch();
+  const ctx = await b.newContext({ viewport: { width: 800, height: 600 }, hasTouch: true });
+  const p = await ctx.newPage(); const errs = [];
+  p.on("pageerror", (e) => errs.push(e.message));
+  p.on("console", (m) => { if (m.type() === "error" && !/setPointerCapture/.test(m.text())) errs.push(m.text()); });
+  await p.goto(BASIS + "/0nedraw.html"); await p.waitForFunction(() => document.body.dataset.geladen === "1");
+  const HELFER = (() => {
+    window.stift = (typ, id, x, y, buttons, druck) => {
+      const el = document.getElementById("vorschau");
+      el.dispatchEvent(new PointerEvent(typ, { pointerId: 7, pointerType: "pen", isPrimary: true, clientX: x, clientY: y, buttons, button: typ === "pointermove" ? -1 : 0, pressure: druck || 0.5, bubbles: true, cancelable: true }));
+    };
+    window.zug = (pkt, buttons) => { pkt.forEach((q, i) => stift(i === 0 ? "pointerdown" : "pointermove", 7, q[0], q[1], buttons)); };
+    window.hoch = (x, y) => stift("pointerup", 7, x, y, 0);
+  });
+  await p.evaluate(HELFER);
+  const Z = (f) => p.evaluate(f);
+  const linie = (x0, y0, x1, y1, n) => Array.from({ length: n + 1 }, (_, i) => [x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n]);
+  async function zeichne(pkt, buttons) { await p.evaluate(([k, bt]) => { zug(k, bt); hoch(k[k.length - 1][0], k[k.length - 1][1]); }, [pkt, buttons]); }
+  const anzahl = () => Z(() => __zeichnen.anzahl()), punkte = () => Z(() => __zeichnen.punkte());
+
+  // Objekt-Radierer per Seitentaste (buttons & 2)
+  await zeichne(linie(100, 300, 500, 300, 80), 1);
+  pruefe(await anzahl() === 1, "Stift zeichnet einen Strich");
+  await zeichne(linie(300, 250, 300, 350, 10), 2);
+  pruefe(await anzahl() === 0, "Seitentaste (buttons&2) radiert den ganzen Strich");
+  await p.click("#rueck"); pruefe(await anzahl() === 1, "Rueckgaengig bringt ihn zurueck");
+  // buttons & 32 (Radierende / manche Geraete)
+  await zeichne(linie(300, 250, 300, 350, 10), 32);
+  pruefe(await anzahl() === 0, "buttons&32 radiert ebenso");
+  await p.click("#rueck");
+
+  // Pixel-Radierer
+  const n0 = await punkte();
+  await p.click("#menueknopf"); await p.click("#menue >> text=Pixel-Radierer");
+  await zeichne(linie(300, 250, 300, 350, 10), 2);
+  pruefe(await anzahl() === 2, "Pixel-Radierer teilt den Strich in zwei", await anzahl());
+  const n1 = await punkte();
+  pruefe(n1 < n0 && n1 > n0 - 30, "nur wenige Punkte fallen weg", [n0, n1]);
+  await p.click("#rueck");
+  pruefe(await anzahl() === 1 && await punkte() === n0, "Rueckgaengig stellt den Originalstrich mit allen Punkten her");
+  await p.click("#vor");
+  pruefe(await anzahl() === 2 && await punkte() === n1, "Wiederholen teilt wieder");
+  await p.waitForFunction(() => __zeichnen.ungespeichert() === 0);
+  await p.reload(); await p.waitForFunction(() => document.body.dataset.geladen === "1"); await p.evaluate(HELFER);
+  pruefe(await anzahl() === 2 && await punkte() === n1, "nach Neuladen: gleicher Stand");
+  // Wechsel mitten im Zug: zeichnen, Taste druecken (radiert den fremden Strich), Taste loslassen (zeichnet weiter)
+  await p.click("#menueknopf"); await p.click("#menue >> text=Pixel-Radierer");   // zurueck auf ganze Striche
+  await p.evaluate(() => { __zeichnen.einspielen([]); });
+  const vorher = await anzahl();
+  await p.evaluate(() => {
+    const a = (y) => Array.from({ length: 11 }, (_, i) => [100 + i * 10, y]);
+    zug(a(450), 1);                                        // eigener Zug, Stift gedrueckt, ohne Taste
+    for (let i = 0; i < 6; i++) stift("pointermove", 7, 210 + i * 10, 450, 1);
+    for (let i = 0; i < 6; i++) stift("pointermove", 7, 320, 450 - i * 30, 2);   // Taste: radiert ueber den rechten Teil der Linie y=300
+    for (let i = 0; i < 6; i++) stift("pointermove", 7, 320 + i * 10, 200, 1);   // Taste los: neuer Strich
+    hoch(380, 200);
+  });
+  const nach = await anzahl();
+  pruefe(nach === vorher + 1, "Wechsel im Zug: eigener Strich bleibt, ein fremder faellt weg, danach neuer Strich (+2 -1)", [vorher, nach]);
+  await p.click("#rueck"); await p.click("#rueck"); await p.click("#rueck");
+  pruefe(await anzahl() === vorher, "drei Rueckgaengig-Schritte (Strich, Radieren, Strich) stellen den Ausgang her", [vorher, await anzahl()]);
+  pruefe(errs.length === 0, "keine Konsolenfehler", errs);
+  await b.close();
+  console.log(faelle + " Pruefungen, " + fehler + " Fehler"); process.exit(fehler ? 1 : 0);
+})().catch((e) => { console.error("Testlauf abgebrochen: " + (e.stack || e)); process.exit(2); });

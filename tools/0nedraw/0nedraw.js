@@ -419,6 +419,15 @@
   vorschau.addEventListener("pointermove", function (e) {
     var z = zeiger.get(e.pointerId);
     if (!z) return;
+    if (e.pointerType === "pen" && (strich && strich.pid === e.pointerId || radier && radier.pid === e.pointerId)) {
+      // Seitentaste mitten im Zug: der Zug wechselt sauber zwischen Zeichnen und Radieren
+      var soll = radiert(e);
+      if (strich && soll) {
+        if (strich.st.p.length < 9) strichVerwerfen(); else strichBeenden();
+        radierStart(e); return;
+      }
+      if (radier && !soll) { radierEnde(); strichBeginnen(e); return; }
+    }
     if (strich && strich.pid === e.pointerId) { strichWeiter(e); return; }
     if (radier && radier.pid === e.pointerId) { radierWeiter(e); return; }
     var dx = e.clientX - z.x, dy = e.clientY - z.y;
@@ -500,6 +509,7 @@
     else if (mod && ((e.shiftKey && e.key.toLowerCase() === "z") || e.key.toLowerCase() === "y")) { e.preventDefault(); wiederholen(); }
     else if (e.key === " " && !e.repeat && frei(e)) { leertaste = true; vorschau.classList.add("zieht"); }
     else if (!mod && (e.key === "e" || e.key === "E") && frei(e)) radierModusSetzen(!radierModus);
+    else if (!mod && (e.key === "x" || e.key === "X") && frei(e)) radierArtSetzen(!radierPixel);
     else if (!mod && (e.key === "b" || e.key === "B" || e.key === "p" || e.key === "P") && frei(e)) radierModusSetzen(false);
     else if (e.key === "Escape") { paletteZu(); objekteZu(); uebersichtZu(); menueZu(); }
     else if (!mod && (e.key === "+" || e.key === "=") && frei(e)) zoomKnopf(1);
@@ -513,12 +523,16 @@
   // ---- Radierer --------------------------------------------------------------------
   // Wie in Zeichen-Apps ueblich: Radierer-Knopf, Radierende des Stifts oder Stift-Seitentaste (bei gedrueckter Taste).
   // Er nimmt ganze Striche weg, die er beruehrt; ein Zug ist ein Schritt fuer Rueckgaengig. Striche selbst bleiben unveraendert.
-  var radierModus = false, radier = null;   // radier = { pid, weg: [Striche], lx, ly }
+  // Zwei Arten (Menue, Taste X): ganze Striche (Standard) oder Pixel. Der Pixel-Radierer teilt Striche nur durch diese
+  // Radier-Handlung: die Eingabepunkte bleiben, die unter dem Radierer fallen weg, die Teile sind eigene Striche
+  // (ein Zug = ein Schritt fuer Rueckgaengig; im Protokoll nur "strich" und "weg", also dasselbe Format wie sonst).
+  var radierModus = false, radier = null;   // radier = { pid, weg: [Striche], neu: Map, lx, ly }
+  var radierPixel = lesenLokal("zeichnen-radierart", "objekt") === "pixel";
   var RADIER_PX = 10;
   function radiert(e) { return radierModus || (e.pointerType === "pen" && ((e.buttons & 32) || (e.buttons & 2) || e.button === 5)); }
   function radierStart(e) {
     flugAbbrechen();
-    radier = { pid: e.pointerId, weg: [], lx: e.clientX - W / 2, ly: e.clientY - H / 2 };
+    radier = { pid: e.pointerId, weg: [], neu: new Map(), lx: e.clientX - W / 2, ly: e.clientY - H / 2 };
     radierWeiter(e);
   }
   function trifft(st, x0, y0, x1, y1) {
@@ -545,16 +559,40 @@
     var weg = false;
     for (var i = 0; i < liste.length; i++) {
       var x = liste[i].clientX - W / 2, y = liste[i].clientY - H / 2;
-      striche.forEach(function (st, id) {
+      if (radierPixel) { if (pixelSchritt(radier.lx, radier.ly, x, y)) weg = true; }
+      else striche.forEach(function (st, id) {
         if (trifft(st, radier.lx, radier.ly, x, y)) { striche.delete(id); radier.weg.push(st); aendern({ op: "weg", id: id }); weg = true; }
       });
       radier.lx = x; radier.ly = y;
     }
     if (weg) { stricheGeaendert(); zeichneBasis(); }
   }
+  function pixelSchritt(x0, y0, x1, y1) {
+    var treffer = [];
+    striche.forEach(function (st) { var t = M.radierTreffer(cam, W, H, st, x0, y0, x1, y1, RADIER_PX); if (t) treffer.push([st, t]); });
+    treffer.forEach(function (tr) {
+      var st = tr[0], teile = M.strichTeilen(st, tr[1].weg, tr[1].schnitt);
+      teile.forEach(function (t) {   // erst die Teile sichern, dann das Original wegnehmen: bricht etwas ab, geht nichts verloren
+        t.id = neueId(); t.o = st.o; t.c = st.c; t.t = st.t;
+        striche.set(t.id, t); radier.neu.set(t.id, t); aendern({ op: "strich", s: strichDaten(t) });
+      });
+      striche.delete(st.id); aendern({ op: "weg", id: st.id });
+      if (radier.neu.has(st.id)) radier.neu.delete(st.id); else radier.weg.push(st);
+    });
+    return treffer.length > 0;
+  }
   function radierEnde() {
-    if (radier.weg.length) { rueck.push({ art: "radiert", liste: radier.weg }); vor.length = 0; nachInhaltsAenderung(); }
+    if (radier.weg.length || radier.neu.size) {
+      var neu = []; radier.neu.forEach(function (st) { neu.push(st); });
+      rueck.push(neu.length ? { art: "tausch", weg: radier.weg, neu: neu } : { art: "radiert", liste: radier.weg });
+      vor.length = 0; nachInhaltsAenderung();
+    }
     radier = null;
+  }
+  function radierArtSetzen(pixel) {
+    radierPixel = pixel; schreibenLokal("zeichnen-radierart", pixel ? "pixel" : "objekt");
+    zeigeMeldung("Radierer: " + (pixel ? "Pixel" : "ganze Striche"), null);
+    setTimeout(function () { meldungZu(); }, 1800);
   }
   function radierModusSetzen(an) { radierModus = an; $("radierer").setAttribute("aria-pressed", String(an)); vorschau.classList.toggle("radiert", an); }
   $("radierer").addEventListener("click", function () { radierModusSetzen(!radierModus); });
@@ -568,12 +606,20 @@
     var a = rueck.pop(); if (!a) return;
     if (a.art === "neu") { striche.delete(a.st.id); aendern({ op: "weg", id: a.st.id }); }
     if (a.art === "radiert") a.liste.forEach(function (st) { striche.set(st.id, st); aendern({ op: "strich", s: strichDaten(st) }); });
+    if (a.art === "tausch") {
+      a.weg.forEach(function (st) { striche.set(st.id, st); aendern({ op: "strich", s: strichDaten(st) }); });
+      a.neu.forEach(function (st) { striche.delete(st.id); aendern({ op: "weg", id: st.id }); });
+    }
     vor.push(a); nachInhaltsAenderung();
   }
   function wiederholen() {
     var a = vor.pop(); if (!a) return;
     if (a.art === "neu") { striche.set(a.st.id, a.st); aendern({ op: "strich", s: strichDaten(a.st) }); }
     if (a.art === "radiert") a.liste.forEach(function (st) { striche.delete(st.id); aendern({ op: "weg", id: st.id }); });
+    if (a.art === "tausch") {
+      a.neu.forEach(function (st) { striche.set(st.id, st); aendern({ op: "strich", s: strichDaten(st) }); });
+      a.weg.forEach(function (st) { striche.delete(st.id); aendern({ op: "weg", id: st.id }); });
+    }
     rueck.push(a); nachInhaltsAenderung();
   }
   function knoepfe() { $("rueck").disabled = !rueck.length; $("vor").disabled = !vor.length; }
@@ -805,6 +851,7 @@
   var MENUE = [
     ["Farbe und Breite", function () { $("farbe").click(); }],
     ["Radierer", function () { radierModusSetzen(!radierModus); }, function () { return radierModus; }],
+    ["Pixel-Radierer", function () { radierArtSetzen(!radierPixel); }, function () { return radierPixel; }],
     ["Rückgängig", rueckgaengig, function () { return !rueck.length; }, "dis"],
     ["Wiederholen", wiederholen, function () { return !vor.length; }, "dis"],
     ["Alles zeigen", allesZeigen, function () { return !striche.size; }, "dis"],
@@ -1129,6 +1176,7 @@
     kamera: function () { return M.kameraText(cam); },
     stufe: function () { return M.stufe(cam); },
     anzahl: function () { return striche.size; },
+    punkte: function () { var n = 0; striche.forEach(function (st) { n += st.p.length / 3; }); return n; },
     schlange: function () { return API ? schlange.length : 0; },
     ungespeichert: function () { return API ? schlange.length : offen.length; },
     einspielen: function (ops) {
