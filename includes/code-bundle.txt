@@ -12248,8 +12248,8 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
 ### Volumetrischer Spot-Nebel mit Glyph-Löchern (Three.js)
 `shadows.html` (`createFogMaterial()`, `buildOneSphere()`, `updateShaderUniforms()`, `updateFogUniforms()`): `ShaderMaterial`, bei dem drei Glyph-SDF-Texturen als Löcher einer Kugel wirken; Spot-Winkel, Penumbra, Zerfall, Invert-Modus. Brauchbar, stark szenengekoppelt (Shader-Strings plus Uniform-Satz herauslösen; three@0.168 liegt unter `/tools/vendor/three/`).
 
-### Farbwechselndes Licht auf drei Druckfarben, 0/1/∞-Muster
-`farb wechselnde Lichtquelle.html` (Fragment-Shader `FS`, `glyph()`/`imFeld()`, `tinte()`, `linien()`, `schicht()`): 0, 1, ∞ als Distanzfelder, je eine Druckfarbe (Cyan, Magenta, Gelb, multiplikativ auf Papier), so dass rotes/grünes/blaues Licht je ein Bild zeigt; sechs Muster (Kacheln mit Zwischengitter, Wellen-Verzerrung, Kaleidoskop mit Spiegelfalz, logarithmische Spirale ins Unendliche, Umriss-Echos per `fract(d)`, Zufallsgitter per Hash), je Farbe um ein Drittel versetzt, damit der Farbwechsel als Film läuft; Kantenglättung über `fwidth(d)`, Auflösung folgt der Bildrate. Brauchbar; `glyph`/`tinte`/`linien` direkt kopierbar.
+### Farbwechselndes Licht auf drei Druckfarben, lückenlose 0/1/∞-Muster
+`farb wechselnde Lichtquelle.html` (Fragment-Shader `FS`, `glyph()`/`imFeld()`, `farbe6()`, `halb()`, `regenbogen()`, `tinten()`): 0, 1, ∞ als Distanzfelder; jede Stelle trägt eine oder zwei der Druckfarben Cyan/Magenta/Gelb (die sechs Farben des Farbkreises), nie Papier, so dass rotes/grünes/blaues Licht je ein lückenloses Zweiton-Bild zeigt, um ein Drittel versetzt; `regenbogen(f)` macht aus einem beliebigen Feld Farbbänder (Rechteckwellen mit `fwidth`-Kanten, zu feine Bänder blenden aus); Muster: ineinandergreifende 1-Reihen (aufrecht und kopfüber), ∞ aus 1-Haken über Zickzack, Tunnel aus den Höhenlinien der Lemniskate, Schuppen aus überlappten 0 (Maler-Reihenfolge je Reihe), Kaleidoskop mit Umriss-Echos, log-polare Spirale. Auflösung folgt der Bildrate. Brauchbar; `farbe6`/`halb`/`regenbogen` direkt kopierbar.
 
 ### Shader-Helfer und Kreisschar in vier Techniken
 `fun-with-circles/shader-kreise.html` (`createShader()`/`createProgram()` mit Fehlerlog, Fragment-Shader mit Schleife und `smoothstep`), `fun-with-circles/kreise-auf-einem-canvas.html`, `kreise-p5.html`, `cssKreise.html`; `fun-with-circles/radialfun.html` vergleicht Kreisverteilung `theta = i*360/n` in CSS, Canvas, SVG, Three.js (Farbe aus CSS-Variable mit Cache-Leerung). Roh bis brauchbar; `createShader/createProgram` als Standardhelfer, `syncInputs` (Range plus Zahlfeld synchron) als Eingabemuster. Ähnlich auch in: `fun-with-circles/Weiße Kreise.html` (Canvas-Variante, gleiches Prinzip).
@@ -36557,18 +36557,16 @@ farb wechselnde Lichtquelle.html
   if (!gl) fail("WebGL2 fehlt.");
 
   // ---- the print ----
-  // The whole screen is one print in three inks. Cyan swallows red light, magenta green, yellow blue,
-  // so each light colour shows one ink only: red the cyan picture (made of 0), green the magenta one
-  // (made of 1), blue the yellow one (made of ∞); white light shows all three woven into each other.
-  // In every pattern the three pictures are the same figure a third of a step apart, so red, green,
-  // blue one after another is a film of three frames: the colour change is the movement.
+  // The whole screen is one print in three inks, cyan, magenta and yellow, with no paper left between
+  // the shapes. Cyan swallows red light, magenta green, yellow blue, so each light colour shows a
+  // different two-tone picture of the same print; white light shows it in all colours at once.
   const MUSTER = [
-    { value: 0, label: "gekachelt" },
-    { value: 1, label: "Wellen" },
-    { value: 2, label: "Kaleidoskop" },
-    { value: 3, label: "Spirale" },
-    { value: 4, label: "verschlungen" },
-    { value: 5, label: "durcheinander" },
+    { value: 0, label: "Einsen" },
+    { value: 1, label: "Haken" },
+    { value: 2, label: "Tunnel" },
+    { value: 3, label: "Schuppen" },
+    { value: 4, label: "Kaleidoskop" },
+    { value: 5, label: "Spirale" },
   ];
 
   const VS = `#version 300 es
@@ -36620,101 +36618,148 @@ float tinte(float d) {
   float fw = fwidth(d) * 0.75 + 1e-5;
   return 1.0 - smoothstep(-fw, fw, d);
 }
-// contour lines of a distance field, phase in steps
-float linien(float d, float sp, float ph, float lw) {
-  float fw = fwidth(d) + 1e-5;
-  float dl = abs(fract(d / sp + ph) - 0.5) * sp;
-  float c = 1.0 - smoothstep(lw - fw, lw + fw, dl);
-  return mix(2.0 * lw / sp, c, smoothstep(sp * 0.45, sp * 0.15, fw));
+// ---- inks ----
+// Every pixel carries one or two of the three inks, never none: no paper shows between the shapes.
+// The six colours of the circle as inks (cyan, magenta, yellow):
+//   0 red = M+Y, 1 yellow = Y, 2 green = C+Y, 3 cyan = C, 4 blue = C+M, 5 magenta = M.
+// Red light darkens everything with cyan (2, 3, 4), green everything with magenta (4, 5, 0),
+// blue everything with yellow (0, 1, 2): three half-and-half pictures, a third of the circle apart.
+vec3 farbe6(float i) {
+  i = mod(floor(i + 0.5), 6.0);
+  if (i < 0.5) return vec3(0.0, 1.0, 1.0);
+  if (i < 1.5) return vec3(0.0, 0.0, 1.0);
+  if (i < 2.5) return vec3(1.0, 0.0, 1.0);
+  if (i < 3.5) return vec3(1.0, 0.0, 0.0);
+  if (i < 4.5) return vec3(1.0, 1.0, 0.0);
+  return vec3(0.0, 1.0, 0.0);
 }
+// half-on square wave with soft edges
+float halb(float x, float fw) {
+  float t = fract(x);
+  float d = min(min(t, abs(t - 0.5)), 1.0 - t);
+  return mix(0.5, t < 0.5 ? 1.0 : 0.0, smoothstep(0.0, fw + 1e-5, d));
+}
+// a field turned into rainbow bands: one band of the circle per sixth of a step
+vec3 regenbogen(float f) {
+  float fw = fwidth(f);
+  vec3 c = vec3(halb(f - 1.0 / 3.0, fw), halb(f - 2.0 / 3.0, fw), halb(f, fw));
+  // bands finer than a pixel fade to the middle instead of flickering
+  return mix(vec3(0.5), c, smoothstep(0.5, 0.2, fw));
+}
+float tri(float x) { return abs(fract(x) - 0.5) * 2.0; }
 
-// one ink layer: k = 0 (0, cyan), 1 (1, magenta), 2 (∞, yellow)
-float schicht(int k, vec2 p) {
-  float ph = float(k) / 3.0;
+vec3 tinten(vec2 p) {
   if (uMuster == 0) {
-    // tiled and woven: a big grid and a small grid between it, turning in a checker
-    const float S = 0.34;
-    vec2 q = p + vec2(ph * S, ph * S * 0.5);
-    vec2 id = floor(q / S);
-    vec2 c = fract(q / S) - 0.5;
-    float a = mod(id.x + id.y, 2.0) == 0.0 ? 0.0 : PI * 0.5;
-    float d = imFeld(k, rot(a) * c * S, S);
-    vec2 q2 = q + S * 0.5;
-    vec2 c2 = fract(q2 / S) - 0.5;
-    float d2 = imFeld(k, rot(PI * 0.25) * c2 * S, S * 0.48);
-    return max(tinte(d), tinte(d2));
+    // Einsen: fat 1s standing in rows, a second row upside down in between, so they lock into each other
+    // edge to edge; each 1 its own colour, what little is left between them goes to the nearest 1
+    vec2 q = p + 0.04 * vec2(sin(p.y * 6.0), sin(p.x * 5.0 + 1.0));
+    const vec2 S = vec2(0.15, 0.24);
+    vec2 idA = floor(q / S);
+    vec2 cA = (fract(q / S) - 0.5) * S;
+    float dA = g1(cA / S.y * 1.25) * S.y / 1.25 - 0.012;
+    vec2 qB = q + 0.5 * S;
+    vec2 idB = floor(qB / S) + vec2(31.0, 17.0);
+    vec2 cB = (fract(qB / S) - 0.5) * S;
+    float dB = g1(-cB / S.y * 1.25) * S.y / 1.25 - 0.012;
+    float iA = floor(hash(idA) * 6.0), iB = floor(hash(idB) * 6.0);
+    if (iB == iA) iB += 3.0;
+    // below 0: the 1 of row A shows here
+    float e = dA < 0.0 ? dA : (dB < 0.0 ? max(-dB, dA) : dA - dB);
+    float fw = fwidth(e) + 1e-5;
+    return mix(farbe6(iB), farbe6(iA), smoothstep(fw, -fw, e));
   }
   if (uMuster == 1) {
-    // waves: the grid is bent, and the bend walks a third of a wave per colour
-    const float S = 0.24;
-    float w = TAU * ph;
-    vec2 q = p + 0.11 * vec2(sin(p.y * 5.0 + w), sin(p.x * 4.0 + w * 1.0 + 1.3));
-    q.x += 0.5 * S * floor(q.y / S);
-    vec2 c = fract(q / S) - 0.5;
-    float d = imFeld(k, rot(0.6 * sin(q.y * 3.0 + w)) * c * S, S);
-    return tinte(d);
+    // Haken: red and green zigzags fill the wall, big ∞ run through them, their strokes made of little 1s
+    vec3 c = mix(vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 1.0), halb((p.y + 0.09 * tri(p.x * 6.0)) * 7.0, fwidth(p.y * 7.0) * 1.5));
+    const vec2 Z = vec2(1.5, 0.95);
+    vec2 q = p;
+    q.x += 0.75 * mod(floor(q.y / Z.y + 0.5), 2.0);
+    vec2 l = (fract(q / Z + 0.5) - 0.5) * Z;
+    const float A = 0.6;
+    float sd = gInf(l / A * 0.68) * A / 0.68 + 0.085 * A / 0.68;
+    const float RW = 0.1;
+    if (abs(sd) < RW * 1.6) {
+      float cx = sign(l.x) * A * 0.55;
+      float v = atan(l.y, abs(l.x - cx) * sign(l.x)) / TAU;
+      vec2 h = vec2(fract(v * 16.0) - 0.5, sd / RW * 0.5);
+      float dh = g1(rot(-0.45) * h * 1.25) / 1.25;
+      float band = smoothstep(RW + fwidth(sd), RW - fwidth(sd), abs(sd));
+      vec3 haken = mix(vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), tinte(dh));
+      c = mix(c, haken, band);
+    }
+    return c;
   }
   if (uMuster == 2) {
-    // kaleidoscope: twelve mirrored slices, each colour turned a third of a slice further
+    // Tunnel: rainbow bands along the level lines of the ∞, mirrored four times, zigzagging outwards
+    vec2 m = abs(p);
+    float x2 = m.x * m.x, y2 = m.y * m.y, r2 = x2 + y2;
+    const float a = 0.55;
+    float phi = r2 * r2 - a * a * (x2 - y2);
+    float ang = atan(m.y, m.x);
+    float f = 0.55 * log(abs(phi) + 1e-6) + 0.22 * tri(ang * 10.0 / PI) + 0.08 * tri(length(m) * 6.0);
+    return regenbogen(f * 1.6);
+  }
+  if (uMuster == 3) {
+    // Schuppen: 0s laid over each other row by row, each covering half of the row before
+    const vec2 S = vec2(0.2, 0.13);
+    vec2 id0 = floor(p / S);
+    float best = -1e9;
+    vec2 bid = id0;
+    for (int y = -1; y <= 2; y++) for (int x = -1; x <= 1; x++) {
+      vec2 id = id0 + vec2(x, y);
+      vec2 mitte = vec2((id.x + 0.5 + 0.5 * mod(id.y, 2.0)) * S.x, (id.y + 0.5) * S.y);
+      vec2 q = (p - mitte) / (S.x * 0.78);
+      float e = length(vec2(q.x * 1.2, q.y)) - 0.95;   // the whole 0
+      float ordnung = -id.y + 0.01 * id.x;
+      if (e < 0.0 && ordnung > best) { best = ordnung; bid = id; }
+    }
+    vec2 mitte = vec2((bid.x + 0.5 + 0.5 * mod(bid.y, 2.0)) * S.x, (bid.y + 0.5) * S.y);
+    vec2 q = (p - mitte) / (S.x * 0.78);
+    float i = bid.x + bid.y * 2.0;
+    float ring = g0(q * 1.15);
+    vec3 c = mix(farbe6(i + 3.0), farbe6(i), tinte(ring));
+    return c;
+  }
+  if (uMuster == 4) {
+    // Kaleidoskop: twelve mirrored slices of 0, 1 and ∞, their outlines echoing in rainbow bands
     const float N = 12.0;
-    float r = length(p), a = atan(p.y, p.x) + ph * TAU / N;
+    float r = length(p), a = atan(p.y, p.x);
     float sl = TAU / N;
     a = abs(mod(a, sl) - sl * 0.5);
     vec2 q = r * vec2(cos(a), sin(a));
-    const float S = 0.2;
-    vec2 c = fract(q / S) - 0.5;
-    vec2 id = floor(q / S);
-    float d = imFeld(k, rot(id.x * 0.7 + id.y * 1.3) * c * S, S);
-    float ring = linien(r, 0.36, ph, 0.012);
-    return max(tinte(d), ring * 0.9);
+    const float S = 0.32;
+    vec2 id0 = floor(q / S);
+    float d = 1e9;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec2 id = id0 + vec2(x, y);
+      int k = int(mod(id.x + 2.0 * id.y, 3.0));
+      vec2 c = q - (id + 0.5) * S;
+      d = min(d, imFeld(k, rot(id.x * 0.8 + id.y * 1.9) * c, S));
+    }
+    return regenbogen(d * 22.0 + r * 1.5);
   }
-  if (uMuster == 3) {
-    // spiral into the middle: log-polar cells, smaller and smaller, never ending
-    float r = max(length(p), 1e-6);
-    vec2 u = vec2(log(r), atan(p.y, p.x)) / (TAU / 14.0);
-    u.x += u.y * 0.5;          // the twist
-    u.x -= ph;                 // each colour one third further in
-    vec2 c = fract(u) - 0.5;
-    vec2 id = floor(u);
-    float d = glyph(k, rot(PI * 0.5 + mod(id.y, 2.0) * PI) * c * 1.7) / 1.7;
-    float cov = tinte(d);
-    float fw = fwidth(u.x);
-    return mix(cov, 0.3, smoothstep(0.25, 0.6, fw));
-  }
-  if (uMuster == 4) {
-    // intertwined: big glyphs echo in rings of their own outline, the echoes walk outwards
-    const float S = 0.9;
-    vec2 q = p;
-    q.y += 0.5 * S * floor(q.x / S + 0.5) * (k == 1 ? -1.0 : 1.0);
-    vec2 c = fract(q / S + 0.5) - 0.5;
-    vec2 id = floor(q / S + 0.5);
-    float tw = (hash(id + float(k)) - 0.5) * 1.2;
-    float d = imFeld(k, rot(tw) * c * S, S * 0.7);
-    return max(tinte(d), linien(d, 0.05, ph, 0.009) * smoothstep(0.32, 0.0, d) * 0.95);
-  }
-  // all over each other: two grids of glyphs, random size and turn, overlapping
-  float cov = 0.0;
-  for (int j = 0; j < 2; j++) {
-    float S = j == 0 ? 0.3 : 0.19;
-    vec2 q = p * rot(float(j) * 0.9) + vec2(ph * S, float(j) * 0.37);
-    vec2 id = floor(q / S);
-    vec2 c = fract(q / S) - 0.5;
-    float h = hash(id + float(k) * 7.0 + float(j) * 13.0);
-    float d = imFeld(k, rot(h * TAU) * (c - (vec2(hash(id + 3.1), hash(id + 5.7)) - 0.5) * 0.25) * S, S * (0.7 + 0.6 * h));
-    cov = max(cov, tinte(d));
-  }
-  return cov;
+  // Spirale: log-polar cells into the middle, every cell a colour, a 0, 1 or ∞ in the opposite colour
+  float r = max(length(p), 1e-6);
+  vec2 u = vec2(log(r), atan(p.y, p.x)) / (TAU / 12.0);
+  u.x += u.y * 0.5;
+  vec2 id = floor(u);
+  vec2 c = fract(u) - 0.5;
+  int k = int(mod(id.x + id.y, 3.0));
+  float i = id.x + 2.0 * id.y;
+  float dg = glyph(k, rot(PI * 0.5) * c * 1.5) / 1.5;
+  vec3 col = mix(farbe6(i), farbe6(i + 3.0), tinte(dg));
+  return mix(col, vec3(0.5), smoothstep(0.3, 0.7, fwidth(u.x)));
 }
 
 vec3 lin2srgb(vec3 c) { return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)); }
 
 void main() {
   vec2 p = (gl_FragCoord.xy - uMitte) / uEinheit;
-  vec3 c = vec3(schicht(0, p), schicht(1, p), schicht(2, p));
+  vec3 c = tinten(p);
   vec3 refl = vec3(0.92);
-  refl *= mix(vec3(1.0), vec3(0.04, 0.9, 1.0), c.x);   // cyan:    0
-  refl *= mix(vec3(1.0), vec3(1.0, 0.06, 0.85), c.y);  // magenta: 1
-  refl *= mix(vec3(1.0), vec3(1.0, 0.94, 0.05), c.z);  // yellow:  ∞
+  refl *= mix(vec3(1.0), vec3(0.04, 0.9, 1.0), c.x);   // cyan
+  refl *= mix(vec3(1.0), vec3(1.0, 0.06, 0.85), c.y);  // magenta
+  refl *= mix(vec3(1.0), vec3(1.0, 0.94, 0.05), c.z);  // yellow
   o = vec4(lin2srgb(refl * uLc), 1.0);
 }`;
 
