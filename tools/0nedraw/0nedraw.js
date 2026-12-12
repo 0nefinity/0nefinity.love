@@ -154,7 +154,8 @@
   function groesse() {
     DPR = Math.min(window.devicePixelRatio || 1, 3);
     W = window.innerWidth; H = window.innerHeight;
-    [basis, live, vorschau].forEach(function (c) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); });
+    // CSS-Groesse = Fensterkoordinaten der Zeiger (nie 100vh/dvh, die in manchen WebViews abweichen): Inhalt klebt unter dem Finger
+    [basis, live, vorschau].forEach(function (c) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); c.style.width = W + "px"; c.style.height = H + "px"; });
     [cb, cl, cv].forEach(mitteSetzen);
     zeichneBasis();
   }
@@ -384,6 +385,17 @@
   function stiftAktiv() { var ja = false; zeiger.forEach(function (z) { if (z.typ === "pen") ja = true; }); return ja; }
   function fingerZahl() { var n = 0; zeiger.forEach(function (z) { if (z.typ === "touch") n++; }); return n; }
 
+  // Landet ein zweiter Finger, war der erste nur der Anfang einer Geste, wenn er kaum gezeichnet hat: wenige Punkte in
+  // der ersten Drittelsekunde, oder kaum Weg (unter 24 px) in der ersten Sekunde (ein Pinch beginnt oft mit einem ruhenden Finger)
+  function strichIstGeste() {
+    var dauer = performance.now() - strich.t0;
+    if (strich.st.p.length < 30 && dauer < 300) return true;
+    if (dauer >= 1000) return false;
+    var weg = 0, X = strich.X, Y = strich.Y;
+    for (var i = 1; i < X.length && weg < 24; i++) weg += Math.hypot(X[i] - X[i - 1], Y[i] - Y[i - 1]);
+    return weg < 24;
+  }
+
   vorschau.addEventListener("pointerdown", function (e) {
     if (e.pointerType === "touch" && stiftAktiv()) return;   // Handballen bei aktivem Stift
     if (e.pointerType === "pen" && !stiftGesehen) { stiftGesehen = true; schreibenLokal("zeichnen-stift", true); }
@@ -397,7 +409,7 @@
     try { vorschau.setPointerCapture(e.pointerId); } catch (err) { console.error("setPointerCapture: " + err.message); }
     e.preventDefault();
     if (e.pointerType === "touch" && fingerZahl() >= 2) {
-      if (strich && strich.st.p.length < 30 && performance.now() - strich.t0 < 300) strichVerwerfen();   // zweiter Finger: es war eine Geste
+      if (strich && strichIstGeste()) strichVerwerfen();   // zweiter Finger: es war eine Geste
       else if (strich && zeiger.has(strich.pid) && zeiger.get(strich.pid).typ === "touch") strichBeenden();
       gesteStarten();
       return;
@@ -439,6 +451,7 @@
     if (geste && geste.art === "pinch") {
       if (fingerZahl() === 0) { tippGeste(); geste = null; }
       else if (fingerZahl() === 1) geste = { art: "pan", nachPinch: geste };
+      else { var f = finger(); geste.mitte = mitteVon(f); geste.abstand = abstandVon(f); }   // einer von mehreren hoch: neu ansetzen, sonst springt der Inhalt
     } else if (geste && zeiger.size === 0) {
       if (geste.nachPinch) { geste = geste.nachPinch; tippGeste(); }
       geste = null;
@@ -455,7 +468,14 @@
     geste = { art: "pinch", n: n, t0: performance.now(), weg: 0, mitte: mitteVon(f), abstand: abstandVon(f), skal: 1 };
   }
   function mitteVon(f) { var x = 0, y = 0; f.forEach(function (z) { x += z.x; y += z.y; }); return [x / f.length, y / f.length]; }
-  function abstandVon(f) { return f.length < 2 ? 0 : Math.hypot(f[0].x - f[1].x, f[0].y - f[1].y); }
+  // Mass fuer den Zoom: doppelter mittlerer Abstand der Finger zur Fingermitte (bei zwei Fingern ihr Abstand, bei mehr
+  // aendert ein einzelner Finger die Mitte und den Abstand gleichzeitig stimmig)
+  function abstandVon(f) {
+    if (f.length < 2) return 0;
+    var m = mitteVon(f), s = 0;
+    f.forEach(function (z) { s += Math.hypot(z.x - m[0], z.y - m[1]); });
+    return 2 * s / f.length;
+  }
   function gesteWeiter() {
     var f = finger();
     if (f.length < 2) return;
@@ -1085,9 +1105,11 @@
   }
   function halteStart(richtung, pointerId) {
     uebersichtZu();
+    // Ein Tipp mitten im Flug des vorigen Tipps setzt dort an, wo dieser landen wollte (sonst gehen schnelle Tipps verloren)
+    var von = flugAktiv ? flugAktiv.ziel : M.kopie(cam);
     flugAktiv = null;
     var jetzt = performance.now();
-    var h = { richtung: richtung, id: pointerId, t0: jetzt, letzt: jetzt, weg: 0, v: 0, ziel: null, gesucht: -1e9 };
+    var h = { richtung: richtung, id: pointerId, t0: jetzt, letzt: jetzt, weg: 0, v: 0, ziel: null, gesucht: -1e9, von: von };
     halten = h;
     var zoomEl = $("zoom");
     zoomEl.classList.toggle("rein", richtung > 0); zoomEl.classList.toggle("raus", richtung < 0);
@@ -1107,7 +1129,7 @@
     if (!h) return;
     halten = null;
     var jetzt = performance.now(), r = halteZiel(h, jetzt), v = Math.max(h.v, 0.05), ziel;
-    if (jetzt - h.t0 < HALTE_MS) ziel = M.zoomTippen(cam, r, h.richtung * Math.max(0, TIPP_STUFEN - h.weg), W, H);
+    if (jetzt - h.t0 < HALTE_MS) ziel = M.zoomTippen(h.von, r, h.richtung * TIPP_STUFEN, W, H);
     else ziel = M.zoomSchritt(cam, r, h.richtung * h.v * AUSLAUF_S);
     var rest = Math.abs(M.stufe(ziel) - M.stufe(cam));
     // Auslauf mit Anfangstempo = letztes Haltetempo: x(t) = rest * (1 - (1 - t)^2) hat Anfangstempo 2 * rest / dauer
