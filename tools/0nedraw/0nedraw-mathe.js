@@ -470,6 +470,23 @@
     });
     return out;
   }
+  // Gemeinsamer Rahmen aller Objekte (fuer "Alles zeigen"): auf die groebste Ebene umgerechnet, exakte Mitte.
+  function rahmenGesamt(rahmen) {
+    var Lmin = Infinity;
+    rahmen.forEach(function (r) { if (r.L < Lmin) Lmin = r.L; });
+    if (!isFinite(Lmin)) return null;
+    var mnx = null, mny = null, mxx = null, mxy = null;
+    rahmen.forEach(function (r) {
+      var d = BigInt(r.L - Lmin), h = BigInt(Math.ceil(r.ext * pow2(Lmin - r.L)));
+      var cx = r.mx2 >> d, cy = r.my2 >> d;
+      if (mnx === null || cx - h < mnx) mnx = cx - h;
+      if (mxx === null || cx + h > mxx) mxx = cx + h;
+      if (mny === null || cy - h < mny) mny = cy - h;
+      if (mxy === null || cy + h > mxy) mxy = cy + h;
+    });
+    var ext = Math.max(Number(mxx - mnx), Number(mxy - mny)) / 2;
+    return { L: Lmin, mx2: (mnx + mxx) >> 1n, my2: (mny + mxy) >> 1n, ext: ext };
+  }
   // Lage eines Objekts im Bild: Mitte (px ab Bildmitte, kann +-Infinity sein) und Groesse (px).
   function objektBild(c, r) {
     var x = bildX(c, r.L + 1, r.mx2), y = bildY(c, r.L + 1, r.my2);
@@ -562,7 +579,7 @@
 
   var M = {
     halteTempo: halteTempo, zoomSchritt: zoomSchritt, zoomTippen: zoomTippen, HALTE_VMAX: HALTE_VMAX,
-    rahmenAlle: rahmenAlle, objektBild: objektBild, randPunkt: randPunkt, ansicht: ansicht, zielWaehlen: zielWaehlen,
+    rahmenAlle: rahmenAlle, rahmenGesamt: rahmenGesamt, objektBild: objektBild, randPunkt: randPunkt, ansicht: ansicht, zielWaehlen: zielWaehlen,
     zoomRein: zoomRein, zoomRaus: zoomRaus, KLEIN: KLEIN, PASSEND: PASSEND,
     S0: S0, FEIN: FEIN, BF: BF, BOX: BOX, FLOAT_GRENZE: FLOAT_GRENZE,
     bitlen: bitlen, zuZahl: zuZahl, quotient: quotient, isqrt: isqrt, log2Big: log2Big,

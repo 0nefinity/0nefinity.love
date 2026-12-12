@@ -54,7 +54,7 @@
   var BREITEN = [1.6, 3.5, 9];          // Bildschirm-Pixel beim Zeichnen; der Strich gehoert der aktuellen Zoomstufe
   var HINTERGRUND = "#000";
   var OBJEKT_PAUSE_MS = 60000;          // nach dieser Pause oder jeder Kamerabewegung beginnt ein neues Objekt
-  var MAX_PUNKTE = 3990;                // laengere Striche werden nahtlos geteilt (Protokoll-Grenze 4000)
+  var MAX_PUNKTE = 1200;                // laengere Striche werden nahtlos geteilt; ein Strich bleibt so unter 45 kB (Server nimmt 60 kB je Anfrage)
   var STAPEL_ZEICHEN = 45000;           // eine Anfrage bleibt unter 64 kB
   var VORSCHAU_PX = 84;                 // vergroesserte Vorschau in der Objektansicht
   var MAX_VORSCHAUEN = 24;
@@ -70,6 +70,7 @@
     objekte: '<circle cx="7" cy="7" r="3"/><circle cx="17.5" cy="6.5" r="1.5"/><circle cx="16" cy="16" r="4.5"/><circle cx="6" cy="17.5" r="1"/>',
     liste: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".6"/><circle cx="4.5" cy="12" r=".6"/><circle cx="4.5" cy="18" r=".6"/>',
     zu: '<path d="M6 6l12 12M18 6L6 18"/>',
+    menue: '<circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/>',
     radierer: '<path d="M8.5 19.5h11"/><path d="M4.6 14.8l9.2-9.2a2 2 0 0 1 2.8 0l2.8 2.8a2 2 0 0 1 0 2.8l-8.3 8.3H8.5l-3.9-3.9a.6.6 0 0 1 0-.8z"/><path d="M9.5 9.9l5.6 5.6"/>',
     rein: '<path d="M12 5v14M5 12h14"/>',
     raus: '<path d="M5 12h14"/>'
@@ -88,11 +89,12 @@
         '<button class="knopf" id="farbe" type="button" aria-label="Farbe und Breite" aria-expanded="false"><span class="farbpunkt" id="farbpunkt"></span></button>' +
         '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' +
         knopfHtml("radierer", "Radierer", "radierer", ' aria-pressed="false"') + knopfHtml("rueck", "Rückgängig", "rueck", " disabled") + knopfHtml("vor", "Wiederholen", "vor", " disabled") +
-        knopfHtml("objekteknopf", "Objekte", "objekte", ' aria-expanded="false"') +
+        knopfHtml("objekteknopf", "Objekte", "objekte", ' aria-expanded="false"') + knopfHtml("menueknopf", "Menü", "menue", ' aria-expanded="false" aria-haspopup="menu"') +
       "</div>" +
       '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
       '<button class="knopf schwebe" id="liste" type="button" aria-label="Objektliste" aria-expanded="false" hidden>' + svg("liste") + "</button>" +
       '<div class="pop" id="palette" hidden></div>' +
+      '<div class="pop menue" id="menue" role="menu" aria-label="Menü" hidden></div>' +
       '<aside class="objekte" id="objekte" hidden aria-label="Objekte"><div class="objektkopf"><span>Objekte</span>' +
         knopfHtml("objektezu", "Objekte schließen", "zu") + '</div><div class="objektliste" id="objektliste"></div></aside>' +
       '<div class="meldung" id="meldung" role="status" hidden><span id="meldungtext"></span><button type="button" id="meldungknopf"></button></div>' +
@@ -499,7 +501,7 @@
     else if (e.key === " " && !e.repeat && frei(e)) { leertaste = true; vorschau.classList.add("zieht"); }
     else if (!mod && (e.key === "e" || e.key === "E") && frei(e)) radierModusSetzen(!radierModus);
     else if (!mod && (e.key === "b" || e.key === "B" || e.key === "p" || e.key === "P") && frei(e)) radierModusSetzen(false);
-    else if (e.key === "Escape") { paletteZu(); objekteZu(); uebersichtZu(); }
+    else if (e.key === "Escape") { paletteZu(); objekteZu(); uebersichtZu(); menueZu(); }
     else if (!mod && (e.key === "+" || e.key === "=") && frei(e)) zoomKnopf(1);
     else if (!mod && e.key === "-" && frei(e)) zoomKnopf(-1);
   }, gast);
@@ -798,6 +800,60 @@
       if (e.target === vorschau) { e.stopPropagation(); e.preventDefault(); }   // Tipp zum Schliessen malt keinen Punkt
     }
   }, true);
+
+  // ---- Menue (die ueblichen Grundfunktionen an einem Ort) ----------------------------
+  var MENUE = [
+    ["Farbe und Breite", function () { $("farbe").click(); }],
+    ["Radierer", function () { radierModusSetzen(!radierModus); }, function () { return radierModus; }],
+    ["Rückgängig", rueckgaengig, function () { return !rueck.length; }, "dis"],
+    ["Wiederholen", wiederholen, function () { return !vor.length; }, "dis"],
+    ["Alles zeigen", allesZeigen, function () { return !striche.size; }, "dis"],
+    ["Als PNG sichern", pngSichern],
+    ["Neue Zeichnung", neueZeichnung, function () { return !striche.size; }, "dis"]
+  ];
+  function menueZu() { $("menue").hidden = true; $("menueknopf").setAttribute("aria-expanded", "false"); }
+  function menueAuf() {
+    paletteZu(); objekteZu(); uebersichtZu();
+    var m = $("menue"); m.textContent = "";
+    MENUE.forEach(function (e) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "eintrag"; b.setAttribute("role", "menuitem");
+      b.textContent = e[0];
+      if (e[3] === "dis" && e[2]()) b.disabled = true;
+      if (e[3] !== "dis" && e[2] && e[2]()) { b.setAttribute("role", "menuitemcheckbox"); b.setAttribute("aria-checked", "true"); }
+      b.addEventListener("click", function () { menueZu(); e[1](); });
+      m.appendChild(b);
+    });
+    m.hidden = false; $("menueknopf").setAttribute("aria-expanded", "true");
+  }
+  $("menueknopf").addEventListener("click", function () { if ($("menue").hidden) menueAuf(); else menueZu(); });
+  an(document, "pointerdown", function (e) {
+    if (!$("menue").hidden && !$("menue").contains(e.target) && !$("menueknopf").contains(e.target)) {
+      menueZu();
+      if (e.target === vorschau) { e.stopPropagation(); e.preventDefault(); }   // Tipp zum Schliessen malt keinen Punkt
+    }
+  }, true);
+  function allesZeigen() {
+    var g = M.rahmenGesamt(rahmen());
+    if (g) fliegeZu(M.kameraFuer(g.L, g.mx2, g.my2, g.ext, W, H, 0.8));
+  }
+  function pngSichern() {
+    basis.toBlob(function (blob) {
+      if (!blob) { zeigeMeldung("PNG konnte nicht erzeugt werden.", null); return; }
+      var a = document.createElement("a"), url = URL.createObjectURL(blob);
+      a.href = url; a.download = "0nedraw.png"; document.body.appendChild(a); a.click(); a.remove();
+      window.setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+    }, "image/png");
+  }
+  // Leeren ist ein einziger Schritt im Rueckgaengig-Verlauf (kein Rueckfrage-Dialog)
+  function neueZeichnung() {
+    var liste = [];
+    striche.forEach(function (st) { liste.push(st); });
+    if (!liste.length) return;
+    liste.forEach(function (st) { striche.delete(st.id); aendern({ op: "weg", id: st.id }); });
+    rueck.push({ art: "radiert", liste: liste }); vor.length = 0; nachInhaltsAenderung();
+    zeigeMeldung("Neue Zeichnung. Die alte ist mit Rückgängig zurück.", "Rückgängig", function () { meldungZu(); rueckgaengig(); }, "neu");
+    setTimeout(function () { if (meldungArt === "neu") meldungZu(); }, 9000);
+  }
 
   // ---- Vorschaubild eines Objekts ----------------------------------------------------
   var bildCache = new Map();            // id -> { stand, url }  (Vorschauen nur neu, wenn sich Striche aendern)
