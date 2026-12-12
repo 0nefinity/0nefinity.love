@@ -292,5 +292,20 @@ test("Zoom-Schritt: Stuecke ergeben das Ganze, Ziel wandert zur Mitte", function
   pruefe(Math.abs(M.objektBild(kt, T.get("t")).x) < Math.abs(M.objektBild(tief, T.get("t")).x), "tief: Ziel naeher zur Mitte");
 });
 
+test("Detailstufe nur fuer die Anzeige", function () {
+  var c = M.kamera(0, 0, 0, 0, 0, 256);
+  var st = M.strichAnfang(c, 0, 0, 128, 4);
+  for (var i = 1; i <= 400; i++) M.strichPunkt(c, st, i * 0.05, Math.sin(i / 40) * 3, 128);   // 0,05 px Abstand
+  var roh = st.p.slice(), kreise = [];
+  M.strichZeichnen(c, 800, 600, st, { kreis: function (x, y, r) { kreise.push([x, y]); }, poly: function () {} });
+  pruefe(st.p.length === roh.length && st.p.every(function (v, j) { return v === roh[j]; }), "Detailstufe laesst gespeicherte Punkte unberuehrt");
+  pruefe(kreise.length < 80, "dichte Punkte werden beim Malen zusammengefasst: " + kreise.length);
+  var letzt = kreise[kreise.length - 1];
+  nah(letzt[0], 20, 0.01, "letzter Punkt wird immer gemalt");
+  var weit = M.kopie(c); M.zoome(weit, 64, 0, 0); kreise = [];
+  M.strichZeichnen(weit, 80000, 60000, st, { kreis: function (x, y) { kreise.push([x, y]); }, poly: function () {} });
+  pruefe(kreise.length === 401, "hineingezoomt erscheint jeder Punkt: " + kreise.length);
+});
+
 console.log(JSON.stringify({ faelle: faelle, fehler: fehler }));
 process.exit(fehler ? 1 : 0);
