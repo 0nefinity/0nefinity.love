@@ -2558,7 +2558,7 @@ requestAnimationFrame(layout);
 
 0necanvas-design-atelier.html
 <!DOCTYPE html>
-<html lang="de">
+<html data-no-meta lang="de">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -4300,7 +4300,7 @@ requestAnimationFrame(draw);
 
 0necanvas-design-null.html
 <!DOCTYPE html>
-<html lang="de">
+<html data-no-meta lang="de">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -5665,7 +5665,7 @@ requestAnimationFrame(function(n){lastT=n;draw(n);});
 
 0necanvas-design-werkbank.html
 <!DOCTYPE html>
-<html lang="de">
+<html data-no-meta lang="de">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -14601,7 +14601,7 @@ assets/0nefinity-symbol/saves/dot1.json
 
 assets/transparentcss.html
 <!DOCTYPE html>
-<html lang="de">
+<html data-no-meta lang="de">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -14622,7 +14622,7 @@ assets/transparentcss.html
 
 autofill-probe.html
 <!DOCTYPE html>
-<html lang="de">
+<html data-no-meta lang="de">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -51136,7 +51136,7 @@ Ob man durch Null teilt oder nicht und was man daraus macht, ist am Ende mehr ei
 
 icon-entwuerfe.html
 <!DOCTYPE html>
-<html lang="de">
+<html data-no-meta lang="de">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -96059,6 +96059,10 @@ tools/git-hooks/pre-commit
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+# Every page carries the two meta buttons (SSI includes). A newly added page without them gets the
+# includes inserted and re-staged; any other gap aborts. Exception: <html data-no-meta>.
+# Runs first, so the menu/search index below already sees the final page.
+python3 tests/meta-buttons/static-check.py --staged
 # Regenerate menu + search index when a page is staged. Page content feeds the
 # index, so html/md/txt (and extensionless pages) count, not only .html.
 # The two generated files themselves do not trigger it; regeneration is
