@@ -20,7 +20,7 @@ function pruefe(ok, text, extra) { faelle++; if (!ok) { fehler++; console.error(
   pruefe(rechts <= 390, "Leiste passt in 390 px", rechts);
   await p.click("#menueknopf");
   const eintraege = await p.locator("#menue .eintrag").allTextContents();
-  pruefe(eintraege.join("|") === "Farbe und Breite|Radierer|Rückgängig|Wiederholen|Alles zeigen|Als PNG sichern|Neue Zeichnung", "Menue-Eintraege", eintraege);
+  pruefe(eintraege.join("|") === "Farbe und Breite|Radierer|Pixel-Radierer|R\u00fcckg\u00e4ngig|Wiederholen|Alles zeigen|Als PNG sichern|Neue Zeichnung", "Menue-Eintraege", eintraege);
   await p.screenshot({ path: (process.env.OUT_DIR || ".") + "/menue-offen.png" });
   await p.mouse.click(200, 700);   // Tipp daneben schliesst, malt nichts
   pruefe(await p.locator("#menue").isHidden(), "Tipp daneben schliesst das Menue");
@@ -44,7 +44,7 @@ function pruefe(ok, text, extra) { faelle++; if (!ok) { fehler++; console.error(
   // Neue Zeichnung mit Rueckgaengig statt Rueckfrage
   await p.click("#menueknopf"); await p.click("#menue >> text=Neue Zeichnung");
   pruefe(await p.evaluate(() => window.__zeichnen.anzahl()) === 0, "Neue Zeichnung leert sofort, ohne Rueckfrage");
-  pruefe(await p.locator("#meldungknopf").textContent() === "Rückgängig", "Rueckgaengig-Knopf in der Meldung");
+  pruefe(await p.locator("#meldungknopf").textContent() === "R\u00fcckg\u00e4ngig", "Rueckgaengig-Knopf in der Meldung");
   await p.click("#meldungknopf");
   pruefe(await p.evaluate(() => window.__zeichnen.anzahl()) === 2, "Rueckgaengig bringt beide Striche zurueck");
   await p.click("#menueknopf"); await p.click("#menue >> text=Neue Zeichnung"); await p.click("#rueck");

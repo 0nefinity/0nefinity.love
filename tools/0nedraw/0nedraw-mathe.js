@@ -577,7 +577,67 @@
     return k;
   }
 
+  // ---- Pixel-Radierer -------------------------------------------------------------
+  // Radierspur a-b (Pixel ab Bildmitte, Radius E): welche Punkte des Strichs liegen unter ihr (weg), welche Verbindungen
+  // zwischen zwei bleibenden Punkten kreuzt sie (schnitt, Index i = Verbindung i -> i+1). null = nichts getroffen oder
+  // Strich nicht im float-Bereich (wie beim Objekt-Radierer). Veraendert den Strich nicht.
+  function streckenAbstand(px, py, ax, ay, bx, by) {
+    var dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l)) : 0;
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+  }
+  function streckeStrecke(ax, ay, bx, by, cx, cy, dx, dy) {   // kleinster Abstand zweier Strecken
+    function kreuz(ux, uy, vx, vy) { return ux * vy - uy * vx; }
+    var d1 = kreuz(bx - ax, by - ay, cx - ax, cy - ay), d2 = kreuz(bx - ax, by - ay, dx - ax, dy - ay);
+    var d3 = kreuz(dx - cx, dy - cy, ax - cx, ay - cy), d4 = kreuz(dx - cx, dy - cy, bx - cx, by - cy);
+    if (d1 * d2 < 0 && d3 * d4 < 0) return 0;
+    return Math.min(streckenAbstand(ax, ay, cx, cy, dx, dy), streckenAbstand(bx, by, cx, cy, dx, dy), streckenAbstand(cx, cy, ax, ay, bx, by), streckenAbstand(dx, dy, ax, ay, bx, by));
+  }
+  function radierTreffer(c, W, H, st, ax, ay, bx, by, E) {
+    var L = st.L, g = c.s * pow2(c.k - L), sx = bildX(c, L, st.ax), sy = bildY(c, L, st.ay), p = st.p, n = p.length / 3;
+    var rm = st.rmax * g, bb = st.bb;
+    var gross = Math.max(Math.abs(sx), Math.abs(sy), Math.abs(bb[0] * g), Math.abs(bb[2] * g), Math.abs(bb[1] * g), Math.abs(bb[3] * g));
+    if (!isFinite(gross) || gross >= FLOAT_GRENZE) return null;
+    var pad = E + rm;
+    if (Math.max(ax, bx) < sx + bb[0] * g - pad || Math.min(ax, bx) > sx + bb[2] * g + pad ||
+        Math.max(ay, by) < sy + bb[1] * g - pad || Math.min(ay, by) > sy + bb[3] * g + pad) return null;
+    var hw = st.w * g / 2, weg = new Array(n), schnitt = new Array(Math.max(0, n - 1)), treffer = false, i;
+    for (i = 0; i < n; i++) {
+      var r = hw * druckFaktor(p[3 * i + 2]);
+      weg[i] = streckenAbstand(sx + p[3 * i] * g, sy + p[3 * i + 1] * g, ax, ay, bx, by) <= E + r;
+      if (weg[i]) treffer = true;
+    }
+    for (i = 0; i < n - 1; i++) {
+      schnitt[i] = false;
+      if (weg[i] || weg[i + 1]) continue;
+      var x0 = sx + p[3 * i] * g, y0 = sy + p[3 * i + 1] * g, x1 = sx + p[3 * i + 3] * g, y1 = sy + p[3 * i + 4] * g;
+      var tol = E + hw * druckFaktor((p[3 * i + 2] + p[3 * i + 5]) / 2);
+      if (streckeStrecke(x0, y0, x1, y1, ax, ay, bx, by) <= tol) { schnitt[i] = true; treffer = true; }
+    }
+    return treffer ? { weg: weg, schnitt: schnitt } : null;
+  }
+  // Teilt einen Strich an den markierten Punkten und Verbindungen in neue Striche (ohne id/o/c/t: die setzt der Aufrufer).
+  // Jeder Teil behaelt seine Eingabepunkte exakt, nur der Anker rueckt auf seinen ersten Punkt (ganzzahlig, verlustfrei).
+  function strichTeilen(st, weg, schnitt) {
+    var p = st.p, n = p.length / 3, teile = [], a = -1;
+    function schliesse(b) {
+      if (a < 0) return;
+      var ox = p[3 * a], oy = p[3 * a + 1], q = [], i;
+      for (i = a; i <= b; i++) q.push(p[3 * i] - ox, p[3 * i + 1] - oy, p[3 * i + 2]);
+      var t = { L: st.L, ax: st.ax + BigInt(ox), ay: st.ay + BigInt(oy), w: st.w, p: q };
+      if (st.z) t.z = st.z.slice(a, b + 1);
+      teile.push(vorbereiten(t)); a = -1;
+    }
+    for (var i = 0; i < n; i++) {
+      if (weg[i]) { schliesse(i - 1); continue; }
+      if (a < 0) a = i;
+      if (schnitt && schnitt[i]) schliesse(i);
+    }
+    schliesse(n - 1);
+    return teile;
+  }
+
   var M = {
+    radierTreffer: radierTreffer, strichTeilen: strichTeilen,
     halteTempo: halteTempo, zoomSchritt: zoomSchritt, zoomTippen: zoomTippen, HALTE_VMAX: HALTE_VMAX,
     rahmenAlle: rahmenAlle, rahmenGesamt: rahmenGesamt, objektBild: objektBild, randPunkt: randPunkt, ansicht: ansicht, zielWaehlen: zielWaehlen,
     zoomRein: zoomRein, zoomRaus: zoomRaus, KLEIN: KLEIN, PASSEND: PASSEND,

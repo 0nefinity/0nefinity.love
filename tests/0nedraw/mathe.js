@@ -307,5 +307,44 @@ test("Detailstufe nur fuer die Anzeige", function () {
   pruefe(kreise.length === 401, "hineingezoomt erscheint jeder Punkt: " + kreise.length);
 });
 
+// ---- Pixel-Radierer: Striche teilen, nie veraendern ----
+function linie(c, n, dx) {
+  var st = M.strichAnfang(c, 0, 0, 128, 4);
+  for (var i = 1; i < n; i++) M.strichPunkt(c, st, i * dx, 0, 128);
+  st.id = "a"; st.o = "o"; st.c = "#fff"; st.t = 1; st.z = []; for (i = 0; i < n; i++) st.z.push(i * 10);
+  delete st.rx0; delete st.ry0;
+  return st;
+}
+test("radierTreffer: Punkte unter dem Radierer fallen weg, Rest bleibt", function () {
+  var c = M.kamera(0, 0n, 0n, 0, 0, 1), st = linie(c, 21, 10);   // x = 0..200 (Bildmitte = 0)
+  var t = M.radierTreffer(c, 800, 600, st, 100, 0, 100, 0, 6);
+  pruefe(t && t.weg.filter(Boolean).length === 1 && t.weg[10], "genau Punkt 10 weg: " + JSON.stringify(t && t.weg));
+  pruefe(M.radierTreffer(c, 800, 600, st, 100, 50, 100, 50, 6) === null, "weit daneben: kein Treffer");
+});
+test("strichTeilen: zwei Teile, Anker exakt, Eingabepunkte unveraendert", function () {
+  var c = M.kamera(0, 0n, 0n, 0, 0, 1), st = linie(c, 21, 10), orig = st.p.slice();
+  var weg = []; for (var i = 0; i < 21; i++) weg.push(i === 10);
+  var teile = M.strichTeilen(st, weg, []);
+  pruefe(teile.length === 2, "zwei Teile");
+  pruefe(teile[0].p.length / 3 === 10 && teile[1].p.length / 3 === 10, "je 10 Punkte");
+  pruefe(JSON.stringify(st.p) === JSON.stringify(orig), "Original unveraendert");
+  var o = 11 * 10 * 256;   // Raster FEIN? nicht raten: Punkt 11 absolut = ax + p[33]
+  pruefe(teile[1].ax === st.ax + BigInt(st.p[33]) && teile[1].ay === st.ay + BigInt(st.p[34]), "Anker des 2. Teils = Punkt 11 absolut");
+  pruefe(teile[1].p[0] === 0 && teile[1].p[3] === st.p[36] - st.p[33], "relative Punkte");
+  pruefe(teile[1].z.length === 10 && teile[1].z[0] === 110, "Zeitstempel mitgeteilt");
+  pruefe(teile[0].w === st.w && teile[0].L === st.L && teile[0].bb && teile[1].bb, "Breite, Stufe, bb");
+});
+test("strichTeilen: Schnitt zwischen Punkten, nichts weg = ein Teil, alles weg = leer", function () {
+  var c = M.kamera(0, 0n, 0n, 0, 0, 1), st = linie(c, 5, 10), keine = [false, false, false, false, false];
+  pruefe(M.strichTeilen(st, keine, [false, true, false, false]).length === 2, "Schnitt teilt");
+  pruefe(M.strichTeilen(st, [true, true, true, true, true], []).length === 0, "alles weg");
+  pruefe(M.strichTeilen(st, [false, true, false, true, false], []).length === 3, "Punkte einzeln bleiben als Teile");
+});
+test("radierTreffer: schneller Strich, Radierer kreuzt nur die Strecke", function () {
+  var c = M.kamera(0, 0n, 0n, 0, 0, 1), st = linie(c, 3, 100);   // Punkte bei 0, 100, 200
+  var t = M.radierTreffer(c, 800, 600, st, 50, -20, 50, 20, 4);
+  pruefe(t && !t.weg.some(Boolean) && t.schnitt[0] && !t.schnitt[1], "Schnitt zwischen Punkt 0 und 1: " + JSON.stringify(t));
+});
+
 console.log(JSON.stringify({ faelle: faelle, fehler: fehler }));
 process.exit(fehler ? 1 : 0);
