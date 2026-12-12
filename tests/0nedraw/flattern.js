@@ -40,10 +40,12 @@ if (SERVER) {
     var ctx, p;
     // Vergleich im Seitenkontext (kein Uebertragen der Pixel): liefert { blasser, wechsel } gegen den Stand des vorigen Aufrufs
     var schritt = function () { return p.evaluate(function () {
-      var c = document.getElementById("live"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, n = c.width * c.height;
+      // sichtbar ist die Summe aus Live-Ebene und Vorschau-Ebene (Vorhersage/Spitze); Basis steht darunter
+      var c = document.getElementById("live"), n = c.width * c.height, d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      var v = document.getElementById("vorschau").getContext("2d").getImageData(0, 0, c.width, c.height).data;
       var vor = window.__vor, blasser = 0, wechsel = 0, jetzt = new Uint8Array(n);
       for (var i = 0; i < n; i++) {
-        jetzt[i] = d[4 * i + 3];
+        jetzt[i] = Math.max(d[4 * i + 3], v[4 * i + 3]);
         if (vor) { if (jetzt[i] < vor[i]) blasser++; else if (vor[i] === 255 && jetzt[i] !== 255) wechsel++; }
       }
       window.__vor = jetzt; return { blasser: blasser, wechsel: wechsel };
