@@ -58,7 +58,8 @@
 
   // ---- Einstellungen (zum Anpassen auf Zuruf) --------------------------------------
   var FARBEN = ["#e8e6e3", "#8ab4f8", "#81c995", "#fdd663", "#f28b82", "#c58af9"];
-  var BREITEN = [1.6, 3.5, 9];          // Bildschirm-Pixel beim Zeichnen; der Strich gehoert der aktuellen Zoomstufe
+  var BREITEN = [1.6, 3.5, 6, 9, 16];   // Bildschirm-Pixel beim Zeichnen; der Strich gehoert der aktuellen Zoomstufe
+  var BREITEN_NAMEN = ["Sehr dünn", "Dünn", "Mittel", "Breit", "Sehr breit"];
   var HINTERGRUND = "#000";
   var OBJEKT_PAUSE_MS = 60000;          // nach dieser Pause oder jeder Kamerabewegung beginnt ein neues Objekt
   var MAX_PUNKTE = 1200;                // laengere Striche werden nahtlos geteilt; ein Strich bleibt so unter 45 kB (Server nimmt 60 kB je Anfrage)
@@ -79,6 +80,9 @@
     zu: '<path d="M6 6l12 12M18 6L6 18"/>',
     menue: '<circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/>',
     radierer: '<path d="M8.5 19.5h11"/><path d="M4.6 14.8l9.2-9.2a2 2 0 0 1 2.8 0l2.8 2.8a2 2 0 0 1 0 2.8l-8.3 8.3H8.5l-3.9-3.9a.6.6 0 0 1 0-.8z"/><path d="M9.5 9.9l5.6 5.6"/>',
+    // Radierer klein oben rechts, darunter was er nimmt: ein ganzer Strich (Objekt) oder nur Punkte daraus (Pixel)
+    radierObjekt: '<path d="M12.6 11.2l5.3-5.3a1.4 1.4 0 0 1 2 0l1.6 1.6a1.4 1.4 0 0 1 0 2l-4.7 4.7h-2.4l-1.8-1.8a.8.8 0 0 1 0-1.2z"/><path d="M2.5 20c2.2-2.6 4.2-2.6 6.2 0s4.2 2.6 6.2 0"/>',
+    radierPixel: '<path d="M12.6 11.2l5.3-5.3a1.4 1.4 0 0 1 2 0l1.6 1.6a1.4 1.4 0 0 1 0 2l-4.7 4.7h-2.4l-1.8-1.8a.8.8 0 0 1 0-1.2z"/><path d="M2.5 20h.01M6 18.4h.01M9.5 20h.01M13 21.4h.01" stroke-width="2.6"/>',
     rein: '<path d="M12 5v14M5 12h14"/>',
     raus: '<path d="M5 12h14"/>'
   };
@@ -94,6 +98,7 @@
       '<div class="uebersicht" id="uebersicht" hidden><svg class="faeden" id="faeden" aria-hidden="true"></svg></div>' +
       '<div class="leiste" id="leiste">' + z +
         '<button class="knopf" id="farbe" type="button" aria-label="Farbe und Breite" aria-expanded="false"><span class="farbpunkt" id="farbpunkt"></span></button>' +
+        '<button class="knopf" id="breite" type="button" aria-label="Breite" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="breitelinie" d="M5 12h14"/></svg></button>' +
         '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' +
         knopfHtml("radierer", "Radierer", "radierer", ' aria-pressed="false"') + knopfHtml("rueck", "Rückgängig", "rueck", " disabled") + knopfHtml("vor", "Wiederholen", "vor", " disabled") +
         knopfHtml("objekteknopf", "Objekte", "objekte", ' aria-expanded="false"') + knopfHtml("menueknopf", "Menü", "menue", ' aria-expanded="false" aria-haspopup="menu"') +
@@ -101,6 +106,10 @@
       '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
       '<button class="knopf schwebe" id="liste" type="button" aria-label="Objektliste" aria-expanded="false" hidden>' + svg("liste") + "</button>" +
       '<div class="pop" id="palette" hidden></div>' +
+      '<div class="pop breiten" id="breiten" role="menu" aria-label="Breite" hidden></div>' +
+      '<div class="pop radierart" id="radierart" role="menu" aria-label="Radierer" hidden>' +
+        '<button class="wahl" id="radierobjekt" type="button" role="menuitemradio" aria-label="Radierer: ganze Striche">' + svg("radierObjekt") + '</button>' +
+        '<button class="wahl" id="radierpixel" type="button" role="menuitemradio" aria-label="Radierer: Pixel">' + svg("radierPixel") + '</button></div>' +
       '<div class="pop menue" id="menue" role="menu" aria-label="Menü" hidden></div>' +
       '<aside class="objekte" id="objekte" hidden aria-label="Objekte"><div class="objektkopf"><span>Objekte</span>' +
         knopfHtml("objektezu", "Objekte schließen", "zu") + '</div><div class="objektliste" id="objektliste"></div></aside>' +
@@ -127,6 +136,8 @@
   var stricheStand = 0, rahmenCache = null, rahmenCacheStand = -1;
   var rueck = [], vor = [];
   var einst = lesenLokal("zeichnen-einstellung", { farbe: FARBEN[0], breite: 1 });
+  // frueher drei Breiten (einst.breite 0..2), jetzt fuenf Stufen: die alte Wahl bleibt dieselbe Breite
+  if (!(einst.stufe >= 0 && einst.stufe < BREITEN.length)) einst.stufe = [0, 1, 3][einst.breite] != null ? [0, 1, 3][einst.breite] : 1;
   var aktObjekt = null;                 // { id, kamStand, zuletzt }
   var geplant = false, flugAktiv = null;
   var messen = /[?&]mess\b/.test(location.search);
@@ -180,14 +191,16 @@
     if (modus === "float" || modus === "bigint") { ctx.fillStyle = st.c; ctx.fill("nonzero"); }
     return modus;
   }
-  function gitterMalen(cb, cam) {
+  // feld (optional, Pixel ab Bildmitte): nur die Punkte darin, fuer Teil-Neumalen beim Radieren
+  function gitterMalen(cb, cam, feld) {
     var lagen = M.gitter(cam), hw = W / 2, hh = H / 2;
+    var fx0 = feld ? feld.x0 : -hw, fy0 = feld ? feld.y0 : -hh, fx1 = feld ? feld.x1 : hw, fy1 = feld ? feld.y1 : hh;
     for (var i = 0; i < lagen.length; i++) {
       var g = lagen[i], d = g.abstand, r = 0.9;
       cb.fillStyle = "rgba(255,255,255," + g.alpha.toFixed(3) + ")";
       cb.beginPath();
-      var x0 = g.x0 - Math.ceil((g.x0 + hw) / d) * d, y0 = g.y0 - Math.ceil((g.y0 + hh) / d) * d;
-      for (var y = y0; y <= hh + d; y += d) for (var x = x0; x <= hw + d; x += d) cb.rect(x - r, y - r, 2 * r, 2 * r);
+      var x0 = g.x0 - Math.ceil((g.x0 - fx0) / d) * d, y0 = g.y0 - Math.ceil((g.y0 - fy0) / d) * d;
+      for (var y = y0; y <= fy1 + d; y += d) for (var x = x0; x <= fx1 + d; x += d) cb.rect(x - r, y - r, 2 * r, 2 * r);
       cb.fill();
     }
   }
@@ -202,9 +215,9 @@
     var x = c.getContext("2d", { alpha: false }); mitteSetzen(x);
     return { canvas: c, ctx: x, cam: null, stand: -1 };
   }
-  function grundMalen(ctx, c) {
+  function grundMalen(ctx, c, feld) {
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = HINTERGRUND; ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height); ctx.restore();
-    gitterMalen(ctx, c);
+    gitterMalen(ctx, c, feld);
   }
   function vollMalen() {
     var t0 = performance.now();
@@ -298,7 +311,7 @@
     if (e.pointerType !== "pen") return 128;
     return Math.max(10, Math.min(255, Math.round((e.pressure || 0.5) * 255)));
   }
-  function radiusPx(d) { return BREITEN[einst.breite] * M.druckFaktor(d) / 2; }
+  function radiusPx(d) { return BREITEN[einst.stufe] * M.druckFaktor(d) / 2; }
 
   function strichBeginnen(e) {
     flugAbbrechen();
@@ -309,7 +322,7 @@
       aendern({ op: "objekt", o: { id: o.id, kamera: M.kameraText(o.kamera), t: jetzt } });
       aktObjekt = { id: o.id, kamStand: kamStand, zuletzt: jetzt };
     }
-    var st = M.strichAnfang(cam, p[0], p[1], d, BREITEN[einst.breite]);
+    var st = M.strichAnfang(cam, p[0], p[1], d, BREITEN[einst.stufe]);
     st.id = neueId(); st.o = aktObjekt.id; st.c = einst.farbe; st.t = jetzt;
     st.z = [0];
     strich = { st: st, pid: e.pointerId, X: [p[0]], Y: [p[1]], R: [radiusPx(d)], t0: performance.now(), ts0: e.timeStamp, typ: e.pointerType };
@@ -529,9 +542,9 @@
     else if (mod && ((e.shiftKey && e.key.toLowerCase() === "z") || e.key.toLowerCase() === "y")) { e.preventDefault(); wiederholen(); }
     else if (e.key === " " && !e.repeat && frei(e)) { leertaste = true; vorschau.classList.add("zieht"); }
     else if (!mod && (e.key === "e" || e.key === "E") && frei(e)) radierModusSetzen(!radierModus);
-    else if (!mod && (e.key === "x" || e.key === "X") && frei(e)) radierArtSetzen(!radierPixel);
+    else if (!mod && (e.key === "x" || e.key === "X") && frei(e)) radierArtSetzen(!radierPixel, true);
     else if (!mod && (e.key === "b" || e.key === "B" || e.key === "p" || e.key === "P") && frei(e)) radierModusSetzen(false);
-    else if (e.key === "Escape") { paletteZu(); objekteZu(); uebersichtZu(); menueZu(); }
+    else if (e.key === "Escape") { paletteZu(); breitenZu(); objekteZu(); uebersichtZu(); menueZu(); }
     else if (!mod && (e.key === "+" || e.key === "=") && frei(e)) zoomKnopf(1);
     else if (!mod && e.key === "-" && frei(e)) zoomKnopf(-1);
   }, gast);
@@ -548,19 +561,123 @@
   // (ein Zug = ein Schritt fuer Rueckgaengig; im Protokoll nur "strich" und "weg", also dasselbe Format wie sonst).
   var radierModus = false, radier = null;   // radier = { pid, weg: [Striche], neu: Map, lx, ly }
   var radierPixel = lesenLokal("zeichnen-radierart", "objekt") === "pixel";
-  var RADIER_PX = 10;
+  // Der Radierer ist so breit wie der Stift (Tim, 13.12.2026: "Die Strichstärke des Radierers soll auch immer dem des
+  // Stiftes entsprechen"): Radius = halbe Stiftbreite, getroffen ist, was diesen Kreis beruehrt.
+  function radierRadius() { return BREITEN[einst.stufe] / 2; }
   function radiert(e) { return radierModus || (e.pointerType === "pen" && ((e.buttons & 32) || (e.buttons & 2) || e.button === 5)); }
+
+  // Echtzeit (Tim, 13.12.2026: "soll eigentlich immer so, bald man eine Linie berührt, die dann halt auch weg macht"):
+  // die Bildlage jedes Strichs (Rahmen in Pixeln, bei Bedarf seine Bausteine: Kreise und Vierecke) wird je Kamerastand
+  // einmal gerechnet und gemerkt. Je Bewegung bleiben so Rahmenvergleiche; nur Striche, deren Rahmen die Radierspur
+  // beruehrt, werden genau geprueft. Was wegfaellt, wird im selben Ereignis zu Grund (ausblenden, spurFreimachen);
+  // das genaue Bild darunter holt die Reparatur in Bloecken nach, von jedem Strich nur die Bausteine im Block.
+  var lage = new WeakMap(), lageStand = "";
+  function lageAuffrischen() {
+    var stand = kamStand + ":" + W + ":" + H;
+    if (stand !== lageStand) { lage = new WeakMap(); lageStand = stand; }
+  }
+  function lageVon(st) {
+    var l = lage.get(st);
+    if (l) return l;
+    var L = st.L, g = cam.s * Math.pow(2, cam.k - L), sx = M.bildX(cam, L, st.ax), sy = M.bildY(cam, L, st.ay), bb = st.bb, rm = st.rmax * g;
+    l = { x0: sx + bb[0] * g - rm, y0: sy + bb[1] * g - rm, x1: sx + bb[2] * g + rm, y1: sy + bb[3] * g + rm, teile: null, gross: false, sx: sx, sy: sy, g: g, rm: rm };
+    var weit = Math.max(Math.abs(l.x0), Math.abs(l.x1), Math.abs(l.y0), Math.abs(l.y1));
+    if (!isFinite(weit) || weit >= M.FLOAT_GRENZE) l = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity, teile: null, gross: true };
+    lage.set(st, l);
+    return l;
+  }
+  function beruehrt(l, x0, y0, x1, y1) { return !(l.x1 < x0 || l.x0 > x1 || l.y1 < y0 || l.y0 > y1); }
+  // Bausteine eines Strichs im Bild: k = [x, y, r, ...] (Kreise in Zeichenreihenfolge), v = [[x0, y0, ...], ...] (Vierecke)
+  function teileVon(st, l) {
+    if (!l.teile) {
+      var k = [], v = [];
+      var modus = M.strichZeichnen(cam, W, H, st, { kreis: function (x, y, r) { k.push(x, y, r); }, poly: function (q) { v.push(q.slice()); } });
+      l.teile = modus === "float" ? { k: k, v: v } : { k: [], v: [] };
+    }
+    return l.teile;
+  }
+
+  // ---- Reparatur in Bloecken ----
+  // Was neu gemalt werden muss, liegt als Menge von Bloecken (BLOCK Geraetepixel, an ganzen Pixeln ausgerichtet, damit
+  // an den Blockkanten keine Kantenglaettung Reste stehen laesst). Jeder Block wird fuer sich vollstaendig aus dem
+  // Modell gemalt (Grund, dann jeder Strich, der ihn beruehrt, mit den Bausteinen in ihm) und ist danach exakt.
+  // Je Frame hoechstens REP_BUDGET_MS, also nie ein langer Frame, egal wie viel nachzuholen ist.
+  var BLOCK = 96, REP_BUDGET_MS = 5;
+  var rep = { k: new Set(), alles: false, stand: -1 }, repLaeuft = false;
+  function blockSchluessel(ix, iy) { return (ix + 8192) * 16384 + iy + 8192; }
+  function reparieren(x0, y0, x1, y1) {   // Rechteck in Pixeln ab Bildmitte
+    if (rep.stand !== kamStand) { rep.k.clear(); rep.alles = false; rep.stand = kamStand; }
+    if (!(isFinite(x0) && isFinite(y0) && isFinite(x1) && isFinite(y1))) rep.alles = true;
+    else {
+      var d0x = Math.max(0, (x0 + W / 2) * DPR), d0y = Math.max(0, (y0 + H / 2) * DPR);
+      var d1x = Math.min(basis.width - 1, (x1 + W / 2) * DPR), d1y = Math.min(basis.height - 1, (y1 + H / 2) * DPR);
+      if (d1x < d0x || d1y < d0y) return;
+      for (var ix = Math.floor(d0x / BLOCK); ix <= Math.floor(d1x / BLOCK); ix++)
+        for (var iy = Math.floor(d0y / BLOCK); iy <= Math.floor(d1y / BLOCK); iy++) rep.k.add(blockSchluessel(ix, iy));
+    }
+    if (!repLaeuft) { repLaeuft = true; requestAnimationFrame(reparaturHappen); }
+  }
+  // Bausteine eines Strichs, die das Rechteck beruehren (gleiche Fuellregel wie das ganze Bild)
+  function teilPfad(t, x0, y0, x1, y1) {
+    var p = null, k = t.k, i, j;
+    for (i = 0; i < k.length; i += 3) {
+      var x = k[i], y = k[i + 1], r = k[i + 2];
+      if (x + r + 1 < x0 || x - r - 1 > x1 || y + r + 1 < y0 || y - r - 1 > y1) continue;
+      p = p || new Path2D(); p.moveTo(x + r, y); p.arc(x, y, r, 0, 2 * Math.PI);
+    }
+    for (i = 0; i < t.v.length; i++) {
+      var q = t.v[i], qx0 = Infinity, qy0 = Infinity, qx1 = -Infinity, qy1 = -Infinity;
+      for (j = 0; j < q.length; j += 2) { if (q[j] < qx0) qx0 = q[j]; if (q[j] > qx1) qx1 = q[j]; if (q[j + 1] < qy0) qy0 = q[j + 1]; if (q[j + 1] > qy1) qy1 = q[j + 1]; }
+      if (qx1 + 1 < x0 || qx0 - 1 > x1 || qy1 + 1 < y0 || qy0 - 1 > y1) continue;
+      p = p || new Path2D(); p.moveTo(q[0], q[1]); for (j = 2; j < q.length; j += 2) p.lineTo(q[j], q[j + 1]); p.closePath();
+    }
+    return p;
+  }
+  function blockMalen(s) {
+    var ix = Math.floor(s / 16384) - 8192, iy = s % 16384 - 8192;
+    var dx = ix * BLOCK, dy = iy * BLOCK;
+    cb.save();
+    cb.setTransform(1, 0, 0, 1, 0, 0);
+    cb.beginPath(); cb.rect(dx, dy, BLOCK, BLOCK); cb.clip();
+    mitteSetzen(cb);
+    var x0 = dx / DPR - W / 2, y0 = dy / DPR - H / 2, x1 = x0 + BLOCK / DPR, y1 = y0 + BLOCK / DPR;
+    grundMalen(cb, cam, { x0: x0, y0: y0, x1: x1, y1: y1 });
+    striche.forEach(function (st) {
+      var l = lageVon(st);
+      if (!beruehrt(l, x0, y0, x1, y1)) return;
+      if (l.gross) { strichMalen(cb, cam, W, H, st); return; }
+      var p = teilPfad(teileVon(st, l), x0, y0, x1, y1);
+      if (p) { cb.fillStyle = st.c; cb.fill(p, "nonzero"); }
+    });
+    cb.restore();
+  }
+  function reparaturHappen() {
+    var t0 = performance.now();
+    if (rep.stand !== kamStand) { rep.k.clear(); rep.alles = false; }   // neue Kamera: das ganze Bild wird ohnehin neu gemalt
+    if (rep.alles) { rep.alles = false; rep.k.clear(); zeichneBasis(); }
+    lageAuffrischen();
+    var it = rep.k.values();
+    while (performance.now() - t0 < REP_BUDGET_MS) {
+      var n = it.next();
+      if (n.done) break;
+      rep.k.delete(n.value);
+      blockMalen(n.value);
+    }
+    if (rep.k.size) { requestAnimationFrame(reparaturHappen); return; }
+    repLaeuft = false;
+    if (!radier) scharfNachziehen();
+  }
+
   function radierStart(e) {
     flugAbbrechen();
-    radier = { pid: e.pointerId, weg: [], neu: new Map(), lx: e.clientX - W / 2, ly: e.clientY - H / 2 };
+    radier = { pid: e.pointerId, weg: [], neu: new Map(), lx: e.clientX - W / 2, ly: e.clientY - H / 2, nachzug: null, ruhe: 0 };
     radierWeiter(e);
   }
-  function trifft(st, x0, y0, x1, y1) {
-    var kreise = [], tol = RADIER_PX;
-    var modus = M.strichZeichnen(cam, W, H, st, { kreis: function (x, y, r) { kreise.push(x, y, r); }, poly: function () {} });
-    if (modus !== "float") return false;
+  function trifft(st, l, x0, y0, x1, y1, E) {
+    if (l.gross) return false;   // wie bisher nur im float-Bereich
+    var kreise = teileVon(st, l).k;
     for (var i = 0; i < kreise.length; i += 3) {
-      var cx = kreise[i], cy = kreise[i + 1], r = kreise[i + 2] + tol;
+      var cx = kreise[i], cy = kreise[i + 1], r = kreise[i + 2] + E;
       if (abstand(cx, cy, x0, y0, x1, y1) <= r) return true;
       if (i >= 3) {   // Stueck zwischen zwei Punkten: Abstand der Radierspur zur Strecke, grob ueber Stichproben
         var px = kreise[i - 3], py = kreise[i - 2];
@@ -573,49 +690,183 @@
     var dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l)) : 0;
     return Math.hypot(px - ax - t * dx, py - ay - t * dy);
   }
+  // Schnelle Zuege: jede Bewegung wird als Strecke vom letzten Punkt aus geprueft (auch die zusammengefassten Zwischen-
+  // punkte des Browsers), also ohne Luecken, egal wie weit der Stift zwischen zwei Ereignissen springt.
   function radierWeiter(e) {
     var liste = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     if (!liste.length) liste = [e];
-    var weg = false;
-    for (var i = 0; i < liste.length; i++) {
+    lageAuffrischen();
+    var E = radierRadius(), x0 = radier.lx, y0 = radier.ly, x1 = x0, y1 = y0, pkt = [], i;
+    for (i = 0; i < liste.length; i++) {
       var x = liste[i].clientX - W / 2, y = liste[i].clientY - H / 2;
-      if (radierPixel) { if (pixelSchritt(radier.lx, radier.ly, x, y)) weg = true; }
-      else striche.forEach(function (st, id) {
-        if (trifft(st, radier.lx, radier.ly, x, y)) { striche.delete(id); radier.weg.push(st); aendern({ op: "weg", id: id }); weg = true; }
-      });
-      radier.lx = x; radier.ly = y;
+      pkt.push(x, y);
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
     }
-    if (weg) { stricheGeaendert(); zeichneBasis(); }
+    // Vorfilter fuer die ganze Bewegung: nur Striche, deren Rahmen die Spur (samt Radierer) beruehrt
+    var kand = [];
+    striche.forEach(function (st) { if (beruehrt(lageVon(st), x0 - E, y0 - E, x1 + E, y1 + E)) kand.push(st); });
+    var weg = false;
+    for (i = 0; i < pkt.length && kand.length; i += 2) {
+      var ax = radier.lx, ay = radier.ly, bx = pkt[i], by = pkt[i + 1];
+      if (radierPixel) { var k2 = pixelSchritt(kand, ax, ay, bx, by, E); if (k2) { kand = k2; weg = true; spurFreimachen(ax, ay, bx, by, E); } }
+      else for (var j = 0; j < kand.length; j++) {
+        var st = kand[j];
+        if (!striche.has(st.id)) continue;
+        var l = lageVon(st);
+        if (!beruehrt(l, Math.min(ax, bx) - E, Math.min(ay, by) - E, Math.max(ax, bx) + E, Math.max(ay, by) + E)) continue;
+        if (trifft(st, l, ax, ay, bx, by, E)) { striche.delete(st.id); radier.weg.push(st); aendern({ op: "weg", id: st.id }); ausblenden(st, l); weg = true; }
+      }
+      radier.lx = bx; radier.ly = by;
+    }
+    radier.lx = pkt[pkt.length - 2]; radier.ly = pkt[pkt.length - 1];
+    if (weg) stricheGeaendert();
+    ringMalen(radier.lx, radier.ly);
   }
-  function pixelSchritt(x0, y0, x1, y1) {
-    var treffer = [];
-    striche.forEach(function (st) { var t = M.radierTreffer(cam, W, H, st, x0, y0, x1, y1, RADIER_PX); if (t) treffer.push([st, t]); });
+  // Teilt getroffene Kandidaten; liefert die neue Kandidatenliste (Teile statt Original) oder null, wenn nichts getroffen
+  function pixelSchritt(kand, x0, y0, x1, y1, E) {
+    var treffer = [], bx0 = Math.min(x0, x1) - E, by0 = Math.min(y0, y1) - E, bx1 = Math.max(x0, x1) + E, by1 = Math.max(y0, y1) + E;
+    kand.forEach(function (st) {
+      if (!striche.has(st.id) || !beruehrt(lageVon(st), bx0, by0, bx1, by1)) return;
+      var t = M.radierTreffer(cam, W, H, st, x0, y0, x1, y1, E); if (t) treffer.push([st, t]);
+    });
+    if (!treffer.length) return null;
+    var getroffen = new Set();
+    var dazu = [];
     treffer.forEach(function (tr) {
       var st = tr[0], teile = M.strichTeilen(st, tr[1].weg, tr[1].schnitt);
       teile.forEach(function (t) {   // erst die Teile sichern, dann das Original wegnehmen: bricht etwas ab, geht nichts verloren
         t.id = neueId(); t.o = st.o; t.c = st.c; t.t = st.t;
-        striche.set(t.id, t); radier.neu.set(t.id, t); aendern({ op: "strich", s: strichDaten(t) });
+        striche.set(t.id, t); radier.neu.set(t.id, t); aendern({ op: "strich", s: strichDaten(t) }); dazu.push(t);
       });
-      striche.delete(st.id); aendern({ op: "weg", id: st.id });
+      var s = teilSchaden(st, lageVon(st), tr[1]);
+      (radier.nachzug = radier.nachzug || []).push(s);
+      striche.delete(st.id); aendern({ op: "weg", id: st.id }); getroffen.add(st);
       if (radier.neu.has(st.id)) radier.neu.delete(st.id); else radier.weg.push(st);
     });
-    return treffer.length > 0;
+    return kand.filter(function (st) { return !getroffen.has(st); }).concat(dazu);
+  }
+  // Rechteck um das weggenommene Stueck: Punkte, die wegfallen oder an einer geschnittenen Verbindung liegen, samt
+  // ihren Nachbarn (bis dorthin reicht die Kurve), plus Breite und etwas Rand fuer die Kurvenbiegung
+  function teilSchaden(st, l, t) {
+    if (l.gross) return l;
+    var p = st.p, n = p.length / 3, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, seg = 0;
+    function nimm(i) {
+      if (i < 0 || i >= n) return;
+      var x = l.sx + p[3 * i] * l.g, y = l.sy + p[3 * i + 1] * l.g;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    for (var i = 0; i < n; i++) {
+      if (!t.weg[i] && !(t.schnitt[i]) && !(i > 0 && t.schnitt[i - 1])) continue;
+      nimm(i - 1); nimm(i); nimm(i + 1);
+      if (i + 1 < n) seg = Math.max(seg, Math.abs(p[3 * i + 3] - p[3 * i]) * l.g, Math.abs(p[3 * i + 4] - p[3 * i + 1]) * l.g);
+      if (i > 0) seg = Math.max(seg, Math.abs(p[3 * i] - p[3 * i - 3]) * l.g, Math.abs(p[3 * i + 1] - p[3 * i - 2]) * l.g);
+    }
+    if (!isFinite(x0)) return l;
+    var r = l.rm + 4 + seg * 0.5;
+    return { x0: x0 - r, y0: y0 - r, x1: x1 + r, y1: y1 + r };
+  }
+  // Sichtbare Groesse des Radierers: ein feiner Ring, solange radiert wird (Live-Ebene, kostet nichts an der Basis)
+  function ringMalen(x, y) {
+    leeren(cl);
+    cl.beginPath(); cl.arc(x, y, Math.max(radierRadius(), 1.5), 0, 2 * Math.PI);
+    cl.lineWidth = 1; cl.strokeStyle = "rgba(214,214,214,.7)"; cl.stroke();
+  }
+  // Kapsel a-b mit Radius r als Teilpfade; das Viereck laeuft gleichsinnig mit den Kreisen um, sonst loescht nonzero
+  // die Ueberlappung wieder aus
+  function kapsel(p, ax, ay, bx, by, r) {
+    var dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy);
+    p.moveTo(ax + r, ay); p.arc(ax, ay, r, 0, 2 * Math.PI);
+    if (!(d > 0)) return;
+    var nx = -dy / d * r, ny = dx / d * r, q = [ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny], f = 0;
+    for (var i = 0; i < 8; i += 2) f += q[i] * q[(i + 3) % 8] - q[(i + 2) % 8] * q[i + 1];
+    if (f < 0) q = [q[6], q[7], q[4], q[5], q[2], q[3], q[0], q[1]];
+    p.moveTo(bx + r, by); p.arc(bx, by, r, 0, 2 * Math.PI);
+    p.moveTo(q[0], q[1]); p.lineTo(q[2], q[3]); p.lineTo(q[4], q[5]); p.lineTo(q[6], q[7]); p.closePath();
+  }
+  // Grund in einer Form (Pfad, Pixel ab Bildmitte) und Rahmen
+  function grundIn(p, x0, y0, x1, y1) {
+    cb.save();
+    cb.clip(p, "nonzero");
+    grundMalen(cb, cam, { x0: x0, y0: y0, x1: x1, y1: y1 });
+    cb.restore();
+  }
+  // Pixel-Radierer sofort sichtbar: die Spur des Radierers (Kapsel a-b, Radius E) wird im selben Ereignis zu Grund.
+  // Die neue Geometrie der Teile (runde Enden) zieht die Reparatur nach kurzer Ruhe oder am Zugende nach.
+  var NACHZUG_RUHE_MS = 150;
+  function spurFreimachen(ax, ay, bx, by, E) {
+    var r = E + 1, p = new Path2D();
+    kapsel(p, ax, ay, bx, by, r);
+    grundIn(p, Math.min(ax, bx) - r, Math.min(ay, by) - r, Math.max(ax, bx) + r, Math.max(ay, by) + r);
+    clearTimeout(radier.ruhe);
+    radier.ruhe = setTimeout(function () { if (radier && radier.nachzug) { nachzugStarten(radier.nachzug); radier.nachzug = null; } }, NACHZUG_RUHE_MS);
+  }
+  function nachzugStarten(liste) { liste.forEach(function (s) { reparieren(s.x0, s.y0, s.x1, s.y1); }); }
+  // Objekt-Radierer sofort sichtbar: der getroffene Strich wird im selben Ereignis zu Grund, als eine breite Linie
+  // durch seine Kreise (so breit wie sein dickster Kreis samt Kantenglaettung); was darunter lag und die Punkte des
+  // Hintergrunds holt die Reparatur in Bloecken nach.
+  function ausblenden(st, l) {
+    if (l.gross) { reparieren(-Infinity, -Infinity, Infinity, Infinity); return; }
+    var t = teileVon(st, l), k = t.k, R = 0, i;
+    if (!k.length) { reparieren(l.x0 - 2, l.y0 - 2, l.x1 + 2, l.y1 + 2); return; }
+    for (i = 2; i < k.length; i += 3) if (k[i] > R) R = k[i];
+    R += 2;
+    cb.save();
+    cb.beginPath(); cb.moveTo(k[0], k[1]);
+    for (i = 0; i < k.length; i += 3) { cb.lineTo(k[i], k[i + 1]); reparieren(k[i] - R, k[i + 1] - R, k[i] + R, k[i + 1] + R); }
+    if (k.length === 3) cb.lineTo(k[0] + 0.01, k[1]);
+    cb.lineWidth = 2 * R; cb.lineCap = "round"; cb.lineJoin = "round"; cb.strokeStyle = HINTERGRUND; cb.stroke();
+    cb.restore();
+    for (i = 0; i < t.v.length; i++) {   // Vierecke ohne eigenen Kreis sicher mit erfassen
+      var q = t.v[i], x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (var j = 0; j < q.length; j += 2) { if (q[j] < x0) x0 = q[j]; if (q[j] > x1) x1 = q[j]; if (q[j + 1] < y0) y0 = q[j + 1]; if (q[j + 1] > y1) y1 = q[j + 1]; }
+      reparieren(x0 - 2, y0 - 2, x1 + 2, y1 + 2);
+    }
+  }
+  // das scharfe Bild fuer Kamerafluege einmal am Ende des Radierzugs nachziehen statt in jedem Frame
+  function scharfNachziehen() {
+    if (!scharf) return;
+    if (scharf.canvas.width === basis.width && scharf.canvas.height === basis.height && M.gleich(scharf.cam, cam)) {
+      scharf.ctx.save(); scharf.ctx.setTransform(1, 0, 0, 1, 0, 0); scharf.ctx.drawImage(basis, 0, 0); scharf.ctx.restore();
+      scharf.stand = stricheStand;
+    } else scharf = null;
   }
   function radierEnde() {
-    if (radier.weg.length || radier.neu.size) {
-      var neu = []; radier.neu.forEach(function (st) { neu.push(st); });
-      rueck.push(neu.length ? { art: "tausch", weg: radier.weg, neu: neu } : { art: "radiert", liste: radier.weg });
-      vor.length = 0; nachInhaltsAenderung();
-    }
+    var r = radier;
     radier = null;
+    clearTimeout(r.ruhe);
+    if (r.nachzug) nachzugStarten(r.nachzug);
+    leeren(cl);
+    if (!repLaeuft) scharfNachziehen();
+    if (r.weg.length || r.neu.size) {
+      var neu = []; r.neu.forEach(function (st) { neu.push(st); });
+      rueck.push(neu.length ? { art: "tausch", weg: r.weg, neu: neu } : { art: "radiert", liste: r.weg });
+      vor.length = 0; knoepfe();
+      if (!$("objekte").hidden) objekteFuellen();
+    }
   }
-  function radierArtSetzen(pixel) {
+  function radierArtSetzen(pixel, melden) {
     radierPixel = pixel; schreibenLokal("zeichnen-radierart", pixel ? "pixel" : "objekt");
+    radierArtZeigen();
+    if (!melden) return;
     zeigeMeldung("Radierer: " + (pixel ? "Pixel" : "ganze Striche"), null);
     setTimeout(function () { meldungZu(); }, 1800);
   }
-  function radierModusSetzen(an) { radierModus = an; $("radierer").setAttribute("aria-pressed", String(an)); vorschau.classList.toggle("radiert", an); }
+  // Umschalter direkt am Radierer (Tim, 13.12.2026: "direkt am Radierer die Umschaltmöglichkeit zwischen Pixel oder
+  // Objekt"): sichtbar, solange der Radierer an ist, auch wenn ihn die Stift-Seitentaste einschaltet.
+  function radierArtZeigen() {
+    $("radierobjekt").setAttribute("aria-checked", String(!radierPixel));
+    $("radierpixel").setAttribute("aria-checked", String(radierPixel));
+    var pop = $("radierart");
+    pop.hidden = !radierModus;
+    if (radierModus) unter(pop, $("radierer"));
+  }
+  function radierModusSetzen(an) {
+    radierModus = an; $("radierer").setAttribute("aria-pressed", String(an)); vorschau.classList.toggle("radiert", an);
+    radierArtZeigen();
+  }
   $("radierer").addEventListener("click", function () { radierModusSetzen(!radierModus); });
+  $("radierobjekt").addEventListener("click", function () { radierArtSetzen(false); });
+  $("radierpixel").addEventListener("click", function () { radierArtSetzen(true); });
 
   // ---- Rueckgaengig ----------------------------------------------------------------
   function nachInhaltsAenderung() {
@@ -847,17 +1098,46 @@
     var t = document.createElement("div"); t.className = "trenner"; p.appendChild(t);
     BREITEN.forEach(function (w, i) {
       var b = document.createElement("button"); b.type = "button"; b.className = "wahl"; b.setAttribute("role", "menuitemradio");
-      b.setAttribute("aria-label", ["Dünn", "Mittel", "Breit"][i]); b.setAttribute("aria-checked", String(einst.breite === i));
-      var s = document.createElement("span"); s.className = "linie"; s.style.height = Math.max(2, Math.round(w)) + "px"; b.appendChild(s);
-      b.addEventListener("click", function () { einst.breite = i; einstGeaendert(); });
-      p.appendChild(b);
+      p.appendChild(breiteWahl(w, i));
     });
   }
-  function einstGeaendert() { schreibenLokal("zeichnen-einstellung", einst); $("farbpunkt").style.background = einst.farbe; paletteBauen(); }
+  function breiteWahl(w, i, danach) {
+    var b = document.createElement("button"); b.type = "button"; b.className = "wahl"; b.setAttribute("role", "menuitemradio");
+    b.setAttribute("aria-label", BREITEN_NAMEN[i]); b.setAttribute("aria-checked", String(einst.stufe === i));
+    var s = document.createElement("span"); s.className = "linie"; s.style.height = Math.max(2, Math.round(w)) + "px"; b.appendChild(s);
+    b.addEventListener("click", function () { einst.stufe = i; einst.breite = Math.min(2, [0, 1, 1, 2, 2][i]); einstGeaendert(); if (danach) danach(); });
+    return b;
+  }
+  function breitenBauen() {
+    var p = $("breiten"); p.textContent = "";
+    BREITEN.forEach(function (w, i) { p.appendChild(breiteWahl(w, i, breitenZu)); });
+  }
+  function breiteZeigen() { $("breitelinie").style.strokeWidth = String([1.2, 2.2, 3.4, 4.8, 7][einst.stufe]); }
+  function einstGeaendert() {
+    schreibenLokal("zeichnen-einstellung", einst); $("farbpunkt").style.background = einst.farbe; paletteBauen(); breitenBauen(); breiteZeigen();
+    if (radier) ringMalen(radier.lx, radier.ly);
+  }
+  // Popup direkt unter seinem Knopf
+  function unter(pop, knopf) {
+    var r = knopf.getBoundingClientRect(), b = pop.offsetWidth || 0;
+    pop.style.left = Math.max(8, Math.min(window.innerWidth - b - 8, r.left + r.width / 2 - b / 2)) + "px";
+  }
+  function breitenZu() { $("breiten").hidden = true; $("breite").setAttribute("aria-expanded", "false"); }
+  $("breite").addEventListener("click", function () {
+    var auf = $("breiten").hidden;
+    if (auf) { paletteZu(); menueZu(); objekteZu(); uebersichtZu(); breitenBauen(); $("breiten").hidden = false; unter($("breiten"), $("breite")); } else breitenZu();
+    $("breite").setAttribute("aria-expanded", String(auf));
+  });
+  an(document, "pointerdown", function (e) {
+    if (!$("breiten").hidden && !$("breiten").contains(e.target) && !$("breite").contains(e.target)) {
+      breitenZu();
+      if (e.target === vorschau) { e.stopPropagation(); e.preventDefault(); }   // Tipp zum Schliessen malt keinen Punkt
+    }
+  }, true);
   function paletteZu() { $("palette").hidden = true; $("farbe").setAttribute("aria-expanded", "false"); }
   $("farbe").addEventListener("click", function () {
     var auf = $("palette").hidden;
-    if (auf) { paletteBauen(); $("palette").hidden = false; objekteZu(); uebersichtZu(); } else paletteZu();
+    if (auf) { breitenZu(); paletteBauen(); $("palette").hidden = false; objekteZu(); uebersichtZu(); } else paletteZu();
     $("farbe").setAttribute("aria-expanded", String(auf));
   });
   an(document, "pointerdown", function (e) {
@@ -871,7 +1151,7 @@
   var MENUE = [
     ["Farbe und Breite", function () { $("farbe").click(); }],
     ["Radierer", function () { radierModusSetzen(!radierModus); }, function () { return radierModus; }],
-    ["Pixel-Radierer", function () { radierArtSetzen(!radierPixel); }, function () { return radierPixel; }],
+    ["Pixel-Radierer", function () { radierArtSetzen(!radierPixel, true); }, function () { return radierPixel; }],
     ["Rückgängig", rueckgaengig, function () { return !rueck.length; }, "dis"],
     ["Wiederholen", wiederholen, function () { return !vor.length; }, "dis"],
     ["Alles zeigen", allesZeigen, function () { return !striche.size; }, "dis"],
@@ -1184,9 +1464,11 @@
   function flugAbbrechen() { if (flugAktiv) { flugAktiv = null; $("zoom").classList.remove("rein", "raus"); kameraGeaendert(); } }
 
   // ---- Start -----------------------------------------------------------------------
-  an(window, "resize", groesse);
+  an(window, "resize", function () { groesse(); radierArtZeigen(); if (!$("breiten").hidden) unter($("breiten"), $("breite")); });
   einstGeaendert();
   paletteZu();
+  breiteZeigen();
+  radierArtZeigen();
   knoepfe();
   groesse();
   laden();
@@ -1205,6 +1487,16 @@
       ops.forEach(function (op) { if (op.op === "strich") { var st = strichAusDaten(op.s); striche.set(st.id, st); } aendern(op); });
       stricheGeaendert(); zeichneBasis();
     },
+    // Abweichung des sichtbaren Bildes von einem frisch ganz gemalten (Anteil Pixel), fuer Teil-Neumalen-Tests
+    bildAbweichung: function () {
+      var w = basis.width, h = basis.height, a = cb.getImageData(0, 0, w, h).data;
+      var c = leinwand(), x = c.ctx;
+      grundMalen(x, cam); striche.forEach(function (st) { strichMalen(x, cam, W, H, st); });
+      var b = x.getImageData(0, 0, w, h).data, n = 0;
+      for (var i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) > 24 || Math.abs(a[i + 1] - b[i + 1]) > 24 || Math.abs(a[i + 2] - b[i + 2]) > 24) n++;
+      return n / (w * h);
+    },
+    nachzugOffen: function () { return rep.k.size + (rep.alles ? 1 : 0); },
     fliegt: function () { return !!flugAktiv; },
     zoome: function (f, px, py) { M.zoome(cam, f, px || 0, py || 0); kameraGeaendert(); },
     ansicht: function () { return M.ansicht(cam, rahmen(), W, H, VORSCHAU_PX / 2 + 10).map(function (e) { return { id: e.id, x: e.x, y: e.y, gr: e.gr, drin: e.drin, klein: e.klein }; }); },
