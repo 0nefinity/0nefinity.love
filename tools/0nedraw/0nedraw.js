@@ -569,8 +569,8 @@
   // Echtzeit (Tim, 13.12.2026: "soll eigentlich immer so, bald man eine Linie berührt, die dann halt auch weg macht"):
   // die Bildlage jedes Strichs (Rahmen in Pixeln, bei Bedarf seine Bausteine: Kreise und Vierecke) wird je Kamerastand
   // einmal gerechnet und gemerkt. Je Bewegung bleiben so Rahmenvergleiche; nur Striche, deren Rahmen die Radierspur
-  // beruehrt, werden genau geprueft. Neu gemalt wird nur ein Bereich aus Kacheln (KACHEL px), und darin von jedem
-  // Strich nur die Bausteine, die eine dieser Kacheln beruehren.
+  // beruehrt, werden genau geprueft. Was wegfaellt, wird im selben Ereignis zu Grund (ausblenden, spurFreimachen);
+  // das genaue Bild darunter holt die Reparatur in Bloecken nach, von jedem Strich nur die Bausteine im Block.
   var lage = new WeakMap(), lageStand = "";
   function lageAuffrischen() {
     var stand = kamStand + ":" + W + ":" + H;
@@ -597,75 +597,75 @@
     return l.teile;
   }
 
-  // ---- Bereich aus Kacheln ----
-  var KACHEL = 16;
-  function bereichNeu() { return { k: new Set(), x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, alles: false }; }
-  function kachel(ix, iy) { return (ix + 8192) * 16384 + iy + 8192; }
-  function bereichDazu(b, x0, y0, x1, y1) {
-    if (!(isFinite(x0) && isFinite(y0) && isFinite(x1) && isFinite(y1))) { b.alles = true; return; }
-    x0 = Math.max(x0, -W / 2 - 2); y0 = Math.max(y0, -H / 2 - 2); x1 = Math.min(x1, W / 2 + 2); y1 = Math.min(y1, H / 2 + 2);
-    if (x1 < x0 || y1 < y0) return;
-    var ix0 = Math.floor(x0 / KACHEL), ix1 = Math.floor(x1 / KACHEL), iy0 = Math.floor(y0 / KACHEL), iy1 = Math.floor(y1 / KACHEL);
-    for (var ix = ix0; ix <= ix1; ix++) for (var iy = iy0; iy <= iy1; iy++) b.k.add(kachel(ix, iy));
-    b.x0 = Math.min(b.x0, ix0 * KACHEL); b.y0 = Math.min(b.y0, iy0 * KACHEL); b.x1 = Math.max(b.x1, (ix1 + 1) * KACHEL); b.y1 = Math.max(b.y1, (iy1 + 1) * KACHEL);
-  }
-  function bereichTrifft(b, x0, y0, x1, y1) {
-    var ix0 = Math.floor(x0 / KACHEL), ix1 = Math.floor(x1 / KACHEL), iy0 = Math.floor(y0 / KACHEL), iy1 = Math.floor(y1 / KACHEL);
-    for (var ix = ix0; ix <= ix1; ix++) for (var iy = iy0; iy <= iy1; iy++) if (b.k.has(kachel(ix, iy))) return true;
-    return false;
-  }
-  // Was ein weggenommener Strich bedeckte: seine Bausteine samt Kantenglaettung
-  function strichBereich(b, st, l) {
-    if (l.gross) { b.alles = true; return; }
-    var t = teileVon(st, l), k = t.k, i, j;
-    for (i = 0; i < k.length; i += 3) bereichDazu(b, k[i] - k[i + 2] - 2, k[i + 1] - k[i + 2] - 2, k[i] + k[i + 2] + 2, k[i + 1] + k[i + 2] + 2);
-    for (i = 0; i < t.v.length; i++) {
-      var q = t.v[i], x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (j = 0; j < q.length; j += 2) { if (q[j] < x0) x0 = q[j]; if (q[j] > x1) x1 = q[j]; if (q[j + 1] < y0) y0 = q[j + 1]; if (q[j + 1] > y1) y1 = q[j + 1]; }
-      bereichDazu(b, x0 - 2, y0 - 2, x1 + 2, y1 + 2);
+  // ---- Reparatur in Bloecken ----
+  // Was neu gemalt werden muss, liegt als Menge von Bloecken (BLOCK Geraetepixel, an ganzen Pixeln ausgerichtet, damit
+  // an den Blockkanten keine Kantenglaettung Reste stehen laesst). Jeder Block wird fuer sich vollstaendig aus dem
+  // Modell gemalt (Grund, dann jeder Strich, der ihn beruehrt, mit den Bausteinen in ihm) und ist danach exakt.
+  // Je Frame hoechstens REP_BUDGET_MS, also nie ein langer Frame, egal wie viel nachzuholen ist.
+  var BLOCK = 96, REP_BUDGET_MS = 5;
+  var rep = { k: new Set(), alles: false, stand: -1 }, repLaeuft = false;
+  function blockSchluessel(ix, iy) { return (ix + 8192) * 16384 + iy + 8192; }
+  function reparieren(x0, y0, x1, y1) {   // Rechteck in Pixeln ab Bildmitte
+    if (rep.stand !== kamStand) { rep.k.clear(); rep.alles = false; rep.stand = kamStand; }
+    if (!(isFinite(x0) && isFinite(y0) && isFinite(x1) && isFinite(y1))) rep.alles = true;
+    else {
+      var d0x = Math.max(0, (x0 + W / 2) * DPR), d0y = Math.max(0, (y0 + H / 2) * DPR);
+      var d1x = Math.min(basis.width - 1, (x1 + W / 2) * DPR), d1y = Math.min(basis.height - 1, (y1 + H / 2) * DPR);
+      if (d1x < d0x || d1y < d0y) return;
+      for (var ix = Math.floor(d0x / BLOCK); ix <= Math.floor(d1x / BLOCK); ix++)
+        for (var iy = Math.floor(d0y / BLOCK); iy <= Math.floor(d1y / BLOCK); iy++) rep.k.add(blockSchluessel(ix, iy));
     }
+    if (!repLaeuft) { repLaeuft = true; requestAnimationFrame(reparaturHappen); }
   }
-  // Teilbild eines Strichs: nur die Bausteine, die den Bereich beruehren (gleiche Fuellregel wie das ganze Bild)
-  function teilPfad(t, b) {
+  // Bausteine eines Strichs, die das Rechteck beruehren (gleiche Fuellregel wie das ganze Bild)
+  function teilPfad(t, x0, y0, x1, y1) {
     var p = null, k = t.k, i, j;
     for (i = 0; i < k.length; i += 3) {
       var x = k[i], y = k[i + 1], r = k[i + 2];
-      if (!bereichTrifft(b, x - r - 1, y - r - 1, x + r + 1, y + r + 1)) continue;
+      if (x + r + 1 < x0 || x - r - 1 > x1 || y + r + 1 < y0 || y - r - 1 > y1) continue;
       p = p || new Path2D(); p.moveTo(x + r, y); p.arc(x, y, r, 0, 2 * Math.PI);
     }
     for (i = 0; i < t.v.length; i++) {
-      var q = t.v[i], x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (j = 0; j < q.length; j += 2) { if (q[j] < x0) x0 = q[j]; if (q[j] > x1) x1 = q[j]; if (q[j + 1] < y0) y0 = q[j + 1]; if (q[j + 1] > y1) y1 = q[j + 1]; }
-      if (!bereichTrifft(b, x0 - 1, y0 - 1, x1 + 1, y1 + 1)) continue;
+      var q = t.v[i], qx0 = Infinity, qy0 = Infinity, qx1 = -Infinity, qy1 = -Infinity;
+      for (j = 0; j < q.length; j += 2) { if (q[j] < qx0) qx0 = q[j]; if (q[j] > qx1) qx1 = q[j]; if (q[j + 1] < qy0) qy0 = q[j + 1]; if (q[j + 1] > qy1) qy1 = q[j + 1]; }
+      if (qx1 + 1 < x0 || qx0 - 1 > x1 || qy1 + 1 < y0 || qy0 - 1 > y1) continue;
       p = p || new Path2D(); p.moveTo(q[0], q[1]); for (j = 2; j < q.length; j += 2) p.lineTo(q[j], q[j + 1]); p.closePath();
     }
     return p;
   }
-  // Striche, die der Bereich braucht (Reihenfolge = Malreihenfolge)
-  function bereichStriche(b) {
-    var a = [];
+  function blockMalen(s) {
+    var ix = Math.floor(s / 16384) - 8192, iy = s % 16384 - 8192;
+    var dx = ix * BLOCK, dy = iy * BLOCK;
+    cb.save();
+    cb.setTransform(1, 0, 0, 1, 0, 0);
+    cb.beginPath(); cb.rect(dx, dy, BLOCK, BLOCK); cb.clip();
+    mitteSetzen(cb);
+    var x0 = dx / DPR - W / 2, y0 = dy / DPR - H / 2, x1 = x0 + BLOCK / DPR, y1 = y0 + BLOCK / DPR;
+    grundMalen(cb, cam, { x0: x0, y0: y0, x1: x1, y1: y1 });
     striche.forEach(function (st) {
       var l = lageVon(st);
-      if (beruehrt(l, b.x0, b.y0, b.x1, b.y1) && (l.gross || bereichTrifft(b, Math.max(l.x0, b.x0), Math.max(l.y0, b.y0), Math.min(l.x1, b.x1), Math.min(l.y1, b.y1)))) a.push(st);
-    });
-    return a;
-  }
-  function bereichMalen(b) {
-    if (b.alles) { zeichneBasis(); return; }
-    if (!b.k.size) return;
-    lageAuffrischen();
-    cb.save();
-    cb.beginPath();
-    b.k.forEach(function (s) { var ix = Math.floor(s / 16384) - 8192, iy = s % 16384 - 8192; cb.rect(ix * KACHEL, iy * KACHEL, KACHEL, KACHEL); });
-    cb.clip();
-    grundMalen(cb, cam, b);
-    bereichStriche(b).forEach(function (st) {
-      var l = lageVon(st);
+      if (!beruehrt(l, x0, y0, x1, y1)) return;
       if (l.gross) { strichMalen(cb, cam, W, H, st); return; }
-      var p = teilPfad(teileVon(st, l), b);
+      var p = teilPfad(teileVon(st, l), x0, y0, x1, y1);
       if (p) { cb.fillStyle = st.c; cb.fill(p, "nonzero"); }
     });
     cb.restore();
+  }
+  function reparaturHappen() {
+    var t0 = performance.now();
+    if (rep.stand !== kamStand) { rep.k.clear(); rep.alles = false; }   // neue Kamera: das ganze Bild wird ohnehin neu gemalt
+    if (rep.alles) { rep.alles = false; rep.k.clear(); zeichneBasis(); }
+    lageAuffrischen();
+    var it = rep.k.values();
+    while (performance.now() - t0 < REP_BUDGET_MS) {
+      var n = it.next();
+      if (n.done) break;
+      rep.k.delete(n.value);
+      blockMalen(n.value);
+    }
+    if (rep.k.size) { requestAnimationFrame(reparaturHappen); return; }
+    repLaeuft = false;
+    if (!radier) scharfNachziehen();
   }
 
   function radierStart(e) {
@@ -714,7 +714,7 @@
         if (!striche.has(st.id)) continue;
         var l = lageVon(st);
         if (!beruehrt(l, Math.min(ax, bx) - E, Math.min(ay, by) - E, Math.max(ax, bx) + E, Math.max(ay, by) + E)) continue;
-        if (trifft(st, l, ax, ay, bx, by, E)) { striche.delete(st.id); radier.weg.push(st); aendern({ op: "weg", id: st.id }); schadenMelden(st, l); weg = true; }
+        if (trifft(st, l, ax, ay, bx, by, E)) { striche.delete(st.id); radier.weg.push(st); aendern({ op: "weg", id: st.id }); ausblenden(st, l); weg = true; }
       }
       radier.lx = bx; radier.ly = by;
     }
@@ -739,8 +739,7 @@
         striche.set(t.id, t); radier.neu.set(t.id, t); aendern({ op: "strich", s: strichDaten(t) }); dazu.push(t);
       });
       var s = teilSchaden(st, lageVon(st), tr[1]);
-      radier.nachzug = radier.nachzug || bereichNeu();
-      bereichDazu(radier.nachzug, s.x0, s.y0, s.x1, s.y1);
+      (radier.nachzug = radier.nachzug || []).push(s);
       striche.delete(st.id); aendern({ op: "weg", id: st.id }); getroffen.add(st);
       if (radier.neu.has(st.id)) radier.neu.delete(st.id); else radier.weg.push(st);
     });
@@ -772,60 +771,56 @@
     cl.beginPath(); cl.arc(x, y, Math.max(radierRadius(), 1.5), 0, 2 * Math.PI);
     cl.lineWidth = 1; cl.strokeStyle = "rgba(214,214,214,.7)"; cl.stroke();
   }
+  // Kapsel a-b mit Radius r als Teilpfade; das Viereck laeuft gleichsinnig mit den Kreisen um, sonst loescht nonzero
+  // die Ueberlappung wieder aus
+  function kapsel(p, ax, ay, bx, by, r) {
+    var dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy);
+    p.moveTo(ax + r, ay); p.arc(ax, ay, r, 0, 2 * Math.PI);
+    if (!(d > 0)) return;
+    var nx = -dy / d * r, ny = dx / d * r, q = [ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny], f = 0;
+    for (var i = 0; i < 8; i += 2) f += q[i] * q[(i + 3) % 8] - q[(i + 2) % 8] * q[i + 1];
+    if (f < 0) q = [q[6], q[7], q[4], q[5], q[2], q[3], q[0], q[1]];
+    p.moveTo(bx + r, by); p.arc(bx, by, r, 0, 2 * Math.PI);
+    p.moveTo(q[0], q[1]); p.lineTo(q[2], q[3]); p.lineTo(q[4], q[5]); p.lineTo(q[6], q[7]); p.closePath();
+  }
+  // Grund in einer Form (Pfad, Pixel ab Bildmitte) und Rahmen
+  function grundIn(p, x0, y0, x1, y1) {
+    cb.save();
+    cb.clip(p, "nonzero");
+    grundMalen(cb, cam, { x0: x0, y0: y0, x1: x1, y1: y1 });
+    cb.restore();
+  }
   // Pixel-Radierer sofort sichtbar: die Spur des Radierers (Kapsel a-b, Radius E) wird im selben Ereignis zu Grund.
-  // Die neue Geometrie der Teile (runde Enden) zieht der Nachzug nach kurzer Ruhe oder am Zugende nach, in Happen.
+  // Die neue Geometrie der Teile (runde Enden) zieht die Reparatur nach kurzer Ruhe oder am Zugende nach.
   var NACHZUG_RUHE_MS = 150;
   function spurFreimachen(ax, ay, bx, by, E) {
-    var dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy), r = E + 1;
-    cb.save();
-    cb.beginPath();
-    cb.moveTo(ax + r, ay); cb.arc(ax, ay, r, 0, 2 * Math.PI);
-    if (d > 0) {
-      // Viereck gleichsinnig mit den Kreisen umlaufen, sonst loescht nonzero die Ueberlappung wieder aus
-      var nx = -dy / d * r, ny = dx / d * r, q = [ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny], f = 0;
-      for (var i = 0; i < 8; i += 2) f += q[i] * q[(i + 3) % 8] - q[(i + 2) % 8] * q[i + 1];
-      if (f < 0) q = [q[6], q[7], q[4], q[5], q[2], q[3], q[0], q[1]];
-      cb.moveTo(bx + r, by); cb.arc(bx, by, r, 0, 2 * Math.PI);
-      cb.moveTo(q[0], q[1]); cb.lineTo(q[2], q[3]); cb.lineTo(q[4], q[5]); cb.lineTo(q[6], q[7]); cb.closePath();
-    }
-    cb.clip("nonzero");
-    grundMalen(cb, cam, { x0: Math.min(ax, bx) - r, y0: Math.min(ay, by) - r, x1: Math.max(ax, bx) + r, y1: Math.max(ay, by) + r });
-    cb.restore();
+    var r = E + 1, p = new Path2D();
+    kapsel(p, ax, ay, bx, by, r);
+    grundIn(p, Math.min(ax, bx) - r, Math.min(ay, by) - r, Math.max(ax, bx) + r, Math.max(ay, by) + r);
     clearTimeout(radier.ruhe);
     radier.ruhe = setTimeout(function () { if (radier && radier.nachzug) { nachzugStarten(radier.nachzug); radier.nachzug = null; } }, NACHZUG_RUHE_MS);
   }
-  // Nachzug: erst die Bausteine aller betroffenen Striche rechnen (je Frame hoechstens NACH_BUDGET_MS), dann den
-  // Bereich in einem Zug malen. Bis dahin zeigt das Bild die freigemachte Spur; ein Kamerawechsel malt ohnehin alles neu.
-  var nachzuege = [], nachzugLaeuft = false;
-  function nachzugStarten(b) {
-    nachzuege.push({ b: b, stand: kamStand, liste: null, i: 0 });
-    if (!nachzugLaeuft) { nachzugLaeuft = true; requestAnimationFrame(nachzugHappen); }
-  }
-  function nachzugHappen() {
-    var t0 = performance.now();
-    lageAuffrischen();
-    while (nachzuege.length && performance.now() - t0 < NACH_BUDGET_MS) {
-      var n = nachzuege[0];
-      if (n.stand !== kamStand) { nachzuege.shift(); continue; }
-      if (!n.liste) n.liste = bereichStriche(n.b);
-      while (n.i < n.liste.length && performance.now() - t0 < NACH_BUDGET_MS) { var st = n.liste[n.i++]; if (striche.has(st.id)) { var l = lageVon(st); if (!l.gross) teileVon(st, l); } }
-      if (n.i < n.liste.length) break;
-      nachzuege.shift();
-      bereichMalen(n.b);
-      if (!nachzuege.length && !radier) scharfNachziehen();
+  function nachzugStarten(liste) { liste.forEach(function (s) { reparieren(s.x0, s.y0, s.x1, s.y1); }); }
+  // Objekt-Radierer sofort sichtbar: der getroffene Strich wird im selben Ereignis zu Grund, als eine breite Linie
+  // durch seine Kreise (so breit wie sein dickster Kreis samt Kantenglaettung); was darunter lag und die Punkte des
+  // Hintergrunds holt die Reparatur in Bloecken nach.
+  function ausblenden(st, l) {
+    if (l.gross) { reparieren(-Infinity, -Infinity, Infinity, Infinity); return; }
+    var t = teileVon(st, l), k = t.k, R = 0, i;
+    if (!k.length) { reparieren(l.x0 - 2, l.y0 - 2, l.x1 + 2, l.y1 + 2); return; }
+    for (i = 2; i < k.length; i += 3) if (k[i] > R) R = k[i];
+    R += 2;
+    cb.save();
+    cb.beginPath(); cb.moveTo(k[0], k[1]);
+    for (i = 0; i < k.length; i += 3) { cb.lineTo(k[i], k[i + 1]); reparieren(k[i] - R, k[i + 1] - R, k[i] + R, k[i + 1] + R); }
+    if (k.length === 3) cb.lineTo(k[0] + 0.01, k[1]);
+    cb.lineWidth = 2 * R; cb.lineCap = "round"; cb.lineJoin = "round"; cb.strokeStyle = HINTERGRUND; cb.stroke();
+    cb.restore();
+    for (i = 0; i < t.v.length; i++) {   // Vierecke ohne eigenen Kreis sicher mit erfassen
+      var q = t.v[i], x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (var j = 0; j < q.length; j += 2) { if (q[j] < x0) x0 = q[j]; if (q[j] > x1) x1 = q[j]; if (q[j + 1] < y0) y0 = q[j + 1]; if (q[j + 1] > y1) y1 = q[j + 1]; }
+      reparieren(x0 - 2, y0 - 2, x1 + 2, y1 + 2);
     }
-    if (nachzuege.length) requestAnimationFrame(nachzugHappen); else nachzugLaeuft = false;
-  }
-  var schaden = null, schadenGeplant = false;
-  function schadenMelden(st, l) {
-    schaden = schaden || bereichNeu();
-    strichBereich(schaden, st, l);
-    if (!schadenGeplant) { schadenGeplant = true; requestAnimationFrame(function () { schadenGeplant = false; schadenMalen(); }); }
-  }
-  function schadenMalen() {
-    var s = schaden; if (!s) return;
-    schaden = null;
-    bereichMalen(s);
   }
   // das scharfe Bild fuer Kamerafluege einmal am Ende des Radierzugs nachziehen statt in jedem Frame
   function scharfNachziehen() {
@@ -841,8 +836,7 @@
     clearTimeout(r.ruhe);
     if (r.nachzug) nachzugStarten(r.nachzug);
     leeren(cl);
-    schadenMalen();
-    if (!nachzuege.length) scharfNachziehen();
+    if (!repLaeuft) scharfNachziehen();
     if (r.weg.length || r.neu.size) {
       var neu = []; r.neu.forEach(function (st) { neu.push(st); });
       rueck.push(neu.length ? { art: "tausch", weg: r.weg, neu: neu } : { art: "radiert", liste: r.weg });
@@ -1502,7 +1496,7 @@
       for (var i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) > 24 || Math.abs(a[i + 1] - b[i + 1]) > 24 || Math.abs(a[i + 2] - b[i + 2]) > 24) n++;
       return n / (w * h);
     },
-    nachzugOffen: function () { return nachzuege.length + (schaden ? 1 : 0); },
+    nachzugOffen: function () { return rep.k.size + (rep.alles ? 1 : 0); },
     fliegt: function () { return !!flugAktiv; },
     zoome: function (f, px, py) { M.zoome(cam, f, px || 0, py || 0); kameraGeaendert(); },
     ansicht: function () { return M.ansicht(cam, rahmen(), W, H, VORSCHAU_PX / 2 + 10).map(function (e) { return { id: e.id, x: e.x, y: e.y, gr: e.gr, drin: e.drin, klein: e.klein }; }); },
