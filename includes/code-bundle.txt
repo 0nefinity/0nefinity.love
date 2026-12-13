@@ -85431,14 +85431,16 @@ tools/0nedraw/0nedraw.js
     if (modus === "float" || modus === "bigint") { ctx.fillStyle = st.c; ctx.fill("nonzero"); }
     return modus;
   }
-  function gitterMalen(cb, cam) {
+  // feld (optional, Pixel ab Bildmitte): nur die Punkte darin, fuer Teil-Neumalen beim Radieren
+  function gitterMalen(cb, cam, feld) {
     var lagen = M.gitter(cam), hw = W / 2, hh = H / 2;
+    var fx0 = feld ? feld.x0 : -hw, fy0 = feld ? feld.y0 : -hh, fx1 = feld ? feld.x1 : hw, fy1 = feld ? feld.y1 : hh;
     for (var i = 0; i < lagen.length; i++) {
       var g = lagen[i], d = g.abstand, r = 0.9;
       cb.fillStyle = "rgba(255,255,255," + g.alpha.toFixed(3) + ")";
       cb.beginPath();
-      var x0 = g.x0 - Math.ceil((g.x0 + hw) / d) * d, y0 = g.y0 - Math.ceil((g.y0 + hh) / d) * d;
-      for (var y = y0; y <= hh + d; y += d) for (var x = x0; x <= hw + d; x += d) cb.rect(x - r, y - r, 2 * r, 2 * r);
+      var x0 = g.x0 - Math.ceil((g.x0 - fx0) / d) * d, y0 = g.y0 - Math.ceil((g.y0 - fy0) / d) * d;
+      for (var y = y0; y <= fy1 + d; y += d) for (var x = x0; x <= fx1 + d; x += d) cb.rect(x - r, y - r, 2 * r, 2 * r);
       cb.fill();
     }
   }
@@ -85453,9 +85455,9 @@ tools/0nedraw/0nedraw.js
     var x = c.getContext("2d", { alpha: false }); mitteSetzen(x);
     return { canvas: c, ctx: x, cam: null, stand: -1 };
   }
-  function grundMalen(ctx, c) {
+  function grundMalen(ctx, c, feld) {
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = HINTERGRUND; ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height); ctx.restore();
-    gitterMalen(ctx, c);
+    gitterMalen(ctx, c, feld);
   }
   function vollMalen() {
     var t0 = performance.now();
@@ -85805,9 +85807,10 @@ tools/0nedraw/0nedraw.js
   function radiert(e) { return radierModus || (e.pointerType === "pen" && ((e.buttons & 32) || (e.buttons & 2) || e.button === 5)); }
 
   // Echtzeit (Tim, 13.12.2026: "soll eigentlich immer so, bald man eine Linie berührt, die dann halt auch weg macht"):
-  // die Bildlage jedes Strichs (Rahmen in Pixeln, bei Bedarf seine Kreise) wird je Kamerastand einmal gerechnet und
-  // gemerkt. Je Bewegung bleiben so Rahmenvergleiche; nur Striche, deren Rahmen die Radierspur beruehrt, werden genau
-  // geprueft. Getroffenes verschwindet im naechsten Frame, neu gemalt wird nur das Rechteck, in dem es lag.
+  // die Bildlage jedes Strichs (Rahmen in Pixeln, bei Bedarf seine Bausteine: Kreise und Vierecke) wird je Kamerastand
+  // einmal gerechnet und gemerkt. Je Bewegung bleiben so Rahmenvergleiche; nur Striche, deren Rahmen die Radierspur
+  // beruehrt, werden genau geprueft. Neu gemalt wird nur ein Bereich aus Kacheln (KACHEL px), und darin von jedem
+  // Strich nur die Bausteine, die eine dieser Kacheln beruehren.
   var lage = new WeakMap(), lageStand = "";
   function lageAuffrischen() {
     var stand = kamStand + ":" + W + ":" + H;
@@ -85817,27 +85820,102 @@ tools/0nedraw/0nedraw.js
     var l = lage.get(st);
     if (l) return l;
     var L = st.L, g = cam.s * Math.pow(2, cam.k - L), sx = M.bildX(cam, L, st.ax), sy = M.bildY(cam, L, st.ay), bb = st.bb, rm = st.rmax * g;
-    l = { x0: sx + bb[0] * g - rm, y0: sy + bb[1] * g - rm, x1: sx + bb[2] * g + rm, y1: sy + bb[3] * g + rm, kreise: null, gross: false, sx: sx, sy: sy, g: g, rm: rm };
+    l = { x0: sx + bb[0] * g - rm, y0: sy + bb[1] * g - rm, x1: sx + bb[2] * g + rm, y1: sy + bb[3] * g + rm, teile: null, gross: false, sx: sx, sy: sy, g: g, rm: rm };
     var weit = Math.max(Math.abs(l.x0), Math.abs(l.x1), Math.abs(l.y0), Math.abs(l.y1));
-    if (!isFinite(weit) || weit >= M.FLOAT_GRENZE) l = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity, kreise: null, gross: true };
+    if (!isFinite(weit) || weit >= M.FLOAT_GRENZE) l = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity, teile: null, gross: true };
     lage.set(st, l);
     return l;
   }
   function beruehrt(l, x0, y0, x1, y1) { return !(l.x1 < x0 || l.x0 > x1 || l.y1 < y0 || l.y0 > y1); }
+  // Bausteine eines Strichs im Bild: k = [x, y, r, ...] (Kreise in Zeichenreihenfolge), v = [[x0, y0, ...], ...] (Vierecke)
+  function teileVon(st, l) {
+    if (!l.teile) {
+      var k = [], v = [];
+      var modus = M.strichZeichnen(cam, W, H, st, { kreis: function (x, y, r) { k.push(x, y, r); }, poly: function (q) { v.push(q.slice()); } });
+      l.teile = modus === "float" ? { k: k, v: v } : { k: [], v: [] };
+    }
+    return l.teile;
+  }
+
+  // ---- Bereich aus Kacheln ----
+  var KACHEL = 16;
+  function bereichNeu() { return { k: new Set(), x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, alles: false }; }
+  function kachel(ix, iy) { return (ix + 8192) * 16384 + iy + 8192; }
+  function bereichDazu(b, x0, y0, x1, y1) {
+    if (!(isFinite(x0) && isFinite(y0) && isFinite(x1) && isFinite(y1))) { b.alles = true; return; }
+    x0 = Math.max(x0, -W / 2 - 2); y0 = Math.max(y0, -H / 2 - 2); x1 = Math.min(x1, W / 2 + 2); y1 = Math.min(y1, H / 2 + 2);
+    if (x1 < x0 || y1 < y0) return;
+    var ix0 = Math.floor(x0 / KACHEL), ix1 = Math.floor(x1 / KACHEL), iy0 = Math.floor(y0 / KACHEL), iy1 = Math.floor(y1 / KACHEL);
+    for (var ix = ix0; ix <= ix1; ix++) for (var iy = iy0; iy <= iy1; iy++) b.k.add(kachel(ix, iy));
+    b.x0 = Math.min(b.x0, ix0 * KACHEL); b.y0 = Math.min(b.y0, iy0 * KACHEL); b.x1 = Math.max(b.x1, (ix1 + 1) * KACHEL); b.y1 = Math.max(b.y1, (iy1 + 1) * KACHEL);
+  }
+  function bereichTrifft(b, x0, y0, x1, y1) {
+    var ix0 = Math.floor(x0 / KACHEL), ix1 = Math.floor(x1 / KACHEL), iy0 = Math.floor(y0 / KACHEL), iy1 = Math.floor(y1 / KACHEL);
+    for (var ix = ix0; ix <= ix1; ix++) for (var iy = iy0; iy <= iy1; iy++) if (b.k.has(kachel(ix, iy))) return true;
+    return false;
+  }
+  // Was ein weggenommener Strich bedeckte: seine Bausteine samt Kantenglaettung
+  function strichBereich(b, st, l) {
+    if (l.gross) { b.alles = true; return; }
+    var t = teileVon(st, l), k = t.k, i, j;
+    for (i = 0; i < k.length; i += 3) bereichDazu(b, k[i] - k[i + 2] - 2, k[i + 1] - k[i + 2] - 2, k[i] + k[i + 2] + 2, k[i + 1] + k[i + 2] + 2);
+    for (i = 0; i < t.v.length; i++) {
+      var q = t.v[i], x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (j = 0; j < q.length; j += 2) { if (q[j] < x0) x0 = q[j]; if (q[j] > x1) x1 = q[j]; if (q[j + 1] < y0) y0 = q[j + 1]; if (q[j + 1] > y1) y1 = q[j + 1]; }
+      bereichDazu(b, x0 - 2, y0 - 2, x1 + 2, y1 + 2);
+    }
+  }
+  // Teilbild eines Strichs: nur die Bausteine, die den Bereich beruehren (gleiche Fuellregel wie das ganze Bild)
+  function teilPfad(t, b) {
+    var p = null, k = t.k, i, j;
+    for (i = 0; i < k.length; i += 3) {
+      var x = k[i], y = k[i + 1], r = k[i + 2];
+      if (!bereichTrifft(b, x - r - 1, y - r - 1, x + r + 1, y + r + 1)) continue;
+      p = p || new Path2D(); p.moveTo(x + r, y); p.arc(x, y, r, 0, 2 * Math.PI);
+    }
+    for (i = 0; i < t.v.length; i++) {
+      var q = t.v[i], x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (j = 0; j < q.length; j += 2) { if (q[j] < x0) x0 = q[j]; if (q[j] > x1) x1 = q[j]; if (q[j + 1] < y0) y0 = q[j + 1]; if (q[j + 1] > y1) y1 = q[j + 1]; }
+      if (!bereichTrifft(b, x0 - 1, y0 - 1, x1 + 1, y1 + 1)) continue;
+      p = p || new Path2D(); p.moveTo(q[0], q[1]); for (j = 2; j < q.length; j += 2) p.lineTo(q[j], q[j + 1]); p.closePath();
+    }
+    return p;
+  }
+  // Striche, die der Bereich braucht (Reihenfolge = Malreihenfolge)
+  function bereichStriche(b) {
+    var a = [];
+    striche.forEach(function (st) {
+      var l = lageVon(st);
+      if (beruehrt(l, b.x0, b.y0, b.x1, b.y1) && (l.gross || bereichTrifft(b, Math.max(l.x0, b.x0), Math.max(l.y0, b.y0), Math.min(l.x1, b.x1), Math.min(l.y1, b.y1)))) a.push(st);
+    });
+    return a;
+  }
+  function bereichMalen(b) {
+    if (b.alles) { zeichneBasis(); return; }
+    if (!b.k.size) return;
+    lageAuffrischen();
+    cb.save();
+    cb.beginPath();
+    b.k.forEach(function (s) { var ix = Math.floor(s / 16384) - 8192, iy = s % 16384 - 8192; cb.rect(ix * KACHEL, iy * KACHEL, KACHEL, KACHEL); });
+    cb.clip();
+    grundMalen(cb, cam, b);
+    bereichStriche(b).forEach(function (st) {
+      var l = lageVon(st);
+      if (l.gross) { strichMalen(cb, cam, W, H, st); return; }
+      var p = teilPfad(teileVon(st, l), b);
+      if (p) { cb.fillStyle = st.c; cb.fill(p, "nonzero"); }
+    });
+    cb.restore();
+  }
 
   function radierStart(e) {
     flugAbbrechen();
-    radier = { pid: e.pointerId, weg: [], neu: new Map(), lx: e.clientX - W / 2, ly: e.clientY - H / 2 };
+    radier = { pid: e.pointerId, weg: [], neu: new Map(), lx: e.clientX - W / 2, ly: e.clientY - H / 2, nachzug: null, ruhe: 0 };
     radierWeiter(e);
   }
   function trifft(st, l, x0, y0, x1, y1, E) {
     if (l.gross) return false;   // wie bisher nur im float-Bereich
-    if (!l.kreise) {
-      var k = [];
-      var modus = M.strichZeichnen(cam, W, H, st, { kreis: function (x, y, r) { k.push(x, y, r); }, poly: function () {} });
-      l.kreise = modus === "float" ? k : [];
-    }
-    var kreise = l.kreise;
+    var kreise = teileVon(st, l).k;
     for (var i = 0; i < kreise.length; i += 3) {
       var cx = kreise[i], cy = kreise[i + 1], r = kreise[i + 2] + E;
       if (abstand(cx, cy, x0, y0, x1, y1) <= r) return true;
@@ -85852,6 +85930,8 @@ tools/0nedraw/0nedraw.js
     var dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l)) : 0;
     return Math.hypot(px - ax - t * dx, py - ay - t * dy);
   }
+  // Schnelle Zuege: jede Bewegung wird als Strecke vom letzten Punkt aus geprueft (auch die zusammengefassten Zwischen-
+  // punkte des Browsers), also ohne Luecken, egal wie weit der Stift zwischen zwei Ereignissen springt.
   function radierWeiter(e) {
     var liste = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     if (!liste.length) liste = [e];
@@ -85868,13 +85948,13 @@ tools/0nedraw/0nedraw.js
     var weg = false;
     for (i = 0; i < pkt.length && kand.length; i += 2) {
       var ax = radier.lx, ay = radier.ly, bx = pkt[i], by = pkt[i + 1];
-      if (radierPixel) { var k2 = pixelSchritt(kand, ax, ay, bx, by, E); if (k2) { kand = k2; weg = true; } }
+      if (radierPixel) { var k2 = pixelSchritt(kand, ax, ay, bx, by, E); if (k2) { kand = k2; weg = true; spurFreimachen(ax, ay, bx, by, E); } }
       else for (var j = 0; j < kand.length; j++) {
         var st = kand[j];
         if (!striche.has(st.id)) continue;
         var l = lageVon(st);
         if (!beruehrt(l, Math.min(ax, bx) - E, Math.min(ay, by) - E, Math.max(ax, bx) + E, Math.max(ay, by) + E)) continue;
-        if (trifft(st, l, ax, ay, bx, by, E)) { striche.delete(st.id); radier.weg.push(st); aendern({ op: "weg", id: st.id }); schadenMelden(l); weg = true; }
+        if (trifft(st, l, ax, ay, bx, by, E)) { striche.delete(st.id); radier.weg.push(st); aendern({ op: "weg", id: st.id }); schadenMelden(st, l); weg = true; }
       }
       radier.lx = bx; radier.ly = by;
     }
@@ -85898,7 +85978,9 @@ tools/0nedraw/0nedraw.js
         t.id = neueId(); t.o = st.o; t.c = st.c; t.t = st.t;
         striche.set(t.id, t); radier.neu.set(t.id, t); aendern({ op: "strich", s: strichDaten(t) }); dazu.push(t);
       });
-      schadenMelden(teilSchaden(st, lageVon(st), tr[1]));
+      var s = teilSchaden(st, lageVon(st), tr[1]);
+      radier.nachzug = radier.nachzug || bereichNeu();
+      bereichDazu(radier.nachzug, s.x0, s.y0, s.x1, s.y1);
       striche.delete(st.id); aendern({ op: "weg", id: st.id }); getroffen.add(st);
       if (radier.neu.has(st.id)) radier.neu.delete(st.id); else radier.weg.push(st);
     });
@@ -85930,25 +86012,60 @@ tools/0nedraw/0nedraw.js
     cl.beginPath(); cl.arc(x, y, Math.max(radierRadius(), 1.5), 0, 2 * Math.PI);
     cl.lineWidth = 1; cl.strokeStyle = "rgba(214,214,214,.7)"; cl.stroke();
   }
+  // Pixel-Radierer sofort sichtbar: die Spur des Radierers (Kapsel a-b, Radius E) wird im selben Ereignis zu Grund.
+  // Die neue Geometrie der Teile (runde Enden) zieht der Nachzug nach kurzer Ruhe oder am Zugende nach, in Happen.
+  var NACHZUG_RUHE_MS = 150;
+  function spurFreimachen(ax, ay, bx, by, E) {
+    var dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy), r = E + 1;
+    cb.save();
+    cb.beginPath();
+    cb.moveTo(ax + r, ay); cb.arc(ax, ay, r, 0, 2 * Math.PI);
+    if (d > 0) {
+      // Viereck gleichsinnig mit den Kreisen umlaufen, sonst loescht nonzero die Ueberlappung wieder aus
+      var nx = -dy / d * r, ny = dx / d * r, q = [ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny], f = 0;
+      for (var i = 0; i < 8; i += 2) f += q[i] * q[(i + 3) % 8] - q[(i + 2) % 8] * q[i + 1];
+      if (f < 0) q = [q[6], q[7], q[4], q[5], q[2], q[3], q[0], q[1]];
+      cb.moveTo(bx + r, by); cb.arc(bx, by, r, 0, 2 * Math.PI);
+      cb.moveTo(q[0], q[1]); cb.lineTo(q[2], q[3]); cb.lineTo(q[4], q[5]); cb.lineTo(q[6], q[7]); cb.closePath();
+    }
+    cb.clip("nonzero");
+    grundMalen(cb, cam, { x0: Math.min(ax, bx) - r, y0: Math.min(ay, by) - r, x1: Math.max(ax, bx) + r, y1: Math.max(ay, by) + r });
+    cb.restore();
+    clearTimeout(radier.ruhe);
+    radier.ruhe = setTimeout(function () { if (radier && radier.nachzug) { nachzugStarten(radier.nachzug); radier.nachzug = null; } }, NACHZUG_RUHE_MS);
+  }
+  // Nachzug: erst die Bausteine aller betroffenen Striche rechnen (je Frame hoechstens NACH_BUDGET_MS), dann den
+  // Bereich in einem Zug malen. Bis dahin zeigt das Bild die freigemachte Spur; ein Kamerawechsel malt ohnehin alles neu.
+  var nachzuege = [], nachzugLaeuft = false;
+  function nachzugStarten(b) {
+    nachzuege.push({ b: b, stand: kamStand, liste: null, i: 0 });
+    if (!nachzugLaeuft) { nachzugLaeuft = true; requestAnimationFrame(nachzugHappen); }
+  }
+  function nachzugHappen() {
+    var t0 = performance.now();
+    lageAuffrischen();
+    while (nachzuege.length && performance.now() - t0 < NACH_BUDGET_MS) {
+      var n = nachzuege[0];
+      if (n.stand !== kamStand) { nachzuege.shift(); continue; }
+      if (!n.liste) n.liste = bereichStriche(n.b);
+      while (n.i < n.liste.length && performance.now() - t0 < NACH_BUDGET_MS) { var st = n.liste[n.i++]; if (striche.has(st.id)) { var l = lageVon(st); if (!l.gross) teileVon(st, l); } }
+      if (n.i < n.liste.length) break;
+      nachzuege.shift();
+      bereichMalen(n.b);
+      if (!nachzuege.length && !radier) scharfNachziehen();
+    }
+    if (nachzuege.length) requestAnimationFrame(nachzugHappen); else nachzugLaeuft = false;
+  }
   var schaden = null, schadenGeplant = false;
-  function schadenMelden(l) {
-    if (!schaden) schaden = { x0: l.x0, y0: l.y0, x1: l.x1, y1: l.y1 };
-    else { schaden.x0 = Math.min(schaden.x0, l.x0); schaden.y0 = Math.min(schaden.y0, l.y0); schaden.x1 = Math.max(schaden.x1, l.x1); schaden.y1 = Math.max(schaden.y1, l.y1); }
+  function schadenMelden(st, l) {
+    schaden = schaden || bereichNeu();
+    strichBereich(schaden, st, l);
     if (!schadenGeplant) { schadenGeplant = true; requestAnimationFrame(function () { schadenGeplant = false; schadenMalen(); }); }
   }
   function schadenMalen() {
     var s = schaden; if (!s) return;
     schaden = null;
-    if (!isFinite(s.x0) || !isFinite(s.y0) || !isFinite(s.x1) || !isFinite(s.y1)) { zeichneBasis(); return; }
-    lageAuffrischen();
-    var x0 = Math.max(-W / 2, Math.floor(s.x0) - 2), y0 = Math.max(-H / 2, Math.floor(s.y0) - 2);
-    var x1 = Math.min(W / 2, Math.ceil(s.x1) + 2), y1 = Math.min(H / 2, Math.ceil(s.y1) + 2);
-    if (x1 <= x0 || y1 <= y0) return;
-    cb.save();
-    cb.beginPath(); cb.rect(x0, y0, x1 - x0, y1 - y0); cb.clip();
-    grundMalen(cb, cam);
-    striche.forEach(function (st) { if (beruehrt(lageVon(st), x0, y0, x1, y1)) strichMalen(cb, cam, W, H, st); });
-    cb.restore();
+    bereichMalen(s);
   }
   // das scharfe Bild fuer Kamerafluege einmal am Ende des Radierzugs nachziehen statt in jedem Frame
   function scharfNachziehen() {
@@ -85961,9 +86078,11 @@ tools/0nedraw/0nedraw.js
   function radierEnde() {
     var r = radier;
     radier = null;
+    clearTimeout(r.ruhe);
+    if (r.nachzug) nachzugStarten(r.nachzug);
     leeren(cl);
     schadenMalen();
-    scharfNachziehen();
+    if (!nachzuege.length) scharfNachziehen();
     if (r.weg.length || r.neu.size) {
       var neu = []; r.neu.forEach(function (st) { neu.push(st); });
       rueck.push(neu.length ? { art: "tausch", weg: r.weg, neu: neu } : { art: "radiert", liste: r.weg });
@@ -86614,6 +86733,16 @@ tools/0nedraw/0nedraw.js
       ops.forEach(function (op) { if (op.op === "strich") { var st = strichAusDaten(op.s); striche.set(st.id, st); } aendern(op); });
       stricheGeaendert(); zeichneBasis();
     },
+    // Abweichung des sichtbaren Bildes von einem frisch ganz gemalten (Anteil Pixel), fuer Teil-Neumalen-Tests
+    bildAbweichung: function () {
+      var w = basis.width, h = basis.height, a = cb.getImageData(0, 0, w, h).data;
+      var c = leinwand(), x = c.ctx;
+      grundMalen(x, cam); striche.forEach(function (st) { strichMalen(x, cam, W, H, st); });
+      var b = x.getImageData(0, 0, w, h).data, n = 0;
+      for (var i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) > 24 || Math.abs(a[i + 1] - b[i + 1]) > 24 || Math.abs(a[i + 2] - b[i + 2]) > 24) n++;
+      return n / (w * h);
+    },
+    nachzugOffen: function () { return nachzuege.length + (schaden ? 1 : 0); },
     fliegt: function () { return !!flugAktiv; },
     zoome: function (f, px, py) { M.zoome(cam, f, px || 0, py || 0); kameraGeaendert(); },
     ansicht: function () { return M.ansicht(cam, rahmen(), W, H, VORSCHAU_PX / 2 + 10).map(function (e) { return { id: e.id, x: e.x, y: e.y, gr: e.gr, drin: e.drin, klein: e.klein }; }); },
