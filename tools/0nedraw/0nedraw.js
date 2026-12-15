@@ -76,8 +76,9 @@
   // ---- Oberflaeche (baut sich selbst, damit jede Seite exakt dieselbe bekommt) -------
   var ICON = {
     zurueck: '<path d="M15 5l-7 7 7 7"/>',
-    rueck: '<path d="M9 7L4 12l5 5"/><path d="M4 12h10a6 6 0 0 1 0 12h-1" transform="translate(0 -6)"/>',
-    vor: '<path d="M15 7l5 5-5 5"/><path d="M20 12H10a6 6 0 0 0 0 12h1" transform="translate(0 -6)"/>',
+    // Pfeile wie im Editor (tools/editor.js, LINES.undo/redo): gleiche Pfade, damit ueberall dasselbe Zeichen steht
+    rueck: '<path d="M9 15L4 10l5-5M4 10h10a5 5 0 0 1 0 10h-4"/>',
+    vor: '<path d="M15 15l5-5-5-5M20 10H10a5 5 0 0 0 0 10h4"/>',
     objekte: '<circle cx="7" cy="7" r="3"/><circle cx="17.5" cy="6.5" r="1.5"/><circle cx="16" cy="16" r="4.5"/><circle cx="6" cy="17.5" r="1"/>',
     liste: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".6"/><circle cx="4.5" cy="12" r=".6"/><circle cx="4.5" cy="18" r=".6"/>',
     zu: '<path d="M6 6l12 12M18 6L6 18"/>',
@@ -103,7 +104,7 @@
         '<button class="knopf" id="farbe" type="button" aria-label="Farbe und Breite" aria-expanded="false"><span class="farbpunkt" id="farbpunkt"></span></button>' +
         '<button class="knopf" id="breite" type="button" aria-label="Breite" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="breitelinie" d="M5 12h14"/></svg></button>' +
         '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' +
-        knopfHtml("radierer", "Radierer", "radierer", ' aria-pressed="false"') + knopfHtml("rueck", "Rückgängig", "rueck", " disabled") + knopfHtml("vor", "Wiederholen", "vor", " disabled") +
+        knopfHtml("radierer", "Radierer", "radierer", ' aria-pressed="false"') + knopfHtml("rueck", "Rückgängig", "rueck", ' disabled title="Rückgängig (Strg+Z)"') + knopfHtml("vor", "Wiederholen", "vor", ' disabled title="Wiederholen (Strg+Umschalt+Z)"') +
         knopfHtml("objekteknopf", "Objekte", "objekte", ' aria-expanded="false"') + knopfHtml("menueknopf", "Menü", "menue", ' aria-expanded="false" aria-haspopup="menu"') +
       "</div>" +
       '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
