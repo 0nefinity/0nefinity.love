@@ -99,3 +99,4 @@ html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
 .nulldraw .meldung button:active{background:#33333a}
 .nulldraw .mess{position:fixed;z-index:3;left:8px;bottom:calc(8px + env(safe-area-inset-bottom));padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.85);color:#9a9aa0;font:12px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums;pointer-events:none;white-space:pre}
 @media (prefers-reduced-motion:reduce){.nulldraw *{transition:none!important;animation:none!important}}
+.nulldraw .stiftlog{position:fixed;z-index:3;left:8px;top:calc(8px + env(safe-area-inset-top));max-width:calc(100vw - 16px);padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.85);color:#9a9aa0;font:11px/1.35 ui-monospace,monospace;pointer-events:none;white-space:pre;overflow:hidden}
