@@ -85359,6 +85359,9 @@ tools/0nedraw/0nedraw.js
     huelle.className = "nulldraw"; huelle.innerHTML = html;
     if (gast) { huelle.tabIndex = -1; document.documentElement.classList.add("nulldraw-gast"); }
     document.body.appendChild(huelle);
+    // Stift-Seitentaste gedrueckt: Browser oder Geraet (Samsung S Pen) starten sonst Kontextmenue, Textmarkierung oder Ziehen
+    // ausserhalb der Zeichenflaeche (Leiste, Huelle) und nehmen dem Zug die Taste weg.
+    ["contextmenu", "selectstart", "dragstart"].forEach(function (t) { huelle.addEventListener(t, function (e) { e.preventDefault(); }); });
     if (KONF.schliessen) $("zurueck").addEventListener("click", function () { KONF.schliessen(); });
     if (gast) huelle.focus({ preventScroll: true });
   }
@@ -85804,7 +85807,9 @@ tools/0nedraw/0nedraw.js
   // Der Radierer ist so breit wie der Stift (Tim, 13.12.2026: "Die Strichstärke des Radierers soll auch immer dem des
   // Stiftes entsprechen"): Radius = halbe Stiftbreite, getroffen ist, was diesen Kreis beruehrt.
   function radierRadius() { return BREITEN[einst.stufe] / 2; }
-  function radiert(e) { return radierModus || (e.pointerType === "pen" && ((e.buttons & 32) || (e.buttons & 2) || e.button === 5)); }
+  // Stift-Taste, wie Geraete sie melden: Barrel (buttons 2), zweite Stifttaste (4), Radierende (32, button 5)
+  function stiftTaste(e) { return e.pointerType === "pen" && !!((e.buttons & (2 | 4 | 32)) || e.button === 5); }
+  function radiert(e) { return radierModus || stiftTaste(e); }
 
   // Echtzeit (Tim, 13.12.2026: "soll eigentlich immer so, bald man eine Linie berührt, die dann halt auch weg macht"):
   // die Bildlage jedes Strichs (Rahmen in Pixeln, bei Bedarf seine Bausteine: Kreise und Vierecke) wird je Kamerastand
