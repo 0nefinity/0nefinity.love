@@ -13,9 +13,9 @@ function pruefe(ok, text, extra) { faelle++; if (!ok) { fehler++; console.error(
   p.on("console", (m) => { if (m.type() === "error" && !/setPointerCapture/.test(m.text())) errs.push(m.text()); });
   await p.goto(BASIS + "/0nedraw.html"); await p.waitForFunction(() => document.body.dataset.geladen === "1");
   const HELFER = (() => {
-    window.stift = (typ, id, x, y, buttons, druck) => {
+    window.stift = (typ, id, x, y, buttons, druck, taste) => {
       const el = document.getElementById("vorschau");
-      el.dispatchEvent(new PointerEvent(typ, { pointerId: 7, pointerType: "pen", isPrimary: true, clientX: x, clientY: y, buttons, button: typ === "pointermove" ? -1 : 0, pressure: druck || 0.5, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new PointerEvent(typ, { pointerId: 7, pointerType: "pen", isPrimary: true, clientX: x, clientY: y, buttons, button: taste !== undefined ? taste : typ === "pointermove" ? -1 : 0, pressure: druck || 0.5, bubbles: true, cancelable: true }));
     };
     window.zug = (pkt, buttons) => { pkt.forEach((q, i) => stift(i === 0 ? "pointerdown" : "pointermove", 7, q[0], q[1], buttons)); };
     window.hoch = (x, y) => stift("pointerup", 7, x, y, 0);
@@ -36,6 +36,19 @@ function pruefe(ok, text, extra) { faelle++; if (!ok) { fehler++; console.error(
   await zeichne(linie(300, 250, 300, 350, 10), 32);
   pruefe(await anzahl() === 0, "buttons&32 radiert ebenso");
   await p.click("#rueck");
+  // weitere Meldeweisen der Stifttaste: zweite Stifttaste (buttons&4), Taste zusammen mit Spitze (buttons 3 / 33)
+  for (const [bt, taste, name] of [[4, 0, "buttons&4"], [3, 0, "buttons 3 (Spitze + Taste)"], [33, 0, "buttons 33 (Spitze + Radierende)"]]) {
+    await p.evaluate(([b2, t2]) => { stift("pointerdown", 7, 300, 250, b2, 0.5, t2); for (let i = 1; i <= 10; i++) stift("pointermove", 7, 300, 250 + i * 10, b2); hoch(300, 350); }, [bt, taste]);
+    pruefe(await anzahl() === 0, "Stifttaste radiert: " + name);
+    await p.click("#rueck");
+  }
+  // ohne Taste (buttons 1) radiert nichts, Kontextmenue und Textmarkierung sind auch ausserhalb der Flaeche gesperrt
+  await zeichne(linie(300, 250, 300, 350, 10), 1);
+  pruefe(await anzahl() === 2, "ohne Taste zeichnet der Stift nur");
+  await p.click("#rueck");
+  const gesperrt = await p.evaluate(() => ["contextmenu", "selectstart", "dragstart"].map((t) => {
+    const ev = new Event(t, { bubbles: true, cancelable: true }); document.querySelector("#leiste").dispatchEvent(ev); return ev.defaultPrevented; }));
+  pruefe(gesperrt.every(Boolean), "Kontextmenue, Markieren und Ziehen sind in der Huelle gesperrt", gesperrt);
 
   // Pixel-Radierer
   const n0 = await punkte();
