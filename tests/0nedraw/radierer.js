@@ -80,6 +80,54 @@ function pruefe(ok, text, extra) { faelle++; if (!ok) { fehler++; console.error(
   pruefe(nach === vorher + 1, "Wechsel im Zug: eigener Strich bleibt, ein fremder faellt weg, danach neuer Strich (+2 -1)", [vorher, nach]);
   await p.click("#rueck"); await p.click("#rueck"); await p.click("#rueck");
   pruefe(await anzahl() === vorher, "drei Rueckgaengig-Schritte (Strich, Radieren, Strich) stellen den Ausgang her", [vorher, await anzahl()]);
+
+  // ---- weitere Wege der Seitentaste ------------------------------------------------------------------------------------
+  const B = await anzahl();
+  const ev = (el, typ, o) => p.evaluate(([e, t, oo]) => document.querySelector(e).dispatchEvent(new PointerEvent(t, Object.assign({ bubbles: true, cancelable: true, isPrimary: true }, oo))), [el, typ, o]);
+  const fl = async () => { await zeichne(linie(100, 300, 500, 300, 80), 1); };
+  // 1) Rechtsklick-Emulation: Stift meldet sich als Maus mit buttons 2 (Stift wurde auf diesem Geraet schon gesehen)
+  await fl();
+  await p.evaluate(() => {
+    const el = document.getElementById("vorschau");
+    const m = (t, x, y, bs, bt) => el.dispatchEvent(new PointerEvent(t, { pointerId: 9, pointerType: "mouse", isPrimary: true, clientX: x, clientY: y, buttons: bs, button: bt, bubbles: true, cancelable: true }));
+    m("pointerdown", 300, 250, 2, 2); for (let i = 1; i <= 10; i++) m("pointermove", 300, 250 + i * 10, 2, -1); m("pointerup", 300, 350, 0, 2);
+  });
+  pruefe(await anzahl() === B, "Stift als Maus mit buttons 2 (Rechtsklick-Emulation) radiert");
+  await p.click("#rueck");
+  // 2) nur contextmenu verraet die Taste: Zug beginnt ohne Taste, contextmenu kommt, weiter ohne buttons -> radiert
+  await p.evaluate(() => {
+    for (let i = 0; i <= 3; i++) stift(i ? "pointermove" : "pointerdown", 7, 300, 200 + i * 10, 1);
+    document.getElementById("vorschau").dispatchEvent(new PointerEvent("contextmenu", { pointerType: "pen", pointerId: 7, bubbles: true, cancelable: true }));
+    for (let i = 4; i <= 14; i++) stift("pointermove", 7, 300, 200 + i * 10, 1);
+    hoch(300, 340);
+  });
+  pruefe(await anzahl() === B + 1, "contextmenu waehrend der Stift aufliegt gilt als Taste (bis zum Abheben): der Anfang bleibt, die Linie faellt weg", [B, await anzahl()]);
+  await p.click("#rueck"); await p.click("#rueck");
+  await p.evaluate(() => { for (let i = 0; i <= 8; i++) stift(i ? "pointermove" : "pointerdown", 7, 100 + i * 5, 500, 1); hoch(140, 500); });
+  pruefe(await anzahl() === B + 2, "danach (neuer Zug) ohne Taste wieder Zeichnen: Haftung ist weg", await anzahl());
+  await p.click("#rueck");
+  // 3) native Huelle meldet die Taste: Nulldraw.aktiv().stiftTaste(true/false)
+  await p.evaluate(() => Nulldraw.aktiv().stiftTaste(true));
+  await zeichne(linie(300, 250, 300, 350, 10), 1);
+  pruefe(await anzahl() === B, "stiftTaste(true) von aussen: Stift radiert ohne buttons");
+  await p.click("#rueck");
+  await p.evaluate(() => Nulldraw.aktiv().stiftTaste(false));
+  await zeichne(linie(300, 250, 300, 350, 10), 1);
+  pruefe(await anzahl() === B + 2, "stiftTaste(false): Stift zeichnet wieder");
+  await p.click("#rueck");
+  // 4) pointercancel mitten im Strich und im Radierzug: nichts bleibt haengen, naechster Zug geht
+  await p.evaluate(() => { for (let i = 0; i <= 10; i++) stift(i ? "pointermove" : "pointerdown", 7, 100 + i * 10, 520, 1); stift("pointercancel", 7, 200, 520, 0); });
+  pruefe(await anzahl() === B + 2, "pointercancel nach genug Punkten behaelt den Strich", await anzahl());
+  await p.evaluate(() => { for (let i = 0; i <= 10; i++) stift(i ? "pointermove" : "pointerdown", 7, 300, 250 + i * 10, 2); stift("pointercancel", 7, 300, 350, 0); });
+  pruefe(await anzahl() === B + 1, "pointercancel im Radierzug beendet ihn sauber (Treffer bleibt weg)", await anzahl());
+  await zeichne(linie(100, 560, 300, 560, 20), 1);
+  pruefe(await anzahl() === B + 2, "nach pointercancel zeichnet der naechste Zug normal", await anzahl());
+  // 5) Diagnose ?stift=log
+  await p.goto(BASIS + "/0nedraw.html?stift=log"); await p.waitForFunction(() => document.body.dataset.geladen === "1"); await p.evaluate(HELFER);
+  await p.evaluate(() => { stift("pointerdown", 7, 300, 250, 33, 0.7, 5); stift("pointermove", 7, 300, 260, 33); stift("pointermove", 7, 300, 270, 32); hoch(300, 270); });
+  const log = await p.textContent(".stiftlog");
+  pruefe(/down pen b5 bs33 p0\.70/.test(log) && /bs32/.test(log) && /up pen/.test(log), "?stift=log zeigt pointerType, button, buttons, Druck", log);
+  pruefe(await p.locator(".stiftlog").evaluate((el) => getComputedStyle(el).pointerEvents) === "none", "Diagnoseanzeige faengt keine Eingabe");
   pruefe(errs.length === 0, "keine Konsolenfehler", errs);
   await b.close();
   console.log(faelle + " Pruefungen, " + fehler + " Fehler"); process.exit(fehler ? 1 : 0);
