@@ -24,6 +24,9 @@
                                         je { id, o, L, ax, ay, w, c, p, t, z } mit ax/ay als Text; objekte { id, kamera, t }), also
                                         als Cockpit-Protokoll ablegbar und per api wieder ladbar. Leere Zeichnung: { striche: [], objekte: [] }.
                                         png() und daten() warten, bis die Zeichnung geladen ist (nach 20 s: Fehler).
+     z.stiftTaste(an)                   fuer die native Huelle: Stift-Seitentaste gedrueckt (true) / losgelassen (false), wirkt wie
+                                        buttons=32 auf Stift (und Rechtsklick-Maus) bis false, hoechstens 2 min ohne neue Meldung
+     Adresse ...?stift=log              Diagnose: zeigt jedes Zeiger-/contextmenu-Ereignis mit pointerType, button, buttons, Druck
      Nulldraw.aktiv()                   laufende Instanz oder null (es laeuft hoechstens eine)
 
    Aufbau dieser Datei: Einstellungen, Oberflaeche, Zustand, Darstellung, Stift/Finger/Maus, Rueckgaengig, Speichern,
@@ -144,6 +147,18 @@
   var aktObjekt = null;                 // { id, kamStand, zuletzt }
   var geplant = false, flugAktiv = null;
   var messen = /[?&]mess\b/.test(location.search);
+  var stiftLogEl = null, stiftLogZeilen = [], stiftLogLetzt = "";
+  // Diagnose der Stift-Taste (Adresse ...?stift=log): zeigt jedes Zeiger-/contextmenu-Ereignis mit pointerType, button,
+  // buttons und Druck; Bewegungen nur, wenn sich button/buttons aendern. Fuer Messungen am Geraet, ohne Auswirkung sonst.
+  function stiftLog(art, text) {
+    if (!stiftLogEl) return;
+    var z = (performance.now() / 1000).toFixed(2) + " " + art + " " + text;
+    if (art === "move" && text === stiftLogLetzt) return;
+    if (art === "move") stiftLogLetzt = text; else stiftLogLetzt = "";
+    stiftLogZeilen.push(z); if (stiftLogZeilen.length > 16) stiftLogZeilen.shift();
+    stiftLogEl.textContent = stiftLogKopf + "\n" + stiftLogZeilen.join("\n");
+  }
+  var stiftLogKopf = "stift=log  moves ohne Aenderung nicht gezeigt";
   var latenz = { handler: [], frame: [] };
 
   function lesenLokal(k, standard) {
@@ -404,7 +419,7 @@
   }
   function fmt(v) { return v == null ? "-" : v.toFixed(1) + " ms"; }
 
-  function zeichnet(e) { return e.pointerType === "pen" || (e.pointerType === "mouse" && e.button === 0 && !leertaste) || (e.pointerType === "touch" && !stiftGesehen); }
+  function zeichnet(e) { return e.pointerType === "pen" || (e.pointerType === "mouse" && (e.button === 0 && !leertaste || stiftTaste(e))) || (e.pointerType === "touch" && !stiftGesehen); }
   function stiftAktiv() { var ja = false; zeiger.forEach(function (z) { if (z.typ === "pen") ja = true; }); return ja; }
   function fingerZahl() { var n = 0; zeiger.forEach(function (z) { if (z.typ === "touch") n++; }); return n; }
 
@@ -447,7 +462,7 @@
   vorschau.addEventListener("pointermove", function (e) {
     var z = zeiger.get(e.pointerId);
     if (!z) return;
-    if (e.pointerType === "pen" && (strich && strich.pid === e.pointerId || radier && radier.pid === e.pointerId)) {
+    if (stiftNah(e) && (strich && strich.pid === e.pointerId || radier && radier.pid === e.pointerId)) {
       // Seitentaste mitten im Zug: der Zug wechselt sauber zwischen Zeichnen und Radieren
       var soll = radiert(e);
       if (strich && soll) {
@@ -464,6 +479,7 @@
     if (geste && geste.art === "pan") { M.verschiebe(cam, dx, dy); kameraGeaendert(); }
   });
   function zeigerEnde(e) {
+    tasteHaft.delete(e.pointerId);
     var z = zeiger.get(e.pointerId);
     if (!z) return;
     if (strich && strich.pid === e.pointerId) {
@@ -483,7 +499,30 @@
   }
   vorschau.addEventListener("pointerup", zeigerEnde);
   vorschau.addEventListener("pointercancel", zeigerEnde);
-  vorschau.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  // contextmenu waehrend der Stift aufliegt oder von einem Stift: das ist die Seitentaste. Sie gilt bis zum Abheben,
+  // auch wenn Chrome sie in pointermove nie als buttons meldet.
+  vorschau.addEventListener("contextmenu", function (e) {
+    e.preventDefault();
+    if (e.pointerType === "pen" || e.pointerType === "mouse" && stiftGesehen || e.pointerType === "" && stiftAktiv()) {
+      zeiger.forEach(function (z, id) { if (z.typ === "pen" || z.typ === "mouse") tasteHaft.add(id); });
+    }
+  });
+
+  an(document, "visibilitychange", function () { if (document.hidden) tasteExtern = 0; });
+  if (/[?&]stift=log\b/.test(location.search)) {
+    stiftLogEl = document.createElement("div");
+    stiftLogEl.className = "stiftlog"; stiftLogEl.setAttribute("aria-hidden", "true");
+    huelle.appendChild(stiftLogEl);
+    stiftLogEl.textContent = stiftLogKopf + "\n" + navigator.userAgent.replace(/^Mozilla\/5.0 /, "").slice(0, 90);
+    ["pointerdown", "pointermove", "pointerup", "pointercancel", "contextmenu", "auxclick", "selectstart", "dragstart", "gotpointercapture", "lostpointercapture"].forEach(function (t) {
+      an(window, t, function (e) {
+        var text = t === "selectstart" || t === "dragstart" ? "" :
+          (e.pointerType || "-") + " b" + e.button + " bs" + e.buttons + " p" + (e.pressure != null ? e.pressure.toFixed(2) : "-") + " id" + e.pointerId +
+          (t === "contextmenu" || t === "pointerdown" ? " tgt:" + (e.target && e.target.id || e.target && e.target.nodeName) : "");
+        stiftLog(t === "pointermove" ? "move" : t.replace("pointer", "").replace("capture", "cap"), text);
+      }, true);
+    });
+  }
 
   function finger() { var a = []; zeiger.forEach(function (z) { if (z.typ === "touch") a.push(z); }); return a; }
   function gesteStarten() {
@@ -568,7 +607,19 @@
   // Stiftes entsprechen"): Radius = halbe Stiftbreite, getroffen ist, was diesen Kreis beruehrt.
   function radierRadius() { return BREITEN[einst.stufe] / 2; }
   // Stift-Taste, wie Geraete sie melden: Barrel (buttons 2), zweite Stifttaste (4), Radierende (32, button 5)
-  function stiftTaste(e) { return e.pointerType === "pen" && !!((e.buttons & (2 | 4 | 32)) || e.button === 5); }
+  // Weitere Wege, auf denen die Taste ankommt: Samsung/Android wandelt sie teils in Rechtsklick-Emulation (pointerType "mouse",
+  // buttons 2; gilt nur, solange dieses Geraet schon einen Stift gemeldet hat), meldet sie nur als contextmenu waehrend der
+  // Stift aufliegt (Haftung bis zum Abheben) oder die native Huelle (Cockpit-App) meldet sie ueber Nulldraw.stiftTaste(an).
+  var tasteHaft = new Set();            // pointerId, fuer die ein contextmenu die Taste verraten hat
+  var tasteExtern = 0;                  // Zeitpunkt der letzten Meldung "Taste gedrueckt" von aussen (0 = los)
+  var TASTE_EXTERN_MS = 120000;
+  function stiftNah(e) { return e.pointerType === "pen" || (e.pointerType === "mouse" && stiftGesehen); }
+  function stiftTaste(e) {
+    if (!stiftNah(e)) return false;
+    if ((e.buttons & (2 | 4 | 32)) || e.button === 2 && e.type === "pointerdown" || e.button === 5) return true;
+    if (tasteHaft.has(e.pointerId)) return true;
+    return tasteExtern > 0 && performance.now() - tasteExtern < TASTE_EXTERN_MS;
+  }
   function radiert(e) { return radierModus || stiftTaste(e); }
 
   // Echtzeit (Tim, 13.12.2026: "soll eigentlich immer so, bald man eine Linie berührt, die dann halt auch weg macht"):
@@ -1544,6 +1595,7 @@
     });
   }
   var instanz = {
+    stiftTaste: function (an) { tasteExtern = an ? performance.now() : 0; stiftLog("extern", an ? "taste an" : "taste los"); return instanz; },
     png: pngGanz,
     daten: datenGanz,
     on: function (name, fn) { (hoerer[name] = hoerer[name] || []).push(fn); return instanz; },
@@ -1555,6 +1607,7 @@
       lauscher = [];
       uhren.forEach(function (id) { window.clearTimeout(id); }); uhren.clear();
       huelle.remove();
+      if (stiftLogEl) stiftLogEl.remove();
       if (gast) document.documentElement.classList.remove("nulldraw-gast");
       if (window.__zeichnen === testZugang) delete window.__zeichnen;
       hoerer = {};
