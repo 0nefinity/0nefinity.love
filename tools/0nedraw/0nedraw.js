@@ -509,6 +509,18 @@
     }
   });
 
+  // Eigenstaendige Seite: der Meta-Punkt (Link, 88 px, ueber der Zeichenflaeche) und alles ausserhalb der Huelle bekommen
+  // contextmenu ebenfalls (Stift mit Taste auf dem Link -> Chrome zeigt das Link-Menue statt zu radieren). Darum auf
+  // Dokumentebene in der Capture-Phase sperren; Tippen auf den Link bleibt ein normaler Klick. Eingabefelder behalten es.
+  if (!gast) {
+    an(document, "contextmenu", function (e) {
+      var t = e.target;
+      if (t && t.closest && t.closest("input,textarea,[contenteditable='true']")) return;
+      e.preventDefault();
+      if (e.pointerType === "pen") zeiger.forEach(function (z, id) { if (z.typ === "pen") tasteHaft.add(id); });
+    }, true);
+  }
+
   an(document, "visibilitychange", function () { if (document.hidden) tasteExtern = 0; });
   if (/[?&]stift=log\b/.test(location.search)) {
     stiftLogEl = document.createElement("div");
