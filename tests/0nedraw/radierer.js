@@ -106,6 +106,25 @@ function pruefe(ok, text, extra) { faelle++; if (!ok) { fehler++; console.error(
   await p.evaluate(() => { for (let i = 0; i <= 8; i++) stift(i ? "pointermove" : "pointerdown", 7, 100 + i * 5, 500, 1); hoch(140, 500); });
   pruefe(await anzahl() === B + 2, "danach (neuer Zug) ohne Taste wieder Zeichnen: Haftung ist weg", await anzahl());
   await p.click("#rueck");
+  // 2b) contextmenu trifft den Meta-Punkt (Link ueber der Flaeche, ausserhalb der Huelle): auch gesperrt, und mitten im Zug
+  // aus dem Link heraus gilt es als Taste (Radieren); der Klick auf den Link bleibt moeglich
+  const linkErg = await p.evaluate(() => {
+    let a = document.querySelector("#meta-nav a.back-button");
+    if (!a) { a = document.createElement("a"); a.href = "#"; a.className = "back-button"; a.textContent = "."; document.body.appendChild(a); }
+    const pr = (el, init) => { const ev = new PointerEvent("contextmenu", Object.assign({ bubbles: true, cancelable: true }, init)); el.dispatchEvent(ev); return ev.defaultPrevented; };
+    const out = { link: pr(a, { pointerType: "pen", pointerId: 7 }), linkTouch: pr(a, { pointerType: "touch", pointerId: 3 }), body: pr(document.body, { pointerType: "pen", pointerId: 7 }) };
+    const inp = document.createElement("input"); document.body.appendChild(inp);
+    out.eingabe = pr(inp, { pointerType: "mouse" }); inp.remove();
+    for (let i = 0; i <= 3; i++) stift(i ? "pointermove" : "pointerdown", 7, 300, 200 + i * 10, 1);
+    pr(a, { pointerType: "pen", pointerId: 7 });
+    for (let i = 4; i <= 14; i++) stift("pointermove", 7, 300, 200 + i * 10, 1);
+    hoch(300, 340);
+    return out;
+  });
+  pruefe(linkErg.link && linkErg.linkTouch && linkErg.body, "contextmenu auf Meta-Punkt-Link und Seite ist gesperrt (Stift und Finger)", linkErg);
+  pruefe(!linkErg.eingabe, "Eingabefelder behalten ihr Kontextmenue", linkErg);
+  pruefe(await anzahl() === B + 1, "contextmenu vom Link waehrend der Stift aufliegt radiert (Haftung)", [B, await anzahl()]);
+  await p.click("#rueck"); await p.click("#rueck");
   // 3) native Huelle meldet die Taste: Nulldraw.aktiv().stiftTaste(true/false)
   await p.evaluate(() => Nulldraw.aktiv().stiftTaste(true));
   await zeichne(linie(300, 250, 300, 350, 10), 1);
