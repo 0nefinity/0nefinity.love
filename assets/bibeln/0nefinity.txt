@@ -83844,8 +83844,8 @@ html:not(.nulldraw-gast) .nulldraw .schwebe{top:calc(var(--oben) + 8px)}
 .nulldraw .wahl[aria-checked="true"]{background:#1a1a1e}
 /* Breite (5 Stufen) und Radierart (ganze Striche / Pixel): kleine Leisten direkt unter ihrem Knopf */
 .nulldraw .pop.breiten{grid-template-columns:repeat(5,44px);padding:4px;gap:2px}
-.nulldraw .pop.radierart{display:flex;padding:2px;gap:2px;border-radius:8px}
-.nulldraw .segment{height:44px;min-width:44px;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 14px;border:0;border-radius:6px;background:transparent;color:#8a8a90;font:inherit;font-size:.875rem;cursor:pointer;transition:background .15s,color .15s}
+.nulldraw .pop.radierart{display:flex;padding:2px;gap:2px;border-radius:999px}
+.nulldraw .segment{height:44px;min-width:44px;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 14px;border:0;border-radius:999px;background:transparent;color:#8a8a90;font:inherit;font-size:.875rem;cursor:pointer;transition:background .15s,color .15s}
 .nulldraw .segment:active{background:#1a1a1e}
 .nulldraw .segment:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
 .nulldraw .segment svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
