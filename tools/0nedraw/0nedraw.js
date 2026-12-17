@@ -103,11 +103,10 @@
       '<div class="leiste" id="leiste">' + z +
         '<button class="knopf" id="farbe" type="button" aria-label="Farbe und Breite" aria-expanded="false"><span class="farbpunkt" id="farbpunkt"></span></button>' +
         '<button class="knopf" id="breite" type="button" aria-label="Breite" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="breitelinie" d="M5 12h14"/></svg></button>' +
-        '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' +
         knopfHtml("radierer", "Radierer", "radierer", ' aria-pressed="false"') + knopfHtml("rueck", "Rückgängig", "rueck", ' disabled title="Rückgängig (Strg+Z)"') + knopfHtml("vor", "Wiederholen", "vor", ' disabled title="Wiederholen (Strg+Umschalt+Z)"') +
         knopfHtml("objekteknopf", "Objekte", "objekte", ' aria-expanded="false"') + knopfHtml("menueknopf", "Menü", "menue", ' aria-expanded="false" aria-haspopup="menu"') +
       "</div>" +
-      '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
+      '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
       '<button class="knopf schwebe" id="liste" type="button" aria-label="Objektliste" aria-expanded="false" hidden>' + svg("liste") + "</button>" +
       '<div class="pop" id="palette" hidden></div>' +
       '<div class="pop breiten" id="breiten" role="menu" aria-label="Breite" hidden></div>' +
@@ -1206,7 +1205,7 @@
   function paletteZu() { $("palette").hidden = true; $("farbe").setAttribute("aria-expanded", "false"); }
   $("farbe").addEventListener("click", function () {
     var auf = $("palette").hidden;
-    if (auf) { breitenZu(); paletteBauen(); $("palette").hidden = false; objekteZu(); uebersichtZu(); } else paletteZu();
+    if (auf) { breitenZu(); paletteBauen(); $("palette").hidden = false; unter($("palette"), $("farbe")); objekteZu(); uebersichtZu(); } else paletteZu();
     $("farbe").setAttribute("aria-expanded", String(auf));
   });
   an(document, "pointerdown", function (e) {
@@ -1240,6 +1239,7 @@
       m.appendChild(b);
     });
     m.hidden = false; $("menueknopf").setAttribute("aria-expanded", "true");
+    if (!gast) { m.style.right = "auto"; unter(m, $("menueknopf")); }   // eigene Seite: Menue unter bzw. ueber seinem Knopf (die Leiste liegt nicht mehr am rechten Rand)
   }
   $("menueknopf").addEventListener("click", function () { if ($("menue").hidden) menueAuf(); else menueZu(); });
   an(document, "pointerdown", function (e) {
@@ -1331,8 +1331,11 @@
   }
   function uebersichtSetzen() {
     var R = rahmen(), hw = W / 2, hh = H / 2, oben = 56 - hh, unten = hh - 8;
+    var lb = $("leiste").getBoundingClientRect(), leisteUnten = lb.top > hh;   // Leiste unten (schmale eigene Seite) oder oben
+    if (leisteUnten) unten = lb.top - hh - 8; else oben = Math.max(56, lb.bottom) - hh;
     var liste = M.ansicht(cam, R, W, H, VORSCHAU_PX / 2 + 10);
     var belegt = [[-hw, -hh, hw, oben]], faeden = "", gesehen = {}, karten = 0;
+    if (leisteUnten) belegt.push([-hw, lb.top - hh, hw, hh]);
     var zb = $("zoomknoepfe").getBoundingClientRect();
     belegt.push([zb.left - hw - 6, zb.top - hh - 6, zb.right - hw + 6, zb.bottom - hh + 6]);
     var ringe = [];
