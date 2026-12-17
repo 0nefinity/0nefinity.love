@@ -103,11 +103,10 @@
       '<div class="leiste" id="leiste">' + z +
         '<button class="knopf" id="farbe" type="button" aria-label="Farbe und Breite" aria-expanded="false"><span class="farbpunkt" id="farbpunkt"></span></button>' +
         '<button class="knopf" id="breite" type="button" aria-label="Breite" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="breitelinie" d="M5 12h14"/></svg></button>' +
-        '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' +
         knopfHtml("radierer", "Radierer", "radierer", ' aria-pressed="false"') + knopfHtml("rueck", "Rückgängig", "rueck", ' disabled title="Rückgängig (Strg+Z)"') + knopfHtml("vor", "Wiederholen", "vor", ' disabled title="Wiederholen (Strg+Umschalt+Z)"') +
         knopfHtml("objekteknopf", "Objekte", "objekte", ' aria-expanded="false"') + knopfHtml("menueknopf", "Menü", "menue", ' aria-expanded="false" aria-haspopup="menu"') +
       "</div>" +
-      '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
+      '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
       '<button class="knopf schwebe" id="liste" type="button" aria-label="Objektliste" aria-expanded="false" hidden>' + svg("liste") + "</button>" +
       '<div class="pop" id="palette" hidden></div>' +
       '<div class="pop breiten" id="breiten" role="menu" aria-label="Breite" hidden></div>' +
@@ -970,7 +969,30 @@
     }
     rueck.push(a); nachInhaltsAenderung();
   }
-  function knoepfe() { $("rueck").disabled = !rueck.length; $("vor").disabled = !vor.length; }
+  function knoepfe() { $("rueck").disabled = !rueck.length; $("vor").disabled = !vor.length; verlaufStand++; lokalSchreiben(); }
+  // Verlauf im Browserspeicher: nur Verweise (Strich-Kennungen), die Strichdaten liegen schon im Aenderungsprotokoll.
+  // Er wird in derselben Transaktion wie die Aenderungen geschrieben (alles oder nichts), nie im Strichpfad selbst.
+  function verlaufEintragOut(a) {
+    if (a.art === "neu") return { a: "neu", id: a.st.id };
+    if (a.art === "radiert") return { a: "radiert", ids: a.liste.map(function (st) { return st.id; }) };
+    return { a: "tausch", weg: a.weg.map(function (st) { return st.id; }), neu: a.neu.map(function (st) { return st.id; }) };
+  }
+  function verlaufSpeicherform() { return { v: 1, rueck: rueck.map(verlaufEintragOut), vor: vor.map(verlaufEintragOut) }; }
+  // Gegenstueck: Eintraege mit Strichen aus der Karte aller je gespeicherten Striche (id -> Daten); null, wenn einer fehlt
+  function verlaufEintragIn(e, alle) {
+    function hole(id) { var d = alle.get(id); if (!d) throw new Error("Strich " + id + " fehlt im Protokoll"); return strichAusDaten(d); }
+    if (e.a === "neu") return { art: "neu", st: hole(e.id) };
+    if (e.a === "radiert") return { art: "radiert", liste: e.ids.map(hole) };
+    if (e.a === "tausch") return { art: "tausch", weg: e.weg.map(hole), neu: e.neu.map(hole) };
+    throw new Error("unbekannter Eintrag " + e.a);
+  }
+  function verlaufIds(v) {
+    var ids = [];
+    (v.rueck || []).concat(v.vor || []).forEach(function (e) {
+      [e.id].concat(e.ids || [], e.weg || [], e.neu || []).forEach(function (i) { if (i != null) ids.push(i); });
+    });
+    return ids;
+  }
   $("rueck").addEventListener("click", rueckgaengig);
   $("vor").addEventListener("click", wiederholen);
 
@@ -984,6 +1006,7 @@
   var DB_NAME = KONF.speicher ? "0nedraw[" + KONF.speicher + "]" : "0nedraw", LS_PROTOKOLL = PRAEFIX + "0nedraw-protokoll";
   var db = null, dbVersprechen = null, lokalBereit = false, lokalLaeuft = false, lokalFehl = 0, lokalUhr = 0;
   var offen = [];                       // Aenderungen, die noch nicht in IndexedDB liegen
+  var verlaufStand = 0, verlaufGeschrieben = 0;   // Zaehler: Rueckgaengig-/Wiederholen-Verlauf geaendert / schon in IndexedDB
   function idbOeffnen() {
     if (dbVersprechen) return dbVersprechen;
     dbVersprechen = new Promise(function (ok, nein) {
@@ -1035,14 +1058,19 @@
     });
   }
   function lokalSchreiben() {
-    if (API || !lokalBereit || lokalLaeuft || !offen.length) return;
-    var stapel = offen.slice();
+    if (API || !lokalBereit || lokalLaeuft || (!offen.length && verlaufStand === verlaufGeschrieben)) return;
+    var stapel = [], stand = 0;
     lokalLaeuft = true;
-    idbTx(function (ops) { stapel.forEach(function (op) { ops.add(op); }); }).then(function () {
-      offen.splice(0, stapel.length); lokalLaeuft = false; lokalFehl = 0;
+    // Stapel und Verlauf werden erst in der Transaktion gelesen (nach dem Ende der laufenden Bedienung): beide passen so zusammen
+    idbTx(function (ops, meta) {
+      stapel = offen.slice(); stand = verlaufStand;
+      stapel.forEach(function (op) { ops.add(op); });
+      if (stand !== verlaufGeschrieben) meta.put(verlaufSpeicherform(), "verlauf");
+    }).then(function () {
+      offen.splice(0, stapel.length); lokalLaeuft = false; lokalFehl = 0; verlaufGeschrieben = stand;
       if (meldungArt === "lokal") meldungZu();
       lokalSchreiben();
-      if (!lebt && !offen.length && db) db.close();
+      if (!lebt && !offen.length && verlaufStand === verlaufGeschrieben && db) db.close();
     }).catch(function (err) {
       lokalLaeuft = false; lokalFehl++;
       console.error("0nedraw lokal speichern: " + err.message);
@@ -1051,7 +1079,7 @@
       lokalUhr = setTimeout(lokalSchreiben, Math.min(30000, 1500 * Math.pow(2, lokalFehl - 1)));
     });
   }
-  an(window, "beforeunload", function (e) { if (!API && offen.length && meldungArt === "lokal") { e.preventDefault(); e.returnValue = ""; } });
+  an(window, "beforeunload", function (e) { if (!API && (offen.length || verlaufStand !== verlaufGeschrieben) && meldungArt === "lokal") { e.preventDefault(); e.returnValue = ""; } });
   function strichDaten(st) { return { id: st.id, o: st.o, L: st.L, ax: st.ax.toString(), ay: st.ay.toString(), w: st.w, c: st.c, p: st.p, t: st.t, z: st.z }; }
   function strichAusDaten(d) {
     return M.vorbereiten({ id: d.id, o: d.o, L: d.L, ax: BigInt(d.ax), ay: BigInt(d.ay), w: d.w, c: d.c, p: d.p, t: d.t, z: d.z });
@@ -1122,19 +1150,50 @@
     zeichneBasis();
     melde("geladen", { anzahl: striche.size });
   }
+  // gespeicherten Verlauf wiederherstellen; Fehler laut, der Verlauf bleibt dann leer (Zeichnung selbst ist unberuehrt)
+  function verlaufUebernehmen(v, alle) {
+    var eigene = rueck.length || vor.length;
+    if (!eigene) verlaufGeschrieben = verlaufStand;   // nichts Neues seit dem Start: nichts zu schreiben
+    if (!v) return;
+    try {
+      if (v.v !== 1) throw new Error("unbekannte Fassung " + v.v);
+      var r = v.rueck.map(function (e) { return verlaufEintragIn(e, alle); }), w = v.vor.map(function (e) { return verlaufEintragIn(e, alle); });
+      // waehrend des Ladens schon Gezeichnetes bleibt obenauf; dann gilt nur sein eigenes Wiederholen
+      rueck = r.concat(rueck); if (!eigene) vor = w;
+      knoepfe();
+      if (!eigene) verlaufGeschrieben = verlaufStand;
+    } catch (err) {
+      console.error("0nedraw Verlauf laden: " + err.message);
+      zeigeMeldung("Rückgängig-Verlauf nicht wiederhergestellt (" + err.message + "). Die Zeichnung ist vollständig.", null, null, "verlauf");
+      setTimeout(function () { if (meldungArt === "verlauf") meldungZu(); }, 9000);
+    }
+  }
   function laden() {
     if (!API) {
+      var verlaufGelesen = null, alle = new Map();
       idbOeffnen().then(lokalLaden).then(function (protokoll) {
+        return idbTx(function (ops, meta) { return meta.get("verlauf"); }).then(function (v) { verlaufGelesen = v || null; return protokoll; });
+      }).then(function (protokoll) {
         var neu = new Map();
         falten(protokoll, neu);
-        // verdichten: nur der Stand bleibt (Rueckgaengig-Spuren fallen weg), damit das Protokoll nicht endlos waechst
+        protokoll.forEach(function (op) { if (op.op === "strich") alle.set(op.s.id, op.s); });
+        // verdichten: nur der Stand bleibt (Rueckgaengig-Spuren fallen weg), damit das Protokoll nicht endlos waechst.
+        // Striche, auf die der gespeicherte Verlauf noch zeigt, bleiben als "strich" + "weg" erhalten.
         var dicht = [];
         objekte.forEach(function (o) { dicht.push({ op: "objekt", o: { id: o.id, kamera: M.kameraText(o.kamera), t: o.t } }); });
+        if (verlaufGelesen) {
+          var gesehen = new Set();
+          verlaufIds(verlaufGelesen).forEach(function (id) {
+            if (neu.has(id) || gesehen.has(id) || !alle.has(id)) return;
+            gesehen.add(id); dicht.push({ op: "strich", s: alle.get(id) }, { op: "weg", id: id });
+          });
+        }
         neu.forEach(function (st) { dicht.push({ op: "strich", s: strichDaten(st) }); });
         if (dicht.length >= protokoll.length) return neu;
         return idbTx(function (ops) { ops.clear(); dicht.forEach(function (op) { ops.add(op); }); }).then(function () { return neu; });
       }).then(function (neu) {
         uebernehmen(neu);
+        verlaufUebernehmen(verlaufGelesen, alle);
         lokalBereit = true; lokalSchreiben();
         if (meldungArt === "laden") meldungZu();
         if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () { /* nur ein Wunsch an den Browser */ });
@@ -1214,7 +1273,7 @@
   function paletteZu() { $("palette").hidden = true; $("farbe").setAttribute("aria-expanded", "false"); }
   $("farbe").addEventListener("click", function () {
     var auf = $("palette").hidden;
-    if (auf) { breitenZu(); paletteBauen(); $("palette").hidden = false; objekteZu(); uebersichtZu(); } else paletteZu();
+    if (auf) { breitenZu(); paletteBauen(); $("palette").hidden = false; unter($("palette"), $("farbe")); objekteZu(); uebersichtZu(); } else paletteZu();
     $("farbe").setAttribute("aria-expanded", String(auf));
   });
   an(document, "pointerdown", function (e) {
@@ -1248,6 +1307,7 @@
       m.appendChild(b);
     });
     m.hidden = false; $("menueknopf").setAttribute("aria-expanded", "true");
+    if (!gast) { m.style.right = "auto"; unter(m, $("menueknopf")); }   // eigene Seite: Menue unter bzw. ueber seinem Knopf (die Leiste liegt nicht mehr am rechten Rand)
   }
   $("menueknopf").addEventListener("click", function () { if ($("menue").hidden) menueAuf(); else menueZu(); });
   an(document, "pointerdown", function (e) {
@@ -1339,8 +1399,11 @@
   }
   function uebersichtSetzen() {
     var R = rahmen(), hw = W / 2, hh = H / 2, oben = 56 - hh, unten = hh - 8;
+    var lb = $("leiste").getBoundingClientRect(), leisteUnten = lb.top > hh;   // Leiste unten (schmale eigene Seite) oder oben
+    if (leisteUnten) unten = lb.top - hh - 8; else oben = Math.max(56, lb.bottom) - hh;
     var liste = M.ansicht(cam, R, W, H, VORSCHAU_PX / 2 + 10);
     var belegt = [[-hw, -hh, hw, oben]], faeden = "", gesehen = {}, karten = 0;
+    if (leisteUnten) belegt.push([-hw, lb.top - hh, hw, hh]);
     var zb = $("zoomknoepfe").getBoundingClientRect();
     belegt.push([zb.left - hw - 6, zb.top - hh - 6, zb.right - hw + 6, zb.bottom - hh + 6]);
     var ringe = [];
@@ -1559,7 +1622,7 @@
     anzahl: function () { return striche.size; },
     punkte: function () { var n = 0; striche.forEach(function (st) { n += st.p.length / 3; }); return n; },
     schlange: function () { return API ? schlange.length : 0; },
-    ungespeichert: function () { return API ? schlange.length : offen.length; },
+    ungespeichert: function () { return API ? schlange.length : offen.length + (verlaufStand !== verlaufGeschrieben ? 1 : 0); },
     einspielen: function (ops) {
       ops.forEach(function (op) { if (op.op === "strich") { var st = strichAusDaten(op.s); striche.set(st.id, st); } aendern(op); });
       stricheGeaendert(); zeichneBasis();
@@ -1633,7 +1696,7 @@
       if (window.__zeichnen === testZugang) delete window.__zeichnen;
       hoerer = {};
       lokalSchreiben();
-      if (db && !offen.length && !lokalLaeuft) db.close();
+      if (db && !offen.length && verlaufStand === verlaufGeschrieben && !lokalLaeuft) db.close();
       if (aktiv === instanz) aktiv = null;
     }
   };

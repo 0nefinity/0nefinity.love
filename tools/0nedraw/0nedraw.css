@@ -11,7 +11,7 @@ html:not(.nulldraw-gast),html:not(.nulldraw-gast) body{margin:0;height:100%;over
 .nulldraw #vorschau.radiert{cursor:cell}
 .nulldraw .knopf[aria-pressed="true"]{background:#1a1a1d;color:#fff;box-shadow:inset 0 -2px 0 #d6d6d6}
 .nulldraw [hidden]{display:none!important}
-/* Eigene Seite mit den Standard-Meta-Knoepfen (0nefinity-Menue oben rechts, Punkt oben links, je 4.375rem): die Leiste sitzt darunter, nichts ueberdeckt sich. meta.css setzt text-shadow, pre-wrap und Flex-Zentrierung auf alles, das hier nicht gewollt ist. */
+/* Eigene Seite mit den Standard-Meta-Knoepfen (0nefinity-Menue oben rechts, Punkt oben links, je 4.375rem): ab 600 px sitzt die Leiste in derselben Zeile zwischen ihnen, darunter (schmal) als Leiste am unteren Rand; nichts ueberdeckt sich. meta.css setzt text-shadow, pre-wrap und Flex-Zentrierung auf alles, das hier nicht gewollt ist. */
 html:not(.nulldraw-gast) .nulldraw{--oben:4.375rem;text-shadow:none;text-align:left}
 html:not(.nulldraw-gast) .nulldraw,html:not(.nulldraw-gast) .nulldraw *{white-space:normal;text-shadow:none}
 html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
@@ -31,18 +31,20 @@ html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
 .nulldraw .knopf:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
 @media (hover:hover){.nulldraw .knopf:not(:disabled):hover{background:#141417}}
 .nulldraw .farbpunkt{width:20px;height:20px;border-radius:50%;box-shadow:0 0 0 1px rgba(255,255,255,.18)}
-.nulldraw .zoom{flex:1;min-width:0;text-align:center;color:#9a9aa0;font-size:.875rem;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nulldraw .leiste #radierer{margin-left:auto}
+.nulldraw .zoom{display:flex;justify-content:center;align-items:center;height:28px;padding:0 4px;border-top:1px solid #1c1c20;border-bottom:1px solid #1c1c20;color:#9a9aa0;font-size:.8125rem;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
 .nulldraw .zoom sup{font-size:.72em;margin-left:1px}/* waehrend eines Flugs: kleines Dreieck zeigt, ob es hinein (nach oben) oder hinaus (nach unten) geht */
 
 .nulldraw .zoom.rein::before,.nulldraw .zoom.raus::before{content:"";display:inline-block;width:0;height:0;margin:0 6px 1px 0;border-left:4px solid transparent;border-right:4px solid transparent;vertical-align:middle}
 .nulldraw .zoom.rein::before{border-bottom:6px solid #d6d6d6}
 .nulldraw .zoom.raus::before{border-top:6px solid #d6d6d6}
 
-.nulldraw .zoomknoepfe{position:fixed;z-index:3;right:max(12px,env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:0;border-radius:10px;background:rgba(0,0,0,.72);border:1px solid #1c1c20;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-.nulldraw .zoomknoepfe .knopf{width:48px;height:48px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.nulldraw .zoomknoepfe .knopf+.knopf{border-top:1px solid #1c1c20;border-radius:0 0 9px 9px}
+.nulldraw .zoomknoepfe{position:fixed;z-index:3;right:max(12px,env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:0;width:68px;border-radius:10px;background:rgba(0,0,0,.72);border:1px solid #1c1c20;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.nulldraw .zoomknoepfe .knopf{width:100%;height:48px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.nulldraw .zoomknoepfe .knopf:last-child{border-radius:0 0 9px 9px}
 .nulldraw .zoomknoepfe .knopf:first-child{border-radius:9px 9px 0 0}
 .nulldraw .schwebe{position:fixed;z-index:3;top:calc(var(--oben,0px) + 56px + env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));background:rgba(0,0,0,.72);border:1px solid #1c1c20}
+html:not(.nulldraw-gast) .nulldraw .schwebe{top:calc(var(--oben) + 8px)}
 
 .nulldraw .uebersicht{position:fixed;inset:0;z-index:2;pointer-events:none}
 .nulldraw .faeden{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
@@ -104,3 +106,17 @@ html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
 .nulldraw .mess{position:fixed;z-index:3;left:8px;bottom:calc(8px + env(safe-area-inset-bottom));padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.85);color:#9a9aa0;font:12px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums;pointer-events:none;white-space:pre}
 @media (prefers-reduced-motion:reduce){.nulldraw *{transition:none!important;animation:none!important}}
 .nulldraw .stiftlog{position:fixed;z-index:3;left:8px;top:calc(8px + env(safe-area-inset-top));max-width:calc(100vw - 16px);padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.85);color:#9a9aa0;font:11px/1.35 ui-monospace,monospace;pointer-events:none;white-space:pre;overflow:hidden}
+
+/* Eigene Seite, ab 600 px: die Leiste liegt in der Meta-Zeile zwischen Punkt und Menue (je --oben breit), ohne eigenen Hintergrund. */
+html:not(.nulldraw-gast) .nulldraw .leiste{top:0;left:var(--oben);right:var(--oben);height:var(--oben);padding:0;justify-content:center;gap:2px;background:none;border:0;-webkit-backdrop-filter:none;backdrop-filter:none}
+html:not(.nulldraw-gast) .nulldraw .leiste #radierer{margin-left:0}
+html:not(.nulldraw-gast) .nulldraw .pop{top:var(--oben)}
+html:not(.nulldraw-gast) .nulldraw .objekte{top:var(--oben)}
+/* schmal: die Leiste sitzt unten am Rand, Zoom-Knoepfe, Auswahlfelder und Meldungen ruecken darueber */
+@media (max-width:599px){
+  html:not(.nulldraw-gast) .nulldraw .leiste{top:auto;bottom:0;left:0;right:0;height:calc(48px + env(safe-area-inset-bottom));padding:0 max(4px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px,env(safe-area-inset-left));justify-content:space-around;gap:0;background:rgba(0,0,0,.72);border-top:1px solid #141416;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+  html:not(.nulldraw-gast) .nulldraw .zoomknoepfe{bottom:calc(60px + env(safe-area-inset-bottom))}
+  html:not(.nulldraw-gast) .nulldraw .pop{top:auto;bottom:calc(52px + env(safe-area-inset-bottom))}
+  html:not(.nulldraw-gast) .nulldraw .objekte{top:auto;bottom:calc(48px + env(safe-area-inset-bottom));height:56vh;height:56dvh}
+  html:not(.nulldraw-gast) .nulldraw .meldung{bottom:calc(60px + env(safe-area-inset-bottom))}
+}
