@@ -134,6 +134,20 @@ function pruefe(ok, text, extra) { faelle++; if (!ok) { fehler++; console.error(
   await zeichne(linie(300, 250, 300, 350, 10), 1);
   pruefe(await anzahl() === B + 2, "stiftTaste(false): Stift zeichnet wieder");
   await p.click("#rueck");
+  // 3b) Taste schon im Schweben gedrueckt (Chrome: pointermove ohne Kontakt mit buttons != 0), danach setzt die Spitze mit buttons 1 auf
+  await p.evaluate(() => { stift("pointermove", 7, 300, 240, 1, 0); stift("pointermove", 7, 300, 245, 1, 0); });
+  await zeichne(linie(300, 250, 300, 350, 10), 1);
+  pruefe(await anzahl() === B, "Taste im Schweben gedrueckt: Aufsetzen mit buttons 1 radiert trotzdem");
+  await p.click("#rueck");
+  // Taste im Schweben wieder los, oder Stift verlaesst die Flaeche: der naechste Zug zeichnet
+  await p.evaluate(() => { stift("pointermove", 7, 300, 240, 1, 0); stift("pointermove", 7, 300, 245, 0, 0); });
+  await zeichne(linie(300, 250, 300, 350, 10), 1);
+  pruefe(await anzahl() === B + 2, "Taste im Schweben wieder los: Stift zeichnet");
+  await p.click("#rueck");
+  await p.evaluate(() => { stift("pointermove", 7, 300, 240, 1, 0); document.getElementById("vorschau").dispatchEvent(new PointerEvent("pointerleave", { pointerId: 7, pointerType: "pen" })); });
+  await zeichne(linie(300, 250, 300, 350, 10), 1);
+  pruefe(await anzahl() === B + 2, "Stift verlaesst die Flaeche mit Taste: Haftung faellt weg, naechster Zug zeichnet");
+  await p.click("#rueck");
   // 4) pointercancel mitten im Strich und im Radierzug: nichts bleibt haengen, naechster Zug geht
   await p.evaluate(() => { for (let i = 0; i <= 10; i++) stift(i ? "pointermove" : "pointerdown", 7, 100 + i * 10, 520, 1); stift("pointercancel", 7, 200, 520, 0); });
   pruefe(await anzahl() === B + 2, "pointercancel nach genug Punkten behaelt den Strich", await anzahl());

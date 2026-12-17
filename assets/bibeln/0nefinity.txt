@@ -83842,10 +83842,14 @@ html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
 .nulldraw .wahl[aria-checked="true"]{background:#1a1a1e}
 /* Breite (5 Stufen) und Radierart (ganze Striche / Pixel): kleine Leisten direkt unter ihrem Knopf */
 .nulldraw .pop.breiten{grid-template-columns:repeat(5,44px);padding:4px;gap:2px}
-.nulldraw .pop.radierart{grid-template-columns:repeat(2,44px);padding:4px;gap:2px}
+.nulldraw .pop.radierart{display:flex;padding:2px;gap:2px;border-radius:8px}
+.nulldraw .segment{height:44px;min-width:44px;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 14px;border:0;border-radius:6px;background:transparent;color:#8a8a90;font:inherit;font-size:.875rem;cursor:pointer;transition:background .15s,color .15s}
+.nulldraw .segment:active{background:#1a1a1e}
+.nulldraw .segment:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
+.nulldraw .segment svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.nulldraw .segment[aria-checked="true"]{background:#26262b;color:#fff}
 .nulldraw .wahl svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.nulldraw .radierart .wahl{color:#8a8a90}
-.nulldraw .radierart .wahl[aria-checked="true"],.nulldraw .breiten .wahl[aria-checked="true"]{color:#fff;background:#1a1a1e;box-shadow:inset 0 -2px 0 #d6d6d6}
+.nulldraw .breiten .wahl[aria-checked="true"]{color:#fff;background:#1a1a1e;box-shadow:inset 0 -2px 0 #d6d6d6}
 .nulldraw .pop.menue{left:auto;right:max(8px,env(safe-area-inset-right));display:flex;flex-direction:column;padding:6px;min-width:200px}
 .nulldraw .eintrag{height:44px;padding:0 14px;border:0;border-radius:6px;background:transparent;color:#d6d6d6;font:inherit;font-size:15px;text-align:left;cursor:pointer}
 .nulldraw .eintrag:active{background:#1a1a1e}
@@ -83992,8 +83996,8 @@ tools/0nedraw/0nedraw.js
       '<div class="pop" id="palette" hidden></div>' +
       '<div class="pop breiten" id="breiten" role="menu" aria-label="Breite" hidden></div>' +
       '<div class="pop radierart" id="radierart" role="menu" aria-label="Radierer" hidden>' +
-        '<button class="wahl" id="radierobjekt" type="button" role="menuitemradio" aria-label="Radierer: ganze Striche">' + svg("radierObjekt") + '</button>' +
-        '<button class="wahl" id="radierpixel" type="button" role="menuitemradio" aria-label="Radierer: Pixel">' + svg("radierPixel") + '</button></div>' +
+        '<button class="segment" id="radierobjekt" type="button" role="menuitemradio" aria-label="Radierer: ganze Striche">' + svg("radierObjekt") + '<span>Objekt</span></button>' +
+        '<button class="segment" id="radierpixel" type="button" role="menuitemradio" aria-label="Radierer: Pixel">' + svg("radierPixel") + '<span>Pixel</span></button></div>' +
       '<div class="pop menue" id="menue" role="menu" aria-label="Menü" hidden></div>' +
       '<aside class="objekte" id="objekte" hidden aria-label="Objekte"><div class="objektkopf"><span>Objekte</span>' +
         knopfHtml("objektezu", "Objekte schließen", "zu") + '</div><div class="objektliste" id="objektliste"></div></aside>' +
@@ -84340,9 +84344,17 @@ tools/0nedraw/0nedraw.js
     if (zeichnet(e)) strichBeginnen(e);
     else { geste = { art: "pan" }; vorschau.classList.add("zieht"); }
   });
+  // Seitentaste schon im Schweben gedrueckt (Chrome meldet sie dort als buttons != 0 ohne Kontakt): sie gilt fuer das
+  // Aufsetzen danach bis zum Abheben, auch wenn Chrome sie mit der Spitze nicht mehr mitschickt. Losgelassen: weg.
+  vorschau.addEventListener("pointerleave", function (e) { if (!zeiger.has(e.pointerId)) tasteHaft.delete(e.pointerId); });
+  function tasteImSchweben(e) {
+    if (e.pointerType !== "pen") return;
+    if (e.buttons) { if (!tasteHaft.has(e.pointerId)) { tasteHaft.add(e.pointerId); stiftLog("schweben", "taste an bs" + e.buttons); } }
+    else tasteHaft.delete(e.pointerId);
+  }
   vorschau.addEventListener("pointermove", function (e) {
     var z = zeiger.get(e.pointerId);
-    if (!z) return;
+    if (!z) { tasteImSchweben(e); return; }
     if (stiftNah(e) && (strich && strich.pid === e.pointerId || radier && radier.pid === e.pointerId)) {
       // Seitentaste mitten im Zug: der Zug wechselt sauber zwischen Zeichnen und Radieren
       var soll = radiert(e);
@@ -84407,7 +84419,7 @@ tools/0nedraw/0nedraw.js
     stiftLogEl.className = "stiftlog"; stiftLogEl.setAttribute("aria-hidden", "true");
     huelle.appendChild(stiftLogEl);
     stiftLogEl.textContent = stiftLogKopf + "\n" + navigator.userAgent.replace(/^Mozilla\/5.0 /, "").slice(0, 90);
-    ["pointerdown", "pointermove", "pointerup", "pointercancel", "contextmenu", "auxclick", "selectstart", "dragstart", "gotpointercapture", "lostpointercapture"].forEach(function (t) {
+    ["pointerdown", "pointermove", "pointerup", "pointercancel", "contextmenu", "auxclick", "mousedown", "mouseup", "touchstart", "selectstart", "dragstart", "gotpointercapture", "lostpointercapture"].forEach(function (t) {
       an(window, t, function (e) {
         var text = t === "selectstart" || t === "dragstart" ? "" :
           (e.pointerType || "-") + " b" + e.button + " bs" + e.buttons + " p" + (e.pressure != null ? e.pressure.toFixed(2) : "-") + " id" + e.pointerId +
