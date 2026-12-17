@@ -82738,15 +82738,19 @@ tools/0nedraw/0nedraw.js
   function knoepfe() { $("rueck").disabled = !rueck.length; $("vor").disabled = !vor.length; verlaufStand++; lokalSchreiben(); }
   // Verlauf im Browserspeicher: nur Verweise (Strich-Kennungen), die Strichdaten liegen schon im Aenderungsprotokoll.
   // Er wird in derselben Transaktion wie die Aenderungen geschrieben (alles oder nichts), nie im Strichpfad selbst.
+  // Mit Server (Cockpit): Der Server haelt nur den Stand, radierte Striche sind dort weg. Darum liegen im Verlauf die
+  // Strichdaten selbst (Fassung 2), je Geraet und Server-Adresse in einer eigenen IndexedDB. Beim Laden wird jeder Eintrag
+  // gegen den Stand des Servers geprueft; was nicht mehr passt, wird mit Meldung verworfen.
   function verlaufEintragOut(a) {
-    if (a.art === "neu") return { a: "neu", id: a.st.id };
-    if (a.art === "radiert") return { a: "radiert", ids: a.liste.map(function (st) { return st.id; }) };
-    return { a: "tausch", weg: a.weg.map(function (st) { return st.id; }), neu: a.neu.map(function (st) { return st.id; }) };
+    var ref = API ? strichDaten : function (st) { return st.id; };
+    if (a.art === "neu") return { a: "neu", id: ref(a.st) };
+    if (a.art === "radiert") return { a: "radiert", ids: a.liste.map(ref) };
+    return { a: "tausch", weg: a.weg.map(ref), neu: a.neu.map(ref) };
   }
-  function verlaufSpeicherform() { return { v: 1, rueck: rueck.map(verlaufEintragOut), vor: vor.map(verlaufEintragOut) }; }
+  function verlaufSpeicherform() { return { v: API ? 2 : 1, rueck: rueck.map(verlaufEintragOut), vor: vor.map(verlaufEintragOut) }; }
   // Gegenstueck: Eintraege mit Strichen aus der Karte aller je gespeicherten Striche (id -> Daten); null, wenn einer fehlt
   function verlaufEintragIn(e, alle) {
-    function hole(id) { var d = alle.get(id); if (!d) throw new Error("Strich " + id + " fehlt im Protokoll"); return strichAusDaten(d); }
+    function hole(id) { if (typeof id === "object") return strichAusDaten(id); var d = alle.get(id); if (!d) throw new Error("Strich " + id + " fehlt im Protokoll"); return strichAusDaten(d); }
     if (e.a === "neu") return { art: "neu", st: hole(e.id) };
     if (e.a === "radiert") return { art: "radiert", liste: e.ids.map(hole) };
     if (e.a === "tausch") return { art: "tausch", weg: e.weg.map(hole), neu: e.neu.map(hole) };
@@ -82769,7 +82773,7 @@ tools/0nedraw/0nedraw.js
   var schlange = API ? lesenLokal("zeichnen-schlange", []) : [], sendetGerade = false, fehlversuche = 0, wiederUhr = 0;
   // IndexedDB statt localStorage: dessen Grenze (ca. 5 MB) war ab ~200k Punkten erreicht und Striche gingen verloren.
   // Je Aenderung ein Eintrag, angehaengt statt das ganze Protokoll neu zu schreiben.
-  var DB_NAME = KONF.speicher ? "0nedraw[" + KONF.speicher + "]" : "0nedraw", LS_PROTOKOLL = PRAEFIX + "0nedraw-protokoll";
+  var DB_NAME = API ? "0nedraw-verlauf[" + API + "]" : KONF.speicher ? "0nedraw[" + KONF.speicher + "]" : "0nedraw", LS_PROTOKOLL = PRAEFIX + "0nedraw-protokoll";
   var db = null, dbVersprechen = null, lokalBereit = false, lokalLaeuft = false, lokalFehl = 0, lokalUhr = 0;
   var offen = [];                       // Aenderungen, die noch nicht in IndexedDB liegen
   var verlaufStand = 0, verlaufGeschrieben = 0;   // Zaehler: Rueckgaengig-/Wiederholen-Verlauf geaendert / schon in IndexedDB
@@ -82824,7 +82828,7 @@ tools/0nedraw/0nedraw.js
     });
   }
   function lokalSchreiben() {
-    if (API || !lokalBereit || lokalLaeuft || (!offen.length && verlaufStand === verlaufGeschrieben)) return;
+    if (!lokalBereit || lokalLaeuft || (!offen.length && verlaufStand === verlaufGeschrieben)) return;
     var stapel = [], stand = 0;
     lokalLaeuft = true;
     // Stapel und Verlauf werden erst in der Transaktion gelesen (nach dem Ende der laufenden Bedienung): beide passen so zusammen
@@ -82845,7 +82849,7 @@ tools/0nedraw/0nedraw.js
       lokalUhr = setTimeout(lokalSchreiben, Math.min(30000, 1500 * Math.pow(2, lokalFehl - 1)));
     });
   }
-  an(window, "beforeunload", function (e) { if (!API && (offen.length || verlaufStand !== verlaufGeschrieben) && meldungArt === "lokal") { e.preventDefault(); e.returnValue = ""; } });
+  an(window, "beforeunload", function (e) { if ((offen.length || verlaufStand !== verlaufGeschrieben) && meldungArt === "lokal") { e.preventDefault(); e.returnValue = ""; } });
   function strichDaten(st) { return { id: st.id, o: st.o, L: st.L, ax: st.ax.toString(), ay: st.ay.toString(), w: st.w, c: st.c, p: st.p, t: st.t, z: st.z }; }
   function strichAusDaten(d) {
     return M.vorbereiten({ id: d.id, o: d.o, L: d.L, ax: BigInt(d.ax), ay: BigInt(d.ay), w: d.w, c: d.c, p: d.p, t: d.t, z: d.z });
@@ -82918,21 +82922,62 @@ tools/0nedraw/0nedraw.js
   }
   // gespeicherten Verlauf wiederherstellen; Fehler laut, der Verlauf bleibt dann leer (Zeichnung selbst ist unberuehrt)
   function verlaufUebernehmen(v, alle) {
-    var eigene = rueck.length || vor.length;
+    var eigene = rueck.length || vor.length, verworfen = false;
     if (!eigene) verlaufGeschrieben = verlaufStand;   // nichts Neues seit dem Start: nichts zu schreiben
     if (!v) return;
     try {
-      if (v.v !== 1) throw new Error("unbekannte Fassung " + v.v);
+      if (v.v !== (API ? 2 : 1)) throw new Error("unbekannte Fassung " + v.v);
       var r = v.rueck.map(function (e) { return verlaufEintragIn(e, alle); }), w = v.vor.map(function (e) { return verlaufEintragIn(e, alle); });
+      if (API) {
+        // passt ein Eintrag nicht zum Stand des Servers (anderswo veraendert), wird er verworfen, nie still
+        var vorher = r.length + w.length;
+        r = verlaufPassend(r, true); w = verlaufPassend(w, false);
+        var weg = vorher - r.length - w.length;
+        if (weg) {
+          console.error("0nedraw Verlauf: " + weg + " Einträge passen nicht mehr zum Server und wurden verworfen");
+          zeigeMeldung(weg + (weg === 1 ? " Eintrag" : " Einträge") + " im Rückgängig-Verlauf passten nicht mehr zum gespeicherten Stand und wurden verworfen.", "OK", meldungZu, "verlauf");
+          verworfen = true;
+        }
+      }
       // waehrend des Ladens schon Gezeichnetes bleibt obenauf; dann gilt nur sein eigenes Wiederholen
       rueck = r.concat(rueck); if (!eigene) vor = w;
       knoepfe();
-      if (!eigene) verlaufGeschrieben = verlaufStand;
+      if (!eigene && !verworfen) verlaufGeschrieben = verlaufStand;   // Verworfenes muss noch zurueckgeschrieben werden
     } catch (err) {
       console.error("0nedraw Verlauf laden: " + err.message);
       zeigeMeldung("Rückgängig-Verlauf nicht wiederhergestellt (" + err.message + "). Die Zeichnung ist vollständig.", null, null, "verlauf");
       setTimeout(function () { if (meldungArt === "verlauf") meldungZu(); }, 9000);
     }
+  }
+  // Spielt eine Liste (Rueckgaengig: vom Ende her ruecknehmen; Wiederholen: vom Ende her anwenden) gegen die Strich-Kennungen des
+  // Servers durch. Ein Eintrag gilt nur, wenn seine Striche jetzt so da sind, wie er sie voraussetzt; die anderen fallen heraus.
+  function verlaufPassend(liste, rueckwaerts) {
+    var da = new Set(striche.keys()), gut = [];
+    for (var i = liste.length - 1; i >= 0; i--) {
+      var a = liste[i], mehr, weniger;   // mehr: Striche, die danach da sind; weniger: danach weg
+      if (a.art === "neu") { mehr = rueckwaerts ? [] : [a.st]; weniger = rueckwaerts ? [a.st] : []; }
+      else if (a.art === "radiert") { mehr = rueckwaerts ? a.liste : []; weniger = rueckwaerts ? [] : a.liste; }
+      else { mehr = rueckwaerts ? a.weg : a.neu; weniger = rueckwaerts ? a.neu : a.weg; }
+      // Voraussetzung: was danach weg sein soll, ist jetzt da; was danach da sein soll, ist jetzt weg
+      if (!weniger.every(function (st) { return da.has(st.id); }) || !mehr.every(function (st) { return !da.has(st.id); })) continue;
+      weniger.forEach(function (st) { da.delete(st.id); }); mehr.forEach(function (st) { da.add(st.id); });
+      gut.unshift(a);
+    }
+    return gut;
+  }
+  // Verlauf des Cockpits aus dem Browserspeicher; schlaegt das fehl, bleibt die Zeichnung (vom Server) unberuehrt, der Verlauf leer
+  function verlaufLadenApi() {
+    idbOeffnen().then(function () {
+      return idbTx(function (ops, meta) { return meta.get("verlauf"); });
+    }).then(function (v) {
+      verlaufUebernehmen(v || null, null);
+      lokalBereit = true; lokalSchreiben();
+      huelle.dataset.verlauf = "1";
+    }).catch(function (err) {
+      console.error("0nedraw Verlauf lesen: " + err.message);
+      zeigeMeldung("Rückgängig-Verlauf nicht geladen (" + err.message + "). Neuer Verlauf wird nicht gespeichert.", "OK", meldungZu, "verlauf");
+      huelle.dataset.verlauf = "1";
+    });
   }
   function laden() {
     if (!API) {
@@ -82980,6 +83025,7 @@ tools/0nedraw/0nedraw.js
       falten(schlange, neu);   // noch nicht gesendete eigene Aenderungen obendrauf
       uebernehmen(neu);
       if (meldungArt === "laden") meldungZu();
+      verlaufLadenApi();
     }).catch(function (err) {
       console.error("0nedraw laden: " + err.message);
       zeigeMeldung("Zeichnung nicht geladen (" + err.message + ").", "Erneut laden", function () { meldungZu(); laden(); }, "laden");
@@ -83384,7 +83430,7 @@ tools/0nedraw/0nedraw.js
     anzahl: function () { return striche.size; },
     punkte: function () { var n = 0; striche.forEach(function (st) { n += st.p.length / 3; }); return n; },
     schlange: function () { return API ? schlange.length : 0; },
-    ungespeichert: function () { return API ? schlange.length : offen.length + (verlaufStand !== verlaufGeschrieben ? 1 : 0); },
+    ungespeichert: function () { return (API ? schlange.length : offen.length) + (verlaufStand !== verlaufGeschrieben ? 1 : 0); },
     einspielen: function (ops) {
       ops.forEach(function (op) { if (op.op === "strich") { var st = strichAusDaten(op.s); striche.set(st.id, st); } aendern(op); });
       stricheGeaendert(); zeichneBasis();
