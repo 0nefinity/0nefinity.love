@@ -37,6 +37,9 @@ function pruefe(ok, text, extra) { faelle++; if (!ok) { fehler++; console.error(
     pruefe(await sichtbar("#radierart"), t + "Radierer an: Umschalter Pixel/Objekt direkt darunter");
     const lage = await p.evaluate(() => { const a = document.getElementById("radierer").getBoundingClientRect(), u = document.getElementById("radierart").getBoundingClientRect(); return { a: a.left + a.width / 2, u: u.left + u.width / 2, oben: u.top - a.bottom, rechts: u.right, w: innerWidth }; });
     pruefe(Math.abs(lage.a - lage.u) < 2 || lage.rechts <= lage.w - 7, t + "Umschalter sitzt unter dem Radierer (oder am Rand)", lage);
+    const pille = await p.evaluate(() => { const t = (id) => document.getElementById(id), r = (id) => t(id).getBoundingClientRect(); return { o: t("radierobjekt").textContent.trim(), x: t("radierpixel").textContent.trim(), ho: r("radierobjekt").height, hx: r("radierpixel").height, wo: r("radierobjekt").width, wx: r("radierpixel").width }; });
+    pruefe(pille.o === "Objekt" && pille.x === "Pixel", t + "Umschaltpille beschriftet: Objekt | Pixel", pille);
+    pruefe(pille.ho >= 44 && pille.hx >= 44 && pille.wo >= 44 && pille.wx >= 44, t + "Pillen-Haelften mindestens 44 px gross", pille);
     if (AUS) await p.screenshot({ path: AUS + "/radierart-" + breite + "-objekt.png" });
     pruefe(await p.getAttribute("#radierobjekt", "aria-checked") === "true", t + "Standard: ganze Striche aktiv");
     await p.click("#radierpixel");

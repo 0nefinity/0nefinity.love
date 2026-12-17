@@ -111,8 +111,8 @@
       '<div class="pop" id="palette" hidden></div>' +
       '<div class="pop breiten" id="breiten" role="menu" aria-label="Breite" hidden></div>' +
       '<div class="pop radierart" id="radierart" role="menu" aria-label="Radierer" hidden>' +
-        '<button class="wahl" id="radierobjekt" type="button" role="menuitemradio" aria-label="Radierer: ganze Striche">' + svg("radierObjekt") + '</button>' +
-        '<button class="wahl" id="radierpixel" type="button" role="menuitemradio" aria-label="Radierer: Pixel">' + svg("radierPixel") + '</button></div>' +
+        '<button class="segment" id="radierobjekt" type="button" role="menuitemradio" aria-label="Radierer: ganze Striche">' + svg("radierObjekt") + '<span>Objekt</span></button>' +
+        '<button class="segment" id="radierpixel" type="button" role="menuitemradio" aria-label="Radierer: Pixel">' + svg("radierPixel") + '<span>Pixel</span></button></div>' +
       '<div class="pop menue" id="menue" role="menu" aria-label="Menü" hidden></div>' +
       '<aside class="objekte" id="objekte" hidden aria-label="Objekte"><div class="objektkopf"><span>Objekte</span>' +
         knopfHtml("objektezu", "Objekte schließen", "zu") + '</div><div class="objektliste" id="objektliste"></div></aside>' +
@@ -459,9 +459,17 @@
     if (zeichnet(e)) strichBeginnen(e);
     else { geste = { art: "pan" }; vorschau.classList.add("zieht"); }
   });
+  // Seitentaste schon im Schweben gedrueckt (Chrome meldet sie dort als buttons != 0 ohne Kontakt): sie gilt fuer das
+  // Aufsetzen danach bis zum Abheben, auch wenn Chrome sie mit der Spitze nicht mehr mitschickt. Losgelassen: weg.
+  vorschau.addEventListener("pointerleave", function (e) { if (!zeiger.has(e.pointerId)) tasteHaft.delete(e.pointerId); });
+  function tasteImSchweben(e) {
+    if (e.pointerType !== "pen") return;
+    if (e.buttons) { if (!tasteHaft.has(e.pointerId)) { tasteHaft.add(e.pointerId); stiftLog("schweben", "taste an bs" + e.buttons); } }
+    else tasteHaft.delete(e.pointerId);
+  }
   vorschau.addEventListener("pointermove", function (e) {
     var z = zeiger.get(e.pointerId);
-    if (!z) return;
+    if (!z) { tasteImSchweben(e); return; }
     if (stiftNah(e) && (strich && strich.pid === e.pointerId || radier && radier.pid === e.pointerId)) {
       // Seitentaste mitten im Zug: der Zug wechselt sauber zwischen Zeichnen und Radieren
       var soll = radiert(e);
@@ -526,7 +534,7 @@
     stiftLogEl.className = "stiftlog"; stiftLogEl.setAttribute("aria-hidden", "true");
     huelle.appendChild(stiftLogEl);
     stiftLogEl.textContent = stiftLogKopf + "\n" + navigator.userAgent.replace(/^Mozilla\/5.0 /, "").slice(0, 90);
-    ["pointerdown", "pointermove", "pointerup", "pointercancel", "contextmenu", "auxclick", "selectstart", "dragstart", "gotpointercapture", "lostpointercapture"].forEach(function (t) {
+    ["pointerdown", "pointermove", "pointerup", "pointercancel", "contextmenu", "auxclick", "mousedown", "mouseup", "touchstart", "selectstart", "dragstart", "gotpointercapture", "lostpointercapture"].forEach(function (t) {
       an(window, t, function (e) {
         var text = t === "selectstart" || t === "dragstart" ? "" :
           (e.pointerType || "-") + " b" + e.button + " bs" + e.buttons + " p" + (e.pressure != null ? e.pressure.toFixed(2) : "-") + " id" + e.pointerId +
