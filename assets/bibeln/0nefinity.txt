@@ -81679,7 +81679,7 @@ html:not(.nulldraw-gast),html:not(.nulldraw-gast) body{margin:0;height:100%;over
 .nulldraw #vorschau.radiert{cursor:cell}
 .nulldraw .knopf[aria-pressed="true"]{background:#1a1a1d;color:#fff;box-shadow:inset 0 -2px 0 #d6d6d6}
 .nulldraw [hidden]{display:none!important}
-/* Eigene Seite mit den Standard-Meta-Knoepfen (0nefinity-Menue oben rechts, Punkt oben links, je 4.375rem): die Leiste sitzt darunter, nichts ueberdeckt sich. meta.css setzt text-shadow, pre-wrap und Flex-Zentrierung auf alles, das hier nicht gewollt ist. */
+/* Eigene Seite mit den Standard-Meta-Knoepfen (0nefinity-Menue oben rechts, Punkt oben links, je 4.375rem): ab 600 px sitzt die Leiste in derselben Zeile zwischen ihnen, darunter (schmal) als Leiste am unteren Rand; nichts ueberdeckt sich. meta.css setzt text-shadow, pre-wrap und Flex-Zentrierung auf alles, das hier nicht gewollt ist. */
 html:not(.nulldraw-gast) .nulldraw{--oben:4.375rem;text-shadow:none;text-align:left}
 html:not(.nulldraw-gast) .nulldraw,html:not(.nulldraw-gast) .nulldraw *{white-space:normal;text-shadow:none}
 html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
@@ -81699,18 +81699,20 @@ html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
 .nulldraw .knopf:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
 @media (hover:hover){.nulldraw .knopf:not(:disabled):hover{background:#141417}}
 .nulldraw .farbpunkt{width:20px;height:20px;border-radius:50%;box-shadow:0 0 0 1px rgba(255,255,255,.18)}
-.nulldraw .zoom{flex:1;min-width:0;text-align:center;color:#9a9aa0;font-size:.875rem;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nulldraw .leiste #radierer{margin-left:auto}
+.nulldraw .zoom{display:flex;justify-content:center;align-items:center;height:28px;padding:0 4px;border-top:1px solid #1c1c20;border-bottom:1px solid #1c1c20;color:#9a9aa0;font-size:.8125rem;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
 .nulldraw .zoom sup{font-size:.72em;margin-left:1px}/* waehrend eines Flugs: kleines Dreieck zeigt, ob es hinein (nach oben) oder hinaus (nach unten) geht */
 
 .nulldraw .zoom.rein::before,.nulldraw .zoom.raus::before{content:"";display:inline-block;width:0;height:0;margin:0 6px 1px 0;border-left:4px solid transparent;border-right:4px solid transparent;vertical-align:middle}
 .nulldraw .zoom.rein::before{border-bottom:6px solid #d6d6d6}
 .nulldraw .zoom.raus::before{border-top:6px solid #d6d6d6}
 
-.nulldraw .zoomknoepfe{position:fixed;z-index:3;right:max(12px,env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:0;border-radius:10px;background:rgba(0,0,0,.72);border:1px solid #1c1c20;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-.nulldraw .zoomknoepfe .knopf{width:48px;height:48px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.nulldraw .zoomknoepfe .knopf+.knopf{border-top:1px solid #1c1c20;border-radius:0 0 9px 9px}
+.nulldraw .zoomknoepfe{position:fixed;z-index:3;right:max(12px,env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:0;width:68px;border-radius:10px;background:rgba(0,0,0,.72);border:1px solid #1c1c20;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.nulldraw .zoomknoepfe .knopf{width:100%;height:48px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.nulldraw .zoomknoepfe .knopf:last-child{border-radius:0 0 9px 9px}
 .nulldraw .zoomknoepfe .knopf:first-child{border-radius:9px 9px 0 0}
 .nulldraw .schwebe{position:fixed;z-index:3;top:calc(var(--oben,0px) + 56px + env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));background:rgba(0,0,0,.72);border:1px solid #1c1c20}
+html:not(.nulldraw-gast) .nulldraw .schwebe{top:calc(var(--oben) + 8px)}
 
 .nulldraw .uebersicht{position:fixed;inset:0;z-index:2;pointer-events:none}
 .nulldraw .faeden{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
@@ -81735,10 +81737,14 @@ html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
 .nulldraw .wahl[aria-checked="true"]{background:#1a1a1e}
 /* Breite (5 Stufen) und Radierart (ganze Striche / Pixel): kleine Leisten direkt unter ihrem Knopf */
 .nulldraw .pop.breiten{grid-template-columns:repeat(5,44px);padding:4px;gap:2px}
-.nulldraw .pop.radierart{grid-template-columns:repeat(2,44px);padding:4px;gap:2px}
+.nulldraw .pop.radierart{display:flex;padding:2px;gap:2px;border-radius:8px}
+.nulldraw .segment{height:44px;min-width:44px;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 14px;border:0;border-radius:6px;background:transparent;color:#8a8a90;font:inherit;font-size:.875rem;cursor:pointer;transition:background .15s,color .15s}
+.nulldraw .segment:active{background:#1a1a1e}
+.nulldraw .segment:focus-visible{outline:2px solid #8ab4f8;outline-offset:-2px}
+.nulldraw .segment svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.nulldraw .segment[aria-checked="true"]{background:#26262b;color:#fff}
 .nulldraw .wahl svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.nulldraw .radierart .wahl{color:#8a8a90}
-.nulldraw .radierart .wahl[aria-checked="true"],.nulldraw .breiten .wahl[aria-checked="true"]{color:#fff;background:#1a1a1e;box-shadow:inset 0 -2px 0 #d6d6d6}
+.nulldraw .breiten .wahl[aria-checked="true"]{color:#fff;background:#1a1a1e;box-shadow:inset 0 -2px 0 #d6d6d6}
 .nulldraw .pop.menue{left:auto;right:max(8px,env(safe-area-inset-right));display:flex;flex-direction:column;padding:6px;min-width:200px}
 .nulldraw .eintrag{height:44px;padding:0 14px;border:0;border-radius:6px;background:transparent;color:#d6d6d6;font:inherit;font-size:15px;text-align:left;cursor:pointer}
 .nulldraw .eintrag:active{background:#1a1a1e}
@@ -81768,6 +81774,20 @@ html:not(.nulldraw-gast) .nulldraw .mess{white-space:pre}
 .nulldraw .mess{position:fixed;z-index:3;left:8px;bottom:calc(8px + env(safe-area-inset-bottom));padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.85);color:#9a9aa0;font:12px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums;pointer-events:none;white-space:pre}
 @media (prefers-reduced-motion:reduce){.nulldraw *{transition:none!important;animation:none!important}}
 .nulldraw .stiftlog{position:fixed;z-index:3;left:8px;top:calc(8px + env(safe-area-inset-top));max-width:calc(100vw - 16px);padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.85);color:#9a9aa0;font:11px/1.35 ui-monospace,monospace;pointer-events:none;white-space:pre;overflow:hidden}
+
+/* Eigene Seite, ab 600 px: die Leiste liegt in der Meta-Zeile zwischen Punkt und Menue (je --oben breit), ohne eigenen Hintergrund. */
+html:not(.nulldraw-gast) .nulldraw .leiste{top:0;left:var(--oben);right:var(--oben);height:var(--oben);padding:0;justify-content:center;gap:2px;background:none;border:0;-webkit-backdrop-filter:none;backdrop-filter:none}
+html:not(.nulldraw-gast) .nulldraw .leiste #radierer{margin-left:0}
+html:not(.nulldraw-gast) .nulldraw .pop{top:var(--oben)}
+html:not(.nulldraw-gast) .nulldraw .objekte{top:var(--oben)}
+/* schmal: die Leiste sitzt unten am Rand, Zoom-Knoepfe, Auswahlfelder und Meldungen ruecken darueber */
+@media (max-width:599px){
+  html:not(.nulldraw-gast) .nulldraw .leiste{top:auto;bottom:0;left:0;right:0;height:calc(48px + env(safe-area-inset-bottom));padding:0 max(4px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px,env(safe-area-inset-left));justify-content:space-around;gap:0;background:rgba(0,0,0,.72);border-top:1px solid #141416;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+  html:not(.nulldraw-gast) .nulldraw .zoomknoepfe{bottom:calc(60px + env(safe-area-inset-bottom))}
+  html:not(.nulldraw-gast) .nulldraw .pop{top:auto;bottom:calc(52px + env(safe-area-inset-bottom))}
+  html:not(.nulldraw-gast) .nulldraw .objekte{top:auto;bottom:calc(48px + env(safe-area-inset-bottom));height:56vh;height:56dvh}
+  html:not(.nulldraw-gast) .nulldraw .meldung{bottom:calc(60px + env(safe-area-inset-bottom))}
+}
 --------------------
 
 tools/0nedraw/0nedraw.js
@@ -81876,17 +81896,16 @@ tools/0nedraw/0nedraw.js
       '<div class="leiste" id="leiste">' + z +
         '<button class="knopf" id="farbe" type="button" aria-label="Farbe und Breite" aria-expanded="false"><span class="farbpunkt" id="farbpunkt"></span></button>' +
         '<button class="knopf" id="breite" type="button" aria-label="Breite" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="breitelinie" d="M5 12h14"/></svg></button>' +
-        '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' +
         knopfHtml("radierer", "Radierer", "radierer", ' aria-pressed="false"') + knopfHtml("rueck", "Rückgängig", "rueck", ' disabled title="Rückgängig (Strg+Z)"') + knopfHtml("vor", "Wiederholen", "vor", ' disabled title="Wiederholen (Strg+Umschalt+Z)"') +
         knopfHtml("objekteknopf", "Objekte", "objekte", ' aria-expanded="false"') + knopfHtml("menueknopf", "Menü", "menue", ' aria-expanded="false" aria-haspopup="menu"') +
       "</div>" +
-      '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
+      '<div class="zoomknoepfe" id="zoomknoepfe">' + knopfHtml("zoomrein", "Hineinzoomen", "rein") + '<span class="zoom" id="zoom" aria-live="off"><span id="zoombasis">1x</span><sup id="zoomhoch"></sup></span>' + knopfHtml("zoomraus", "Herauszoomen", "raus") + "</div>" +
       '<button class="knopf schwebe" id="liste" type="button" aria-label="Objektliste" aria-expanded="false" hidden>' + svg("liste") + "</button>" +
       '<div class="pop" id="palette" hidden></div>' +
       '<div class="pop breiten" id="breiten" role="menu" aria-label="Breite" hidden></div>' +
       '<div class="pop radierart" id="radierart" role="menu" aria-label="Radierer" hidden>' +
-        '<button class="wahl" id="radierobjekt" type="button" role="menuitemradio" aria-label="Radierer: ganze Striche">' + svg("radierObjekt") + '</button>' +
-        '<button class="wahl" id="radierpixel" type="button" role="menuitemradio" aria-label="Radierer: Pixel">' + svg("radierPixel") + '</button></div>' +
+        '<button class="segment" id="radierobjekt" type="button" role="menuitemradio" aria-label="Radierer: ganze Striche">' + svg("radierObjekt") + '<span>Objekt</span></button>' +
+        '<button class="segment" id="radierpixel" type="button" role="menuitemradio" aria-label="Radierer: Pixel">' + svg("radierPixel") + '<span>Pixel</span></button></div>' +
       '<div class="pop menue" id="menue" role="menu" aria-label="Menü" hidden></div>' +
       '<aside class="objekte" id="objekte" hidden aria-label="Objekte"><div class="objektkopf"><span>Objekte</span>' +
         knopfHtml("objektezu", "Objekte schließen", "zu") + '</div><div class="objektliste" id="objektliste"></div></aside>' +
@@ -82233,9 +82252,17 @@ tools/0nedraw/0nedraw.js
     if (zeichnet(e)) strichBeginnen(e);
     else { geste = { art: "pan" }; vorschau.classList.add("zieht"); }
   });
+  // Seitentaste schon im Schweben gedrueckt (Chrome meldet sie dort als buttons != 0 ohne Kontakt): sie gilt fuer das
+  // Aufsetzen danach bis zum Abheben, auch wenn Chrome sie mit der Spitze nicht mehr mitschickt. Losgelassen: weg.
+  vorschau.addEventListener("pointerleave", function (e) { if (!zeiger.has(e.pointerId)) tasteHaft.delete(e.pointerId); });
+  function tasteImSchweben(e) {
+    if (e.pointerType !== "pen") return;
+    if (e.buttons) { if (!tasteHaft.has(e.pointerId)) { tasteHaft.add(e.pointerId); stiftLog("schweben", "taste an bs" + e.buttons); } }
+    else tasteHaft.delete(e.pointerId);
+  }
   vorschau.addEventListener("pointermove", function (e) {
     var z = zeiger.get(e.pointerId);
-    if (!z) return;
+    if (!z) { tasteImSchweben(e); return; }
     if (stiftNah(e) && (strich && strich.pid === e.pointerId || radier && radier.pid === e.pointerId)) {
       // Seitentaste mitten im Zug: der Zug wechselt sauber zwischen Zeichnen und Radieren
       var soll = radiert(e);
@@ -82300,7 +82327,7 @@ tools/0nedraw/0nedraw.js
     stiftLogEl.className = "stiftlog"; stiftLogEl.setAttribute("aria-hidden", "true");
     huelle.appendChild(stiftLogEl);
     stiftLogEl.textContent = stiftLogKopf + "\n" + navigator.userAgent.replace(/^Mozilla\/5.0 /, "").slice(0, 90);
-    ["pointerdown", "pointermove", "pointerup", "pointercancel", "contextmenu", "auxclick", "selectstart", "dragstart", "gotpointercapture", "lostpointercapture"].forEach(function (t) {
+    ["pointerdown", "pointermove", "pointerup", "pointercancel", "contextmenu", "auxclick", "mousedown", "mouseup", "touchstart", "selectstart", "dragstart", "gotpointercapture", "lostpointercapture"].forEach(function (t) {
       an(window, t, function (e) {
         var text = t === "selectstart" || t === "dragstart" ? "" :
           (e.pointerType || "-") + " b" + e.button + " bs" + e.buttons + " p" + (e.pressure != null ? e.pressure.toFixed(2) : "-") + " id" + e.pointerId +
@@ -82738,15 +82765,19 @@ tools/0nedraw/0nedraw.js
   function knoepfe() { $("rueck").disabled = !rueck.length; $("vor").disabled = !vor.length; verlaufStand++; lokalSchreiben(); }
   // Verlauf im Browserspeicher: nur Verweise (Strich-Kennungen), die Strichdaten liegen schon im Aenderungsprotokoll.
   // Er wird in derselben Transaktion wie die Aenderungen geschrieben (alles oder nichts), nie im Strichpfad selbst.
+  // Mit Server (Cockpit): Der Server haelt nur den Stand, radierte Striche sind dort weg. Darum liegen im Verlauf die
+  // Strichdaten selbst (Fassung 2), je Geraet und Server-Adresse in einer eigenen IndexedDB. Beim Laden wird jeder Eintrag
+  // gegen den Stand des Servers geprueft; was nicht mehr passt, wird mit Meldung verworfen.
   function verlaufEintragOut(a) {
-    if (a.art === "neu") return { a: "neu", id: a.st.id };
-    if (a.art === "radiert") return { a: "radiert", ids: a.liste.map(function (st) { return st.id; }) };
-    return { a: "tausch", weg: a.weg.map(function (st) { return st.id; }), neu: a.neu.map(function (st) { return st.id; }) };
+    var ref = API ? strichDaten : function (st) { return st.id; };
+    if (a.art === "neu") return { a: "neu", id: ref(a.st) };
+    if (a.art === "radiert") return { a: "radiert", ids: a.liste.map(ref) };
+    return { a: "tausch", weg: a.weg.map(ref), neu: a.neu.map(ref) };
   }
-  function verlaufSpeicherform() { return { v: 1, rueck: rueck.map(verlaufEintragOut), vor: vor.map(verlaufEintragOut) }; }
+  function verlaufSpeicherform() { return { v: API ? 2 : 1, rueck: rueck.map(verlaufEintragOut), vor: vor.map(verlaufEintragOut) }; }
   // Gegenstueck: Eintraege mit Strichen aus der Karte aller je gespeicherten Striche (id -> Daten); null, wenn einer fehlt
   function verlaufEintragIn(e, alle) {
-    function hole(id) { var d = alle.get(id); if (!d) throw new Error("Strich " + id + " fehlt im Protokoll"); return strichAusDaten(d); }
+    function hole(id) { if (typeof id === "object") return strichAusDaten(id); var d = alle.get(id); if (!d) throw new Error("Strich " + id + " fehlt im Protokoll"); return strichAusDaten(d); }
     if (e.a === "neu") return { art: "neu", st: hole(e.id) };
     if (e.a === "radiert") return { art: "radiert", liste: e.ids.map(hole) };
     if (e.a === "tausch") return { art: "tausch", weg: e.weg.map(hole), neu: e.neu.map(hole) };
@@ -82769,7 +82800,7 @@ tools/0nedraw/0nedraw.js
   var schlange = API ? lesenLokal("zeichnen-schlange", []) : [], sendetGerade = false, fehlversuche = 0, wiederUhr = 0;
   // IndexedDB statt localStorage: dessen Grenze (ca. 5 MB) war ab ~200k Punkten erreicht und Striche gingen verloren.
   // Je Aenderung ein Eintrag, angehaengt statt das ganze Protokoll neu zu schreiben.
-  var DB_NAME = KONF.speicher ? "0nedraw[" + KONF.speicher + "]" : "0nedraw", LS_PROTOKOLL = PRAEFIX + "0nedraw-protokoll";
+  var DB_NAME = API ? "0nedraw-verlauf[" + API + "]" : KONF.speicher ? "0nedraw[" + KONF.speicher + "]" : "0nedraw", LS_PROTOKOLL = PRAEFIX + "0nedraw-protokoll";
   var db = null, dbVersprechen = null, lokalBereit = false, lokalLaeuft = false, lokalFehl = 0, lokalUhr = 0;
   var offen = [];                       // Aenderungen, die noch nicht in IndexedDB liegen
   var verlaufStand = 0, verlaufGeschrieben = 0;   // Zaehler: Rueckgaengig-/Wiederholen-Verlauf geaendert / schon in IndexedDB
@@ -82824,7 +82855,7 @@ tools/0nedraw/0nedraw.js
     });
   }
   function lokalSchreiben() {
-    if (API || !lokalBereit || lokalLaeuft || (!offen.length && verlaufStand === verlaufGeschrieben)) return;
+    if (!lokalBereit || lokalLaeuft || (!offen.length && verlaufStand === verlaufGeschrieben)) return;
     var stapel = [], stand = 0;
     lokalLaeuft = true;
     // Stapel und Verlauf werden erst in der Transaktion gelesen (nach dem Ende der laufenden Bedienung): beide passen so zusammen
@@ -82845,7 +82876,7 @@ tools/0nedraw/0nedraw.js
       lokalUhr = setTimeout(lokalSchreiben, Math.min(30000, 1500 * Math.pow(2, lokalFehl - 1)));
     });
   }
-  an(window, "beforeunload", function (e) { if (!API && (offen.length || verlaufStand !== verlaufGeschrieben) && meldungArt === "lokal") { e.preventDefault(); e.returnValue = ""; } });
+  an(window, "beforeunload", function (e) { if ((offen.length || verlaufStand !== verlaufGeschrieben) && meldungArt === "lokal") { e.preventDefault(); e.returnValue = ""; } });
   function strichDaten(st) { return { id: st.id, o: st.o, L: st.L, ax: st.ax.toString(), ay: st.ay.toString(), w: st.w, c: st.c, p: st.p, t: st.t, z: st.z }; }
   function strichAusDaten(d) {
     return M.vorbereiten({ id: d.id, o: d.o, L: d.L, ax: BigInt(d.ax), ay: BigInt(d.ay), w: d.w, c: d.c, p: d.p, t: d.t, z: d.z });
@@ -82918,21 +82949,62 @@ tools/0nedraw/0nedraw.js
   }
   // gespeicherten Verlauf wiederherstellen; Fehler laut, der Verlauf bleibt dann leer (Zeichnung selbst ist unberuehrt)
   function verlaufUebernehmen(v, alle) {
-    var eigene = rueck.length || vor.length;
+    var eigene = rueck.length || vor.length, verworfen = false;
     if (!eigene) verlaufGeschrieben = verlaufStand;   // nichts Neues seit dem Start: nichts zu schreiben
     if (!v) return;
     try {
-      if (v.v !== 1) throw new Error("unbekannte Fassung " + v.v);
+      if (v.v !== (API ? 2 : 1)) throw new Error("unbekannte Fassung " + v.v);
       var r = v.rueck.map(function (e) { return verlaufEintragIn(e, alle); }), w = v.vor.map(function (e) { return verlaufEintragIn(e, alle); });
+      if (API) {
+        // passt ein Eintrag nicht zum Stand des Servers (anderswo veraendert), wird er verworfen, nie still
+        var vorher = r.length + w.length;
+        r = verlaufPassend(r, true); w = verlaufPassend(w, false);
+        var weg = vorher - r.length - w.length;
+        if (weg) {
+          console.error("0nedraw Verlauf: " + weg + " Einträge passen nicht mehr zum Server und wurden verworfen");
+          zeigeMeldung(weg + (weg === 1 ? " Eintrag" : " Einträge") + " im Rückgängig-Verlauf passten nicht mehr zum gespeicherten Stand und wurden verworfen.", "OK", meldungZu, "verlauf");
+          verworfen = true;
+        }
+      }
       // waehrend des Ladens schon Gezeichnetes bleibt obenauf; dann gilt nur sein eigenes Wiederholen
       rueck = r.concat(rueck); if (!eigene) vor = w;
       knoepfe();
-      if (!eigene) verlaufGeschrieben = verlaufStand;
+      if (!eigene && !verworfen) verlaufGeschrieben = verlaufStand;   // Verworfenes muss noch zurueckgeschrieben werden
     } catch (err) {
       console.error("0nedraw Verlauf laden: " + err.message);
       zeigeMeldung("Rückgängig-Verlauf nicht wiederhergestellt (" + err.message + "). Die Zeichnung ist vollständig.", null, null, "verlauf");
       setTimeout(function () { if (meldungArt === "verlauf") meldungZu(); }, 9000);
     }
+  }
+  // Spielt eine Liste (Rueckgaengig: vom Ende her ruecknehmen; Wiederholen: vom Ende her anwenden) gegen die Strich-Kennungen des
+  // Servers durch. Ein Eintrag gilt nur, wenn seine Striche jetzt so da sind, wie er sie voraussetzt; die anderen fallen heraus.
+  function verlaufPassend(liste, rueckwaerts) {
+    var da = new Set(striche.keys()), gut = [];
+    for (var i = liste.length - 1; i >= 0; i--) {
+      var a = liste[i], mehr, weniger;   // mehr: Striche, die danach da sind; weniger: danach weg
+      if (a.art === "neu") { mehr = rueckwaerts ? [] : [a.st]; weniger = rueckwaerts ? [a.st] : []; }
+      else if (a.art === "radiert") { mehr = rueckwaerts ? a.liste : []; weniger = rueckwaerts ? [] : a.liste; }
+      else { mehr = rueckwaerts ? a.weg : a.neu; weniger = rueckwaerts ? a.neu : a.weg; }
+      // Voraussetzung: was danach weg sein soll, ist jetzt da; was danach da sein soll, ist jetzt weg
+      if (!weniger.every(function (st) { return da.has(st.id); }) || !mehr.every(function (st) { return !da.has(st.id); })) continue;
+      weniger.forEach(function (st) { da.delete(st.id); }); mehr.forEach(function (st) { da.add(st.id); });
+      gut.unshift(a);
+    }
+    return gut;
+  }
+  // Verlauf des Cockpits aus dem Browserspeicher; schlaegt das fehl, bleibt die Zeichnung (vom Server) unberuehrt, der Verlauf leer
+  function verlaufLadenApi() {
+    idbOeffnen().then(function () {
+      return idbTx(function (ops, meta) { return meta.get("verlauf"); });
+    }).then(function (v) {
+      verlaufUebernehmen(v || null, null);
+      lokalBereit = true; lokalSchreiben();
+      huelle.dataset.verlauf = "1";
+    }).catch(function (err) {
+      console.error("0nedraw Verlauf lesen: " + err.message);
+      zeigeMeldung("Rückgängig-Verlauf nicht geladen (" + err.message + "). Neuer Verlauf wird nicht gespeichert.", "OK", meldungZu, "verlauf");
+      huelle.dataset.verlauf = "1";
+    });
   }
   function laden() {
     if (!API) {
@@ -82980,6 +83052,7 @@ tools/0nedraw/0nedraw.js
       falten(schlange, neu);   // noch nicht gesendete eigene Aenderungen obendrauf
       uebernehmen(neu);
       if (meldungArt === "laden") meldungZu();
+      verlaufLadenApi();
     }).catch(function (err) {
       console.error("0nedraw laden: " + err.message);
       zeigeMeldung("Zeichnung nicht geladen (" + err.message + ").", "Erneut laden", function () { meldungZu(); laden(); }, "laden");
@@ -83039,7 +83112,7 @@ tools/0nedraw/0nedraw.js
   function paletteZu() { $("palette").hidden = true; $("farbe").setAttribute("aria-expanded", "false"); }
   $("farbe").addEventListener("click", function () {
     var auf = $("palette").hidden;
-    if (auf) { breitenZu(); paletteBauen(); $("palette").hidden = false; objekteZu(); uebersichtZu(); } else paletteZu();
+    if (auf) { breitenZu(); paletteBauen(); $("palette").hidden = false; unter($("palette"), $("farbe")); objekteZu(); uebersichtZu(); } else paletteZu();
     $("farbe").setAttribute("aria-expanded", String(auf));
   });
   an(document, "pointerdown", function (e) {
@@ -83073,6 +83146,7 @@ tools/0nedraw/0nedraw.js
       m.appendChild(b);
     });
     m.hidden = false; $("menueknopf").setAttribute("aria-expanded", "true");
+    if (!gast) { m.style.right = "auto"; unter(m, $("menueknopf")); }   // eigene Seite: Menue unter bzw. ueber seinem Knopf (die Leiste liegt nicht mehr am rechten Rand)
   }
   $("menueknopf").addEventListener("click", function () { if ($("menue").hidden) menueAuf(); else menueZu(); });
   an(document, "pointerdown", function (e) {
@@ -83164,8 +83238,11 @@ tools/0nedraw/0nedraw.js
   }
   function uebersichtSetzen() {
     var R = rahmen(), hw = W / 2, hh = H / 2, oben = 56 - hh, unten = hh - 8;
+    var lb = $("leiste").getBoundingClientRect(), leisteUnten = lb.top > hh;   // Leiste unten (schmale eigene Seite) oder oben
+    if (leisteUnten) unten = lb.top - hh - 8; else oben = Math.max(56, lb.bottom) - hh;
     var liste = M.ansicht(cam, R, W, H, VORSCHAU_PX / 2 + 10);
     var belegt = [[-hw, -hh, hw, oben]], faeden = "", gesehen = {}, karten = 0;
+    if (leisteUnten) belegt.push([-hw, lb.top - hh, hw, hh]);
     var zb = $("zoomknoepfe").getBoundingClientRect();
     belegt.push([zb.left - hw - 6, zb.top - hh - 6, zb.right - hw + 6, zb.bottom - hh + 6]);
     var ringe = [];
@@ -83384,7 +83461,7 @@ tools/0nedraw/0nedraw.js
     anzahl: function () { return striche.size; },
     punkte: function () { var n = 0; striche.forEach(function (st) { n += st.p.length / 3; }); return n; },
     schlange: function () { return API ? schlange.length : 0; },
-    ungespeichert: function () { return API ? schlange.length : offen.length + (verlaufStand !== verlaufGeschrieben ? 1 : 0); },
+    ungespeichert: function () { return (API ? schlange.length : offen.length) + (verlaufStand !== verlaufGeschrieben ? 1 : 0); },
     einspielen: function (ops) {
       ops.forEach(function (op) { if (op.op === "strich") { var st = strichAusDaten(op.s); striche.set(st.id, st); } aendern(op); });
       stricheGeaendert(); zeichneBasis();
