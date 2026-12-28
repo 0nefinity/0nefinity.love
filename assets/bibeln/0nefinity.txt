@@ -12107,7 +12107,7 @@ Die gemeinsame Infrastruktur (`meta.js`, `controls.js`, `zoom.js`, `0nefinity.js
     const nah = document.getElementById('nah');
     const ng = nah.getContext('2d');
     const cfg = { modus: 'text', quelle: 'seite', form: '01', pfad: location.pathname };
-    const BUNDLE = '/includes/code-bundle.txt';
+    const BUNDLE = '/includes/code-bundle.txt?raw=1'; // ohne raw=1 antwortet .htaccess auch fetch() mit der Textbetrachter-Seite
     const PROJEKT_SCHWELLE = 100;
     const MASKE_B = 1600;
     const SYMBOL_B_MAX = 240;
