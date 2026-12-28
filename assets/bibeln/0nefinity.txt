@@ -97588,6 +97588,25 @@ tools/git-hooks/post-checkout
 exec "$(dirname "$0")/rebuild-bible.sh" checkout
 --------------------
 
+tools/git-hooks/post-commit
+#!/usr/bin/env bash
+# A partial commit (`git commit -- <paths>`) runs pre-commit on a temporary index: what the hook regenerates and adds
+# lands in the commit, while the real index keeps the previous version, which then shows up as "staged" and would go
+# into the next commit. Move exactly those entries of generated files (.gitattributes: linguist-generated) to HEAD.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+git rev-parse -q --verify HEAD~1 >/dev/null || exit 0
+
+git ls-files -z -- ':(attr:linguist-generated)' | while IFS= read -r -d '' f; do
+  staged=$(git ls-files -s -- ":(literal)$f" | cut -d' ' -f2)
+  before=$(git rev-parse -q --verify "HEAD~1:$f" || true)
+  head=$(git rev-parse -q --verify "HEAD:$f" || true)
+  if [ "$staged" = "$before" ] && [ "$staged" != "$head" ]; then
+    git reset -q HEAD -- ":(literal)$f"
+  fi
+done
+--------------------
+
 tools/git-hooks/post-merge
 #!/bin/bash
 exec "$(dirname "$0")/rebuild-bible.sh" merge

@@ -1,2 +1,9 @@
 assets/bibeln/0nefinity.txt merge=bible
 assets/bibeln/bibles.json merge=bible
+
+# Rebuilt by the pre-commit hook. live-sync drops a stale staged version of these without alarm, post-commit unstages it.
+includes/code-bundle.txt linguist-generated
+includes/search-index.json linguist-generated
+includes/something-in-the-body.html linguist-generated
+assets/bibeln/0nefinity.txt linguist-generated
+assets/bibeln/bibles.json linguist-generated
