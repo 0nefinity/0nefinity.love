@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
 """
 Statisches Menü-HTML generieren für SSI-Include.
-Quelle: git ls-files, ohne Entwickler-Material (siehe EXCLUDE_*).
+Quelle: der Git-Index, ohne Entwickler-Material (siehe EXCLUDE_*). Dateiliste UND Inhalte (Seiten,
+Uebersetzungen, Symbole, .htaccess) kommen von dort, nie aus dem Arbeitsbaum (Leser aus
+assets/bibeln/generate_bible_manifest.py), damit nichts Uncommittetes veroeffentlicht wird.
 """
 
+import importlib.util
 import json
 import os
 import re
-import subprocess
+import sys
 from html import escape
 from html.parser import HTMLParser
+from pathlib import Path
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT_FILE = os.path.join(ROOT_DIR, 'includes', 'something-in-the-body.html')
 INDEX_FILE = os.path.join(ROOT_DIR, 'includes', 'search-index.json')
 # Gezielte Uebersetzungen, nur in Tims Wortlaut (AGENTS.md, "Uebersetzungen")
-TRANSLATIONS_FILE = os.path.join(ROOT_DIR, 'includes', 'some-uebersetzungen.json')
-HTACCESS_FILE = os.path.join(ROOT_DIR, '.htaccess')
+TRANSLATIONS_FILE = 'includes/some-uebersetzungen.json'
+HTACCESS_FILE = '.htaccess'
 # Symbole (Lupe, Ausloggen, ...): einzige Quelle, geschrieben vom Icon-Designer (/icon-entwuerfe)
-SYMBOLE_FILE = os.path.join(ROOT_DIR, 'tools', 'editor-symbole.js')
+SYMBOLE_FILE = 'tools/editor-symbole.js'
 
 # Volltext-Index: sichtbarer Text der Seiten im Menue, geladen von meta.js beim
 # ersten Tastendruck in der Suche. Je Datei auf INDEX_CAP Zeichen begrenzt.
@@ -60,14 +64,47 @@ FIXED_PAGES = [{'name': 'enternity', 'path': 'enternity', 'display': 'enternity'
 FIXED_PATHS = {'enternity.php'}
 
 
-HTACCESS_FILE = os.path.join(ROOT_DIR, '.htaccess')
+def _load_reader():
+    path = os.path.join(ROOT_DIR, 'assets', 'bibeln', 'generate_bible_manifest.py')
+    spec = importlib.util.spec_from_file_location('generate_bible_manifest', path)
+    mod = importlib.util.module_from_spec(spec)
+    # no __pycache__ in the checkout: the editor runs this generator there
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = before
+    return mod
+
+
+READER = _load_reader()
+
+
+def tracked_files():
+    """Pfad -> Blob aus dem Index (im Teil-Commit: dessen Index)."""
+    return READER.tracked_files(Path(ROOT_DIR))
+
+
+def read_tracked(rels):
+    """Pfad -> Bytes, so wie die Dateien im Index stehen (bricht laut ab, wenn eine fehlt)."""
+    tracked = tracked_files()
+    missing = [r for r in rels if r not in tracked]
+    if missing:
+        raise SystemExit(f'generate-menu: nicht im Git-Index: {", ".join(missing)}')
+    blobs = READER.read_blobs(Path(ROOT_DIR), [tracked[r] for r in rels])
+    return {r: blobs[tracked[r]] for r in rels}
+
+
+def read_tracked_text(rel):
+    return read_tracked([rel])[rel].decode('utf-8')
+
+
 _INTERN_RULE = re.compile(r'^RewriteRule\s+"([^"]+)"\s+-\s+\[([^\]]*)\]\s*$')
 
 
 def intern_patterns():
     """Muster aus dem Block "intern: begin/end" in .htaccess (dort 404). Bricht laut ab, wenn er fehlt."""
-    with open(HTACCESS_FILE, encoding='utf-8') as f:
-        lines = [l.strip() for l in f]
+    lines = [l.strip() for l in read_tracked_text(HTACCESS_FILE).split('\n')]
     try:
         start, end = lines.index('# intern: begin'), lines.index('# intern: end')
     except ValueError:
@@ -115,14 +152,6 @@ def is_page(rel_path):
     return os.path.splitext(parts[-1])[1].lower() not in EXCLUDE_EXTS
 
 
-def tracked_files():
-    """Alle von git verfolgten Pfade (bricht laut ab, wenn git fehlt)."""
-    out = subprocess.run(
-        ['git', 'ls-files', '-z'], cwd=ROOT_DIR, check=True,
-        stdout=subprocess.PIPE).stdout.decode('utf-8')
-    return [p for p in out.split('\0') if p]
-
-
 def collect_structure():
     """Sammelt Dateien/Ordner in hierarchische Struktur."""
     structure = {'folders': {}, 'files': []}
@@ -130,8 +159,6 @@ def collect_structure():
     for rel_path in sorted(tracked_files(), key=lambda x: x.lower()):
         if not is_page(rel_path):
             continue
-        if not os.path.isfile(os.path.join(ROOT_DIR, rel_path)):
-            continue  # getrackt, aber lokal geloescht
         parts = rel_path.split('/')
         filename = parts[-1]
         current = structure
@@ -174,13 +201,11 @@ class _TextExtractor(HTMLParser):
             self.parts.append(data)
 
 
-def visible_text(rel_path):
+def visible_text(rel_path, raw):
     """Sichtbarer Text einer Seite (None: keine Textdatei)."""
     ext = os.path.splitext(rel_path)[1].lower()
     if ext in NON_TEXT_EXTS:
         return None
-    with open(os.path.join(ROOT_DIR, rel_path), 'rb') as fh:
-        raw = fh.read()
     if b'\0' in raw[:4096]:
         return None
     text = raw.decode('utf-8', errors='replace')
@@ -194,24 +219,22 @@ def visible_text(rel_path):
 
 def build_search_index(structure):
     """{ '/pfad': text } fuer genau die Dateien, die im Menue stehen."""
-    index = {}
+    paths = []
 
     def walk(node):
-        for f in node['files']:
-            if f.get('fixed'):
-                continue  # keine Datei, nichts zu indizieren
-            text = visible_text(f['path'])
-            if text is not None:
-                index['/' + f['path']] = text
+        # fixed entries are no files, nothing to index
+        paths.extend(f['path'] for f in node['files'] if not f.get('fixed'))
         for sub in node['folders'].values():
             walk(sub)
 
     walk(structure)
-    for item in PRIORITY_ITEMS:
-        if item['type'] == 'file':
-            text = visible_text(item['path'])
-            if text is not None:
-                index['/' + item['path']] = text
+    paths.extend(item['path'] for item in PRIORITY_ITEMS if item['type'] == 'file')
+
+    index = {}
+    for path, raw in read_tracked(paths).items():
+        text = visible_text(path, raw)
+        if text is not None:
+            index['/' + path] = text
     # a page is also found by its other names, without them being printed anywhere
     for path, langs in load_translations().items():
         if path not in index:
@@ -225,10 +248,8 @@ def build_search_index(structure):
 def load_translations():
     """{ '/seite.html': { 'en': { 'title': ..., 'alias': '/...' } } }; jeder Alias muss als
     Weiterleitung auf die Seite in .htaccess stehen, sonst bricht der Lauf ab."""
-    with open(TRANSLATIONS_FILE, encoding='utf-8') as fh:
-        translations = json.load(fh)
-    with open(HTACCESS_FILE, encoding='utf-8') as fh:
-        rules = [l for l in fh if l.lstrip().startswith('RewriteRule')]
+    translations = json.loads(read_tracked_text(TRANSLATIONS_FILE))
+    rules = [l for l in read_tracked_text(HTACCESS_FILE).split('\n') if l.lstrip().startswith('RewriteRule')]
     for path, langs in translations.items():
         target = '/' + os.path.splitext(path.lstrip('/'))[0]
         for lang, tr in langs.items():
@@ -261,8 +282,7 @@ def render_folder(name, data):
 
 def symbol_svg(name, attrs):
     """SVG eines Symbols aus tools/editor-symbole.js (Block zwischen den Markierungen, reines JSON)."""
-    with open(SYMBOLE_FILE, encoding='utf-8') as fh:
-        m = re.search(r'/\* symbole: anfang \*/(.*)/\* symbole: ende \*/', fh.read(), re.S)
+    m = re.search(r'/\* symbole: anfang \*/(.*)/\* symbole: ende \*/', read_tracked_text(SYMBOLE_FILE), re.S)
     if not m:
         raise SystemExit(f'{SYMBOLE_FILE}: Markierungen fehlen')
     sym = json.loads(m.group(1))['symbole'][name]
