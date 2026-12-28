@@ -4,15 +4,16 @@ Quelltext des ganzen Projekts als eine Textdatei (includes/code-bundle.txt),
 Quelle der Quelle "ganzes Projekt" auf 1c0de.html.
 
 Je Datei: Pfadzeile, Inhalt, Leerzeile. Reihenfolge nach Pfad, Zeilenende \\n.
-Quelle: git ls-files, Arbeitsbaum. Erzeugt vom pre-commit-Hook (wie search-index.json).
+Quelle: der Git-Index, nie der Arbeitsbaum (Leser aus assets/bibeln/generate_bible_manifest.py), damit
+nichts Uncommittetes veroeffentlicht wird. Erzeugt vom pre-commit-Hook (wie search-index.json).
 Bricht laut ab bei Lesefehler, NUL-Byte, leerem Ergebnis oder starkem Schrumpfen.
 """
 
 import importlib.util
 import os
 import re
-import subprocess
 import sys
+from pathlib import Path
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT_REL = 'includes/code-bundle.txt'
@@ -46,16 +47,11 @@ MIN_FILES = 20
 MAX_SHRINK = 0.30  # Abbruch, wenn die Datei um mehr als 30 % kleiner wird; BUNDLE_ALLOW_SHRINK=1 hebt das auf
 
 
-def load_is_intern():
-    spec = importlib.util.spec_from_file_location('generate_menu', os.path.join(ROOT_DIR, 'tools', 'generate-menu.py'))
+def load_module(name, rel):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT_DIR, rel))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.is_intern
-
-
-def tracked_files():
-    out = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT_DIR, check=True, capture_output=True).stdout
-    return [p.decode('utf-8') for p in out.split(b'\0') if p]
+    return mod
 
 
 def wanted(rel, is_intern):
@@ -69,15 +65,15 @@ def wanted(rel, is_intern):
 
 
 def build():
-    is_intern = load_is_intern()
+    is_intern = load_module('generate_menu', 'tools/generate-menu.py').is_intern
+    bible = load_module('generate_bible_manifest', 'assets/bibeln/generate_bible_manifest.py')
+    tracked = bible.tracked_files(Path(ROOT_DIR))  # Pfad -> Blob aus dem Index (im Teil-Commit: dessen Index)
+    rels = sorted(p for p in tracked if wanted(p, is_intern))
+    blobs = bible.read_blobs(Path(ROOT_DIR), [tracked[p] for p in rels])
     parts = []
     n = 0
-    for rel in sorted(p for p in tracked_files() if wanted(p, is_intern)):
-        path = os.path.join(ROOT_DIR, rel)
-        if not os.path.isfile(path):
-            continue  # im Index, aber im Arbeitsbaum geloescht (noch nicht committet)
-        with open(path, 'rb') as f:
-            raw = f.read()
+    for rel in rels:
+        raw = blobs[tracked[rel]]
         if raw.count(b'\0') * 50 > len(raw):
             raise SystemExit(f'generate-code-bundle: {rel} enthaelt viele NUL-Bytes, keine Textdatei (Ausschluss ergaenzen)')
         if b'\0' in raw:
