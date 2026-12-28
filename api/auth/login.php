@@ -1,5 +1,11 @@
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/../../.auth/bootstrap.php';
 require_once __DIR__ . '/../../.auth/csrf.php';
 require_once __DIR__ . '/../../.auth/rate-limit.php';

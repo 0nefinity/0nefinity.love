@@ -23417,6 +23417,12 @@ add0.html
 api/auth/login.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/../../.auth/bootstrap.php';
 require_once __DIR__ . '/../../.auth/csrf.php';
 require_once __DIR__ . '/../../.auth/rate-limit.php';
@@ -23476,6 +23482,12 @@ json_response(['ok' => true, 'redirect' => $next]);
 api/auth/logout.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/../../.auth/bootstrap.php';
 require_once __DIR__ . '/../../.auth/csrf.php';
 
@@ -23501,6 +23513,12 @@ json_response(['ok' => true, 'redirect' => '/enternity']);
 api/auth/me.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/../../.auth/bootstrap.php';
 require_once __DIR__ . '/../../.auth/csrf.php';
 
@@ -23525,6 +23543,12 @@ json_response(['user' => $u, 'csrf' => csrf_token()]);
 api/auth/setup.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/../../.auth/bootstrap.php';
 require_once __DIR__ . '/../../.auth/csrf.php';
 require_once __DIR__ . '/../../.auth/hibp.php';
@@ -36301,6 +36325,12 @@ einsen.html
 enternity.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/.auth/bootstrap.php';
 require_once __DIR__ . '/.auth/csrf.php';
 
@@ -80823,7 +80853,18 @@ tools/0necanvas/engine.js
 
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      ro = new ResizeObserver(resize);
+      // ResizeObserver-Callbacks laufen NACH den rAF-Callbacks desselben
+      // Frames: der Puffer-Resize (canvas.width setzen loescht den Canvas)
+      // wuerde sonst genau einen leeren Frame malen — sichtbares Flackern
+      // bei jedem Stage-Resize (Mobil-Sheet/Occlusion, Fenster-Resize).
+      // Deshalb sofort synchron neu zeichnen (circleheart: resize->draw).
+      ro = new ResizeObserver(function () {
+        var pw = canvasEl.width, ph = canvasEl.height;
+        resize();
+        if (tPrev !== null && (canvasEl.width !== pw || canvasEl.height !== ph)) {
+          try { render(0); } catch (e) { console.error('OneCanvas: render after resize failed', e); }
+        }
+      });
       ro.observe(canvasEl);
     } else {
       window.addEventListener('resize', resize);
@@ -87675,7 +87716,7 @@ tools/aufnahme.js
   const ablehnung = (e) => merke('e', `unhandledrejection ${e.reason && (e.reason.stack || e.reason.message) || e.reason}`);
 
   let letzteUrl = '';
-  let letzterDiag = '', letzterStand = '', diagBis = {};
+  let letzterDiag = '';
   let frameT = 0;
   let sek = null;
   let rafId = 0;
@@ -87703,25 +87744,8 @@ tools/aufnahme.js
   const diagMerken = () => {
     let d = diagLesen();
     if (d == null) return;
-    // in die Spur der Text, wenn es einen gibt, dazu was die Seite je Bild und je Ereignis
-    // fuehrt (rahmen, ereignisse) ab dem zuletzt gemerkten und den Fahrtstand (fahrt, turm)
-    if (typeof d === 'object' && typeof d.text === 'string') {
-      const neu = (liste, feld) => {
-        if (!Array.isArray(liste)) return;
-        const ab = diagBis[feld] || 0, frisch = liste.filter((e) => e && e.t > ab);
-        if (frisch.length) { diagBis[feld] = frisch[frisch.length - 1].t; merke(feld === 'rahmen' ? 'r' : 'e', frisch); }
-      };
-      neu(d.rahmen, 'rahmen');
-      neu(d.ereignisse, 'ereignisse');
-      const stand = {};
-      if (d.fahrt) stand.fahrt = d.fahrt;
-      if (d.turm) stand.turm = d.turm;
-      if (Object.keys(stand).length) {
-        const st = JSON.stringify(stand);
-        if (st !== letzterStand) { letzterStand = st; merke('s', stand); }
-      }
-      d = { text: d.text };
-    }
+    // in die Spur nur der Text, wenn es einen gibt: die Rohdaten gehen per ?diag laufend mit
+    if (typeof d === 'object' && typeof d.text === 'string') d = { text: d.text };
     let s;
     try { s = JSON.stringify(d); } catch (e) { s = JSON.stringify({ fehler: String(e) }); }
     if (s !== letzterDiag) { letzterDiag = s; merke('d', JSON.parse(s)); }
@@ -87746,7 +87770,7 @@ tools/aufnahme.js
       canvas: canvas ? { id: canvas.id || null, w: canvas.width, h: canvas.height,
         cssW: r1(canvas.getBoundingClientRect().width), cssH: r1(canvas.getBoundingClientRect().height) } : null,
     };
-    letzteUrl = ''; letzterDiag = ''; letzterStand = ''; diagBis = {}; frameT = 0; sek = null;
+    letzteUrl = ''; letzterDiag = ''; frameT = 0; sek = null;
     for (const [ziel, typ, fn] of LAUSCHER) ziel.addEventListener(typ, fn, opts);
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', viewport);

@@ -14226,6 +14226,12 @@ https://claude.ai/share/e5c95fbc-857a-497c-b558-72afc5578663
 api/auth/login.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/../../.auth/bootstrap.php';
 require_once __DIR__ . '/../../.auth/csrf.php';
 require_once __DIR__ . '/../../.auth/rate-limit.php';
@@ -14286,6 +14292,12 @@ json_response(['ok' => true, 'redirect' => $next]);
 api/auth/logout.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/../../.auth/bootstrap.php';
 require_once __DIR__ . '/../../.auth/csrf.php';
 
@@ -14312,6 +14324,12 @@ json_response(['ok' => true, 'redirect' => '/enternity']);
 api/auth/me.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/../../.auth/bootstrap.php';
 require_once __DIR__ . '/../../.auth/csrf.php';
 
@@ -14337,6 +14355,12 @@ json_response(['user' => $u, 'csrf' => csrf_token()]);
 api/auth/setup.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/../../.auth/bootstrap.php';
 require_once __DIR__ . '/../../.auth/csrf.php';
 require_once __DIR__ . '/../../.auth/hibp.php';
@@ -31763,6 +31787,12 @@ einsen.html
 enternity.php
 <?php
 declare(strict_types=1);
+
+// The PHP login exists on dev.* only. Elsewhere it is not there: decide before any session or database access.
+if (strncmp(strtolower($_SERVER['HTTP_HOST'] ?? ''), 'dev.', 4) !== 0) {
+  http_response_code(404);
+  exit;
+}
 require_once __DIR__ . '/.auth/bootstrap.php';
 require_once __DIR__ . '/.auth/csrf.php';
 
