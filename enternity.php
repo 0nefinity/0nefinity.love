@@ -12,7 +12,7 @@ require_once __DIR__ . '/.auth/csrf.php';
 auth_session_start();
 
 $next  = $_GET['next'] ?? '/';
-$next  = preg_match('#^/(?!/)[A-Za-z0-9/_.%~-]*$#', $next) ? $next : '/';
+$next  = is_string($next) && preg_match('#^/(?!/)[A-Za-z0-9/_.%~-]*$#', $next) ? $next : '/';
 
 // Already logged in? Back to where the login was asked for.
 if (!empty($_SESSION['uid'])) {
